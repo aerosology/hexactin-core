@@ -1,12 +1,14 @@
 use crate::arrays::{Float32Array, Float64Array, float32, float64};
 use crate::graphics::Graphics;
-use crate::part::PartProblem;
+use crate::part::{PartProblem, chosen_turns, symmetry_numbers};
 use crate::{Failure, bad, context, grid, triple};
 use js_sys::Function;
 use topo_core::discretization::Grid;
 use topo_core::job::{Status, try_vec};
-use topo_core::opt::{Optimization, State};
+use topo_core::opt::State;
 use topo_core::problem::{Block, Condition, Material, Parameters, Zone};
+use topo_core::symmetry::Turn;
+use topo_geom::place::symmetries_of_box;
 use topo_geom::run::{Run, Stage, Start};
 use wasm_bindgen::prelude::*;
 
@@ -40,6 +42,7 @@ pub struct GridProblem {
     grid: Grid,
     material: Material,
     conditions: Vec<Condition>,
+    chosen: Vec<Turn>,
 }
 
 #[wasm_bindgen]
@@ -51,7 +54,20 @@ impl GridProblem {
             grid: grid(cells, size, origin)?,
             material: Material { young, poisson },
             conditions: Vec::new(),
+            chosen: Vec::new(),
         })
+    }
+
+    /// As `PartProblem::keep_symmetric`.
+    pub fn keep_symmetric(&mut self, chosen: &[u8]) -> Result<(), Failure> {
+        self.chosen = chosen_turns(chosen)?;
+        Ok(())
+    }
+
+    /// As `PartProblem::symmetries`.
+    pub fn symmetries(&self) -> Result<Vec<u8>, Failure> {
+        let problem = self.grid.problem(self.material, &self.conditions)?;
+        Ok(symmetry_numbers(symmetries_of_box(&self.grid, &problem)))
     }
 
     pub fn fix(&mut self, place: &[f64], x: bool, y: bool, z: bool) -> Result<(), Failure> {
@@ -243,13 +259,12 @@ impl OptimizationJob {
             grid,
             material,
             conditions,
+            chosen,
         } = problem;
-        let job = grid
-            .problem(*material, conditions)
-            .and_then(|problem| Optimization::on_grid(grid, problem, parameters, from))?;
+        let problem = grid.problem(*material, conditions)?;
         Ok(Self {
             id,
-            stage: Stage::of(job),
+            stage: Stage::of_box(grid, problem, chosen, parameters, from)?,
             shown: Vec::new(),
             graphics: None,
         })

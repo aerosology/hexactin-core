@@ -2,7 +2,7 @@
 
 mod refined;
 
-use crate::place::{FaceCondition, Placed, Sampling, coarser, place, place_on_mesh, symmetry};
+use crate::place::{FaceCondition, Placed, Sampling, coarser, place, place_on_mesh, symmetry, symmetry_of_box};
 use crate::scan::bad;
 use crate::{Surface, Volume};
 use std::borrow::Cow;
@@ -106,9 +106,17 @@ fn single(from: &[f64], to: &mut [f32]) {
 }
 
 impl Stage {
-    /// For a problem without a part.
-    pub fn of(job: Optimization) -> Self {
-        Self::running(job, View::Nodes)
+    /// For a box of cubes without a part.
+    pub fn of_box(
+        grid: &Grid,
+        problem: Problem,
+        chosen: &[Turn],
+        parameters: Parameters,
+        from: Option<State>,
+    ) -> Result<Self, JobError> {
+        let symmetry = symmetry_of_box(grid, &problem, chosen)?;
+        let job = Optimization::on_symmetric_grid(grid, None, problem, &symmetry, parameters, from)?;
+        Ok(Self::running(job, View::of(grid, &symmetry)))
     }
 
     fn running(job: Optimization, view: View) -> Self {

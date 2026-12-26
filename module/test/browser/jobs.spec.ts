@@ -158,4 +158,19 @@ test.describe('the core itself', () => {
     expect(seen.ms).toBeLessThan(1000);
     expect(seen.rest).toEqual(seen.whole);
   });
+
+  test('computes half of a box that its load allows, and shows it whole', async ({ page }) => {
+    const seen = await page.evaluate(async () => {
+      const engine = topo.client();
+      const pulled = { ...topo.beam, conditions: topo.beam.conditions.map((c) => (c.type === 'load' ? { ...c, traction: [0.2, 0, 0] as const } : c)) };
+      const { found } = (await engine.run({ kind: 'find-symmetry', grid: pulled.grid, conditions: pulled.conditions })).result;
+      const whole = (await engine.run(pulled)).result;
+      const half = (await engine.run({ ...pulled, symmetry: ['y'] })).result;
+      const compliance = [half, whole].map(({ iterations }) => iterations.at(-1)?.compliance ?? NaN);
+      return { found, compliance, cells: half.state.design.length, difference: Math.max(...half.density.map((d, i) => Math.abs(d - (whole.density[i] ?? NaN)))) };
+    });
+    expect(seen).toMatchObject({ found: [{ symmetry: 'x', loaded: false }, { symmetry: 'y', loaded: true }], cells: 600 });
+    expect(seen.compliance[0]).toBeCloseTo(seen.compliance[1] ?? NaN, 5);
+    expect(seen.difference).toBeLessThan(1e-3);
+  });
 });

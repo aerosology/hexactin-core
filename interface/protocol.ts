@@ -316,6 +316,8 @@ export interface OptimizeSpec {
   readonly grid: GridSpec;
   readonly material: { readonly young: number; readonly poisson: number };
   readonly conditions: readonly Condition[];
+  /** Mirror planes that loads and supports share halve what is computed. A plane has to lie between cells. */
+  readonly symmetry?: readonly Symmetry[];
   readonly parameters: OptimizeParameters;
   /** Equal to the uninterrupted run up to the tolerance of the solver. */
   readonly from?: DesignState;
@@ -460,12 +462,10 @@ export interface FindHolesResult {
   readonly holes: readonly Hole[];
 }
 
-/** `bad-input` as for `optimize-part`. */
-export interface FindSymmetrySpec {
-  readonly kind: 'find-symmetry';
-  readonly surface: Surface;
-  readonly conditions: readonly FaceCondition[];
-}
+/** Of a part or of the grid of `optimize`; `bad-input` as there. */
+export type FindSymmetrySpec =
+  | { readonly kind: 'find-symmetry'; readonly surface: Surface; readonly conditions: readonly FaceCondition[] }
+  | { readonly kind: 'find-symmetry'; readonly grid: GridSpec; readonly conditions: readonly Condition[] };
 
 export interface FindSymmetryResult {
   readonly kind: 'find-symmetry';

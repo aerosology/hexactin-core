@@ -158,10 +158,19 @@ impl IsoSurface {
 }
 
 /// By their numbers in `topo_geom::place::turns`.
-fn chosen_turns(numbers: &[u8]) -> Result<Vec<Turn>, Failure> {
+pub(crate) fn chosen_turns(numbers: &[u8]) -> Result<Vec<Turn>, Failure> {
     let turn = |n: &u8| turns().get(usize::from(*n)).copied();
     let known = numbers.iter().map(turn).collect::<Option<_>>();
     known.ok_or_else(|| bad("there is no symmetry with this number"))
+}
+
+pub(crate) fn symmetry_numbers(found: [Allowed; 12]) -> Vec<u8> {
+    let number = |allowed| match allowed {
+        Allowed::No => 0,
+        Allowed::ByPart => 1,
+        Allowed::ByAll => 2,
+    };
+    found.map(number).to_vec()
 }
 
 fn per(area: bool) -> Per {
@@ -244,14 +253,7 @@ impl PartProblem {
         let PartInGrid {
             surface, conditions, ..
         } = self.0.as_ref().ok_or_else(taken)?;
-        let found = symmetries(surface, conditions, &context(id))?;
-        Ok(found
-            .map(|allowed| match allowed {
-                Allowed::No => 0,
-                Allowed::ByPart => 1,
-                Allowed::ByAll => 2,
-            })
-            .to_vec())
+        Ok(symmetry_numbers(symmetries(surface, conditions, &context(id))?))
     }
 
     pub fn fix(&mut self, triangles: &js_sys::Uint32Array, x: bool, y: bool, z: bool) -> Result<(), Failure> {

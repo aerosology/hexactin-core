@@ -3,14 +3,18 @@
 mod support;
 
 use support::*;
+use topo_core::discretization::Grid;
 use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::opt::{Iteration, Optimization};
 use topo_core::pool::NativePool;
-use topo_core::problem::{Aim, Material, Parameters, Zone};
+use topo_core::problem::{Aim, Block, Condition, Material, Parameters, Problem, Zone};
 use topo_core::symmetry::{Symmetry, Turn};
 use topo_geom::Surface;
 use topo_geom::place::Allowed::{self, ByAll, ByPart, No};
-use topo_geom::place::{FaceCondition, Per, place, plan, symmetries, symmetry, turns};
+use topo_geom::place::{
+    FaceCondition, Per, place, plan, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns,
+};
+use topo_geom::run::Stage;
 
 fn with<T>(run: impl FnOnce(&Context<'_>) -> T) -> T {
     let (pool, cancel) = (NativePool::new(2).unwrap(), CancelWord::new());
@@ -345,4 +349,123 @@ fn the_parts_of_the_fixtures_have_the_symmetry_they_show() {
     assert_eq!(of("geometry/tube.stl"), [0, 1, 2, 7, 8, 10]);
     // A third hole lies beside the middle.
     assert_eq!(of("geometry/plate_with_holes.stl"), [2]);
+}
+
+/// `n` times as many cells along each edge of the same box, with lengths in a unit `unit` times as small.
+fn cantilever(n: usize, unit: f64, traction: [f64; 3], more: &[Condition]) -> (Grid, Problem) {
+    let grid = Grid {
+        cells: [8 * n, 4 * n, 4 * n],
+        size: [unit / n as f64; 3],
+        origin: [-3.0 * unit, 0.0, unit],
+    };
+    let block = |min: [f64; 3], max: [f64; 3]| {
+        let at = |p: [f64; 3]| std::array::from_fn(|d| grid.origin[d] + unit * p[d]);
+        vec![Block {
+            min: at(min),
+            max: at(max),
+        }]
+    };
+    let mut conditions = vec![
+        Condition::Fixed {
+            blocks: block([0.0; 3], [0.0, 4.0, 4.0]),
+            components: [true; 3],
+        },
+        Condition::Load {
+            blocks: block([8.0, 1.0, 0.0], [8.0, 3.0, 4.0]),
+            traction,
+        },
+    ];
+    conditions.extend_from_slice(more);
+    let material = Material {
+        young: 100.0,
+        poisson: 0.3,
+    };
+    let problem = grid.problem(material, &conditions).unwrap();
+    (grid, problem)
+}
+
+#[test]
+fn a_box_is_compared_with_its_image_and_then_its_loads() {
+    let found = |n, unit, traction| {
+        let (grid, problem) = cantilever(n, unit, traction, &[]);
+        symmetries_of_box(&grid, &problem)
+    };
+    let mut down = mirrors(ByPart, ByAll, ByPart);
+    // The ends are square, but the load is not as wide as high.
+    (down[5], down[6], down[9]) = (ByPart, ByPart, ByPart);
+    for (n, unit) in [(1, 1.0), (3, 1.0), (1, 1e-3), (2, 1000.0)] {
+        assert_eq!(found(n, unit, [0.0, 0.0, -0.7]), down, "{n} {unit}");
+    }
+    let mut along = down;
+    along[2] = ByAll;
+    assert_eq!(found(2, 1.0, [0.7, 0.0, 0.0]), along);
+    let mut slanting = down;
+    slanting[1] = ByPart;
+    assert_eq!(found(2, 1.0, [0.0, 0.1, -0.7]), slanting);
+}
+
+#[test]
+fn a_support_a_spring_or_an_output_on_one_side_breaks_the_symmetry_of_a_box() {
+    let side = vec![Block {
+        min: [1.0, 0.0, 1.0],
+        max: [5.0, 0.0, 5.0],
+    }];
+    let spoilers = [
+        Condition::Fixed {
+            blocks: side.clone(),
+            components: [false, false, true],
+        },
+        Condition::Spring {
+            blocks: side.clone(),
+            stiffness: [0.0, 0.0, 1.0],
+        },
+        Condition::Output {
+            blocks: side,
+            direction: [0.0, 0.0, 1.0],
+        },
+    ];
+    for spoiler in spoilers {
+        let (grid, problem) = cantilever(1, 1.0, [0.0, 0.0, -1.0], &[spoiler]);
+        assert_eq!(symmetries_of_box(&grid, &problem)[1], ByPart);
+    }
+}
+
+#[test]
+fn a_box_is_halved_only_between_cells_and_where_its_loads_allow() {
+    let (mut grid, problem) = cantilever(1, 1.0, [0.0, 0.0, -1.0], &[]);
+    let computed = |turn| symmetry_of_box(&grid, &problem, &[turn]).unwrap().computed(grid.cells);
+    assert_eq!(computed(Turn::mirror(1)), [8, 2, 4]);
+    assert_eq!(computed(Turn::mirror(2)), [8, 4, 4]);
+    let refused = |grid: &Grid, turn| symmetry_of_box(grid, &problem, &[turn]).is_err();
+    assert!(refused(&grid, Turn::quarter(2)));
+    grid.cells[1] = 3;
+    assert_eq!(symmetries_of_box(&grid, &problem)[1], No);
+    assert!(refused(&grid, Turn::mirror(1)));
+}
+
+#[test]
+fn half_of_a_box_agrees_with_the_whole() {
+    let (grid, problem) = cantilever(3, 1.0, [0.0, 0.0, -1.0], &[]);
+    let run = |chosen: &[Turn]| {
+        with(|cx| {
+            let mut stage = Stage::of_box(&grid, problem.clone(), chosen, PARAMETERS, None).unwrap();
+            let Stage::Running(run) = &mut stage else {
+                panic!("a box needs no steps before its first iteration")
+            };
+            while run.step(cx).unwrap() == Status::Running {}
+            let mut shown = vec![0.0; run.nodes()];
+            let physical = run.job().physical().as_chunks::<1>().0;
+            run.read(physical, shown.as_chunks_mut::<1>().0).unwrap();
+            (
+                run.job().last().unwrap().compliance,
+                shown,
+                run.job().state().design.len(),
+            )
+        })
+    };
+    let (half, whole) = (run(&[Turn::mirror(1)]), run(&[]));
+    assert_eq!((half.2, whole.2), (grid.cell_count() / 2, grid.cell_count()));
+    assert!((half.0 / whole.0 - 1.0).abs() < 1e-6);
+    assert_eq!((half.1.len(), whole.1.len()), (grid.node_count(), grid.node_count()));
+    assert!(half.1.iter().zip(&whole.1).all(|(a, b)| (a - b).abs() < 1e-4));
 }

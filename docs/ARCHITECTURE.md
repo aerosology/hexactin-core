@@ -164,6 +164,8 @@ axes, three quarter turns, all through the middle of the bounding box.
 - **Found** by laying the image of each triangle on the surface, then the same for the faces and values of loads and supports. Places within
   0.2 % of the diagonal are the same, because the flats of a round face are not mirrored exactly. Zones do not count: the solver
   joins each with its image.
+- **In a box of cubes** without a part (`optimize` in `protocol.ts`) the loads and supports on the nodes are compared, and a mirror plane has to lie
+  between two cells, so a plane problem has none across its only layer.
 - **A chosen symmetry is one of the design.** Where loads and supports share a mirror plane normal to an axis, `Optimization::on_symmetric_grid` computes
   half of the grid for each such plane, and the result is that of the whole grid up to the tolerance of the solver. In every other case the grid stays
   whole and the derivatives are averaged over the images before each update, which makes the design symmetric and nothing faster.
