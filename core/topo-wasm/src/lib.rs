@@ -4,6 +4,7 @@
 
 mod arrays;
 mod geometry;
+mod graphics;
 mod optimize;
 mod part;
 

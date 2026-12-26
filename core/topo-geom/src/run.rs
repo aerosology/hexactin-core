@@ -6,6 +6,7 @@ use crate::place::{FaceCondition, Placed, Sampling, coarser, place, place_on_mes
 use crate::scan::bad;
 use crate::{Surface, Volume};
 use std::borrow::Cow;
+use topo_core::accelerator::Accelerator;
 use topo_core::discretization::Grid;
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
 use topo_core::opt::{Optimization, State};
@@ -272,11 +273,19 @@ impl Run {
         };
         let Placed { inside, problem } = place(&part.surface, &part.grid, part.material, &part.conditions, cx)?;
         let (inside, parameters) = (Some(inside), finer.parameters);
-        let job = Optimization::on_symmetric_grid(&part.grid, inside, problem, symmetry, parameters, Some(state))?;
+        let mut job = Optimization::on_symmetric_grid(&part.grid, inside, problem, symmetry, parameters, Some(state))?;
+        if let Some(accelerator) = self.job.release() {
+            job.accelerate(accelerator);
+        }
         self.view = View::of(&part.grid, symmetry);
         self.job = job;
         self.finer = None;
         self.job.step(cx)
+    }
+
+    /// As [`Optimization::accelerate`]. The small cubes take the graphics card over from the large ones.
+    pub fn accelerate(&mut self, accelerator: Box<dyn Accelerator>) {
+        self.job.accelerate(accelerator);
     }
 
     /// With the numbering of the cubes that are computed now.

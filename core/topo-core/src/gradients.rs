@@ -5,7 +5,7 @@ use crate::pool::Pool;
 use crate::vector::{change, dots, slices, slices_mut};
 
 /// Relative residual of the displacements, in the norm of the preconditioner.
-const TOLERANCE: f64 = 1e-8;
+pub const TOLERANCE: f64 = 1e-8;
 /// Far more than a problem that is held properly needs, even at the highest contrast.
 const LIMIT: usize = 1000;
 

@@ -9,7 +9,8 @@ Topology optimization in Rust: takes a part with loads, springs and supports on 
 
 It reads STL and mesh files, in the browser also STEP, computes on grids of cubes with exactly cut borders or on the cells of the mesh file, and has
 supports, forces (also of uncertain direction), springs, loose bolts, solid and void zones, symmetry and mechanisms. The result is the same bit for bit
-on every machine and any number of threads.
+on every machine and any number of threads. A trial: a page may ask for the graphics card (WebGPU) to solve grids of cubes; the result is then as
+exact, but not the same bit for bit.
 
 ## Start
 
@@ -25,6 +26,7 @@ cd core && cargo run --release -p topo-cli -- optimize ../fixtures/jobs/bracket.
 | `npm run build` | the module for the browser in `module/dist/`: static files, `worker.js` is the one to load |
 | `npm run build:wasm` | the WebAssembly after a change in `core/` |
 | `npm run check` | all checks and tests: Rust, TypeScript, and browsers against the native core |
+| `npm run bench` | a page that times the solver on the graphics card against the one on the processor |
 
 For how it works see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

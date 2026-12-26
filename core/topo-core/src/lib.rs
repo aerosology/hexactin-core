@@ -6,6 +6,7 @@
 #![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 #![feature(portable_simd)]
 
+pub mod accelerator;
 mod banded;
 pub mod check;
 pub mod discretization;

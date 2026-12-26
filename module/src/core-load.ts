@@ -1,3 +1,4 @@
+import type { Graphics } from './graphics';
 import type { PoolMessage, PoolStart } from './pool-worker';
 import threadedUrl from './wasm/threaded/topo_wasm_bg.wasm?url';
 
@@ -9,6 +10,7 @@ export interface LoadedCore {
   readonly build: 'threaded' | 'single';
   readonly threads: number;
   readonly cancelWord: Int32Array | null;
+  readonly graphics?: Graphics;
 }
 
 /** The rest is for the page and the drawing; beyond that the solver waits for memory. */

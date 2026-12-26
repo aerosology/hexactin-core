@@ -5,6 +5,7 @@
 use super::coarsen::Coarsening;
 use super::elasticity::{BLOCK, Density, Elasticity, FAR, NEAR, cell_matrices, stored_row};
 use super::layout::{Field, Lanes, Layout};
+use crate::accelerator::Grid;
 use crate::banded::Banded;
 use crate::faces::Face;
 use crate::job::{Context, JobError, try_collect, try_vec};
@@ -296,6 +297,22 @@ impl Level {
                 finest.held.apply(x, y);
             }
             Matrix::Stencil(matrix) => multiply(pool, &self.layout, matrix, x, y),
+        }
+    }
+
+    fn grid(&self, halved: [bool; 3]) -> Grid<'_> {
+        let mut steps = chebyshev(self.largest / RANGE, self.largest).map(|(keep, add)| [keep, add]);
+        Grid {
+            cells: self.layout.cells,
+            row: self.layout.row,
+            len: self.layout.len,
+            halved,
+            matrix: match &self.matrix {
+                Matrix::None => &[],
+                Matrix::Stencil(matrix) => matrix,
+            },
+            inverse: &self.inverse,
+            steps: [(); DEGREE].map(|()| steps.next().unwrap_or_default()),
         }
     }
 
@@ -728,6 +745,40 @@ impl Multigrid {
             }
         }
         self.direct.factorize();
+    }
+
+    /// Three rows per node, x first, without padding.
+    pub fn inverse_of_coarsest(&self, pool: &Pool) -> Result<Vec<f32>, JobError> {
+        let n = self.solution.len();
+        let mut inverse = try_vec(0.0, n * n)?;
+        let to = Parts::new(&mut inverse);
+        let mut place = vec![0; self.order.len()];
+        for (node, index) in self.order.iter().enumerate() {
+            place[*index] = node;
+        }
+        pool.run(n, 1, &|column| {
+            let mut x = vec![0.0; n];
+            x[3 * self.order[column / 3] + column % 3] = 1.0;
+            self.direct.solve(&mut x);
+            // SAFETY: every item has its own row; the matrix is symmetric.
+            let row = unsafe { to.part(n * column, n) };
+            for (x, node) in x.as_chunks::<3>().0.iter().zip(&place) {
+                row[3 * node..][..3]
+                    .iter_mut()
+                    .zip(x)
+                    .for_each(|(to, x)| *to = *x as f32);
+            }
+        });
+        Ok(inverse)
+    }
+
+    pub fn grids(&self) -> Vec<Grid<'_>> {
+        let halved = self.steps.iter().map(|s| s.halved).chain([[false; 3]]);
+        self.levels
+            .iter()
+            .zip(halved)
+            .map(|(level, halved)| level.grid(halved))
+            .collect()
     }
 
     /// One V-cycle for K x = `b`: linear, symmetric and positive in `b`.

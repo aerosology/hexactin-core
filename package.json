@@ -1,6 +1,6 @@
 {
   "name": "hexactine-core",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Topology optimization core in Rust: on the command line and as a module for the browser",
   "type": "module",
@@ -18,6 +18,7 @@
     "test:core": "cd core && cargo test --workspace",
     "lint:core": "cd core && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings",
     "e2e": "cd module && vite build --mode e2e && playwright test",
+    "bench": "cd module && vite build --mode bench && vite preview --mode bench --port 4320 --open /bench/",
     "check": "npm run lint:core && npm run test:core && npm run build:wasm && npm run typecheck && npm run lint && npm test && npm run build && npm run e2e"
   },
   "dependencies": {

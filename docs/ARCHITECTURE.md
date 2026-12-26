@@ -23,7 +23,7 @@
 
 1. **The same result on every machine.** Work is split into fixed items, and every sum has a fixed order. Only then are 1 and N
    threads, native and browser equal bit for bit. No relaxed SIMD, no fused multiply-add behind a feature flag, no sum over "whatever a
-   thread computed". The system check proves it for the foundation; every new kernel gets the same test. Functions of
+   thread computed". The one exception is the graphics card, below. The system check proves it for the foundation; every new kernel gets the same test. Functions of
    Rust's standard library that round differently natively and in the browser are refused by a lint (`core/clippy.toml`; use `topo_core::math`).
 2. **Short steps.** A job implements `Job::step`. Inside long loops it calls `Context::check_cancelled` at least once per solver
    iteration. The relay writes the job's id into the cancel word in shared memory, so a cancel works while the core computes.
@@ -128,6 +128,32 @@ iteration, and a run that goes on afterwards is the same bit for bit.
 - Linear cells know the strain at their quadrature points only, not at the surface where it is largest; so for each node a linear function
   is fitted to the strain at the points around it, each weighted with its stiffness (`stress.rs`). At the hole of a solid plate (Kirsch)
   the peak is then 14, 8 and 3 % too low with 4, 8 and 16 cells over the radius, where the plain mean gives 29, 17 and 9 %.
+
+## The graphics card (a trial)
+
+Only when the page asks for it (`graphics` in `init`), and only for grids of cubes, around a part as well. Free meshes are solved on the processor.
+
+- **What it computes:** the conjugate gradients with their multigrid cycle, in single precision (`accelerator.rs`, `module/src/graphics-shaders.ts`). Matrices,
+  filter, derivatives and update stay on the processor: about a quarter of the time of an iteration at 331,776 cells, so the whole can become four times as
+  fast at most.
+- **Why the result is as exact:** the processor computes what is left in double precision and asks again, three times as a rule, until the same tolerance is
+  reached. That costs 4 to 8 % more iterations of the solver. If the card fails or gets nowhere, the processor goes on alone.
+- **It breaks rule 1:** each card rounds differently, so the result is the same up to the tolerance, not bit for bit. That is why it is off by default.
+- **How the core waits:** the card has a worker of its own (`graphics-worker.ts`), which reads and writes the shared memory of the core while the core sleeps. So the
+  solver stays free of promises, and without shared memory there is no graphics card.
+- **A part in the grid** brings the shares of its cut cells, any other penalty the stiffness at each Gauss point, and springs at nodes or over faces
+  a matrix for each of their cells (`Weights` and `springs` in `accelerator.rs`). All of that concerns the finest grid alone: the coarser ones get
+  their matrices from the processor anyway.
+- **The finest grid** goes through memory in two passes, cells then nodes. Computing it in groups that share fast memory took 40 times as long on Chromium's
+  software card and twice as long on an Intel Iris Xe at 41,472 cells; at 331,776 cells it was a tenth faster there.
+- **The matrices of the coarser grids** lie on the card in half precision, scaled per node. The first of them is as much memory as everything on the
+  finest grid, and memory is what limits a card built into the processor. It costs no iteration.
+- **Measured** on an Intel Iris Xe against 8 threads of its i5-1235U, one run each: 1.3 times as fast over a whole run at 41,472 cells and 1.4 times
+  at 331,776, there 1.55 times in late iterations. About 0.7 of their 1.8 s are the processor's other work, so no card gets beyond 3.8 times. Chromium
+  on Linux gives a page the card only if it draws with Vulkan itself (`module/bench/index.html`).
+- **With [mesh continuation](#mesh-continuation)** the small cubes take the card over from the large ones (`Run::accelerate`).
+- **A page changes its mind** with `setGraphics` of `client.ts`, which starts the core anew, because the card is asked for once in `init`.
+- `npm run bench` compares both on this computer, for a full box and for a part, with the time of every step on the card.
 
 ## Symmetry
 

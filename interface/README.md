@@ -13,7 +13,7 @@ between them: no shared memory, no functions. Neither side has to know how the o
 A core is a folder of static files with a module script `worker.js` in it, served from the address of the page:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/0.1.1/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/0.2.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -21,11 +21,15 @@ Threads need a cross-origin isolated page (`Cross-Origin-Opener-Policy: same-ori
 second one on the files of the core as well). Without that the core computes on one thread. A Content-Security-Policy needs
 `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and `connect-src 'self'`.
 
+With `graphics` in `init` a core may solve on the graphics card where the browser offers one (WebGPU); `ready` then names the card or says why none
+computes. The result is as exact, but not the same bit for bit, so a page asks for it only when its user has chosen that. `setGraphics` of
+`client.ts` starts the core anew with the other choice.
+
 ## The order of the messages
 
 ```
 page                                     core
- init {build?, threads?}        ──▶
+ init {build?, threads?, graphics?} ──▶
                                 ◀──      ready {interface, capabilities}      or fatal {message}
  start {id, spec}               ──▶
                                 ◀──      progress {id, progress}              any number of times

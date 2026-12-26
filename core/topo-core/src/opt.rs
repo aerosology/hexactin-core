@@ -3,6 +3,7 @@ mod criteria;
 mod directions;
 mod projection;
 
+use crate::accelerator::Accelerator;
 use crate::discretization::{Discretization, Grid, LOOSE, Mesh};
 use crate::grid::{Cubes, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, try_collect, try_vec};
@@ -350,6 +351,15 @@ impl Optimization {
             volume_filtered: try_vec(0.0, nodes)?,
             on,
         })
+    }
+
+    pub fn accelerate(&mut self, accelerator: Box<dyn Accelerator>) {
+        self.on.accelerate(accelerator);
+    }
+
+    /// Takes the graphics card back, for the optimization that follows this one.
+    pub fn release(&mut self) -> Option<Box<dyn Accelerator>> {
+        self.on.release()
     }
 
     pub fn last(&self) -> Option<Iteration> {

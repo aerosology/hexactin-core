@@ -1,6 +1,7 @@
 //! The operator, the solver and the filter against mechanics and calculus, on grids of every awkward shape.
 
 use super::*;
+use crate::accelerator::Answer;
 use crate::job::CancelWord;
 use crate::pool::NativePool;
 use crate::problem::Material;
@@ -430,4 +431,50 @@ fn a_node_is_inside_when_all_its_cells_are() {
     // The cells with x < 2: of their nodes those at x = 2 also belong to others.
     let inside = on.nodes_inside(&|cell| cell % 3 < 2).unwrap();
     assert!(inside.iter().enumerate().all(|(n, inside)| *inside == (n % 4 < 2)));
+}
+
+/// A graphics card that fails at the `fails_at`-th question and answers nonsense before.
+struct Broken {
+    fails_at: usize,
+    asked: usize,
+}
+
+impl Accelerator for Broken {
+    fn set(&mut self, _system: &System<'_>) -> bool {
+        true
+    }
+
+    fn solve(&mut self, r: &Field<f32>, x: &mut Field<f32>, _goal: f64, _reduction: f64) -> Option<Answer> {
+        self.asked += 1;
+        x.clone_from(r);
+        let answer = Answer {
+            length: 1.0 / self.asked as f64,
+            iterations: 3,
+        };
+        (self.asked < self.fails_at).then_some(answer)
+    }
+}
+
+#[test]
+fn a_broken_graphics_card_does_not_change_the_solution() {
+    let grid = grid([8, 12, 8], [0.5; 3]);
+    let f = everywhere(&grid, |x| if x[0] == 4.0 { [0.0, 1.0, 0.0] } else { [0.0; 3] });
+    let solve = |device: Option<Broken>| {
+        with_threads(2, |cx| {
+            let mut on = cubes(&grid, clamped(&grid), |_| ());
+            if let Some(device) = device {
+                on.accelerate(Box::new(device));
+            }
+            on.set_density(cx, &noise(grid.node_count(), 1)).unwrap();
+            let mut u = vec![0.0; f.len()];
+            on.solve(cx, &f, &mut u).unwrap();
+            u
+        })
+    };
+    let right = solve(None);
+    let size = right.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
+    for fails_at in [1, 2, 4, 100] {
+        let u = solve(Some(Broken { fails_at, asked: 0 }));
+        assert!(largest_difference(&u, &right) < 1e-7 * size, "{fails_at}");
+    }
 }

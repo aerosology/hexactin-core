@@ -1,6 +1,8 @@
 use crate::arrays::{Float32Array, Float64Array, float32, float64};
+use crate::graphics::Graphics;
 use crate::part::PartProblem;
 use crate::{Failure, bad, context, grid, triple};
+use js_sys::Function;
 use topo_core::discretization::Grid;
 use topo_core::job::{Status, try_vec};
 use topo_core::opt::{Optimization, State};
@@ -157,6 +159,16 @@ impl OptimizationParameters {
     }
 }
 
+impl OptimizationJob {
+    fn offer(&mut self) {
+        if let Stage::Running(run) = &mut self.stage
+            && let Some(graphics) = self.graphics.take()
+        {
+            run.accelerate(Box::new(graphics));
+        }
+    }
+}
+
 impl OptimizationParameters {
     /// Leaves no design to go on from.
     fn start(&mut self) -> Result<Start, Failure> {
@@ -190,6 +202,8 @@ pub struct OptimizationJob {
     id: u32,
     stage: Stage,
     shown: Vec<f32>,
+    /// Offered before the optimization of a part exists.
+    graphics: Option<Graphics>,
 }
 
 /// Where the densities are shown.
@@ -237,6 +251,7 @@ impl OptimizationJob {
             id,
             stage: Stage::of(job),
             shown: Vec::new(),
+            graphics: None,
         })
     }
 
@@ -251,6 +266,7 @@ impl OptimizationJob {
             id,
             stage: Stage::Part(problem.take()?, start),
             shown: Vec::new(),
+            graphics: None,
         })
     }
 
@@ -261,7 +277,14 @@ impl OptimizationJob {
             return Ok(run.step(&context(self.id))? == Status::Done);
         }
         self.stage = std::mem::replace(&mut self.stage, Stage::Failed).next(&context(self.id))?;
+        self.offer();
         Ok(false)
+    }
+
+    /// Offers a graphics card to the solver, before the first step. Only a grid of cubes takes it.
+    pub fn accelerate(&mut self, set: Function, solve: Function) {
+        self.graphics = Some(Graphics { set, solve });
+        self.offer();
     }
 
     /// Goes on with a run that has ended or was stopped, as the job `id`.

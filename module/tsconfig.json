@@ -20,5 +20,5 @@
     "noEmit": true
   },
   "include": [".", "../interface"],
-  "exclude": ["dist", "dist-e2e"]
+  "exclude": ["dist", "dist-e2e", "dist-bench"]
 }

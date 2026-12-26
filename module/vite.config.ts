@@ -9,16 +9,17 @@ const headers: Record<string, string> =
 export default defineConfig(({ mode }) => {
   const { module, worker } = delivery();
   const testing = mode === 'e2e';
+  const measuring = mode === 'bench';
   return {
     base: './', // the module works in whatever folder it is served from
-    plugins: testing ? [] : [module],
+    plugins: testing || measuring ? [] : [module],
     preview: { headers: { ...headers, 'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" } },
     build: {
       target: 'es2024',
-      outDir: testing ? 'dist-e2e' : 'dist',
+      outDir: testing ? 'dist-e2e' : measuring ? 'dist-bench' : 'dist',
       modulePreload: false,
       rolldownOptions: {
-        input: { worker: 'src/worker.ts', ...(testing && { page: 'test/browser/index.html' }) },
+        input: { worker: 'src/worker.ts', ...(testing && { page: 'test/browser/index.html' }), ...(measuring && { page: 'bench/index.html' }) },
         // The one name that a page has to know.
         output: { entryFileNames: ({ name }) => (name === 'worker' ? 'worker.js' : 'assets/[name]-[hash].js') },
       },

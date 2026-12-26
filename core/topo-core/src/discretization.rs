@@ -1,5 +1,6 @@
 //! Where a problem is computed, on a grid of cubes or on a free mesh, behind one interface for the optimizer.
 
+use crate::accelerator::Accelerator;
 use crate::job::{Context, JobError};
 
 /// Cells and nodes are numbered x first, then y, then z.
@@ -171,6 +172,14 @@ pub trait Discretization {
         v: &[f64],
         derivative: &mut [f64],
     ) -> Result<f64, JobError>;
+
+    /// Hands the solver to a graphics card where that is possible.
+    fn accelerate(&mut self, _accelerator: Box<dyn Accelerator>) {}
+
+    /// Takes the graphics card back, for the solver that follows this one.
+    fn release(&mut self) -> Option<Box<dyn Accelerator>> {
+        None
+    }
 
     /// Von Mises stress at each node, as solid material has it under the same strain; 0 at nodes without a cell. The
     /// density decides how much each cell around a node counts.

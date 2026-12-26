@@ -340,6 +340,11 @@ export interface Iteration {
   readonly change: number;
   readonly beta: number;
   readonly solverIterations: number;
+  /**
+   * Milliseconds the core waited for the graphics card, to hand over the system and to solve it; 0 if that did not take part. And how many
+   * systems the card began and left to the processor.
+   */
+  readonly graphics?: { readonly set: number; readonly solve: number; readonly givenUp: number };
 }
 
 export interface OptimizeProgress {
@@ -514,13 +519,19 @@ export interface Capabilities {
   /** Logical processors of the computer. */
   readonly cores: number;
   readonly note?: string;
+  /** Only if the page asked for it: the graphics card that solves, or why none does. */
+  readonly graphics?: { readonly name: string } | { readonly error: string };
 }
 
 export type JobId = number;
 
 export type ToEngine =
-  /** First and once. `single`: one thread, also where more are possible. */
-  | { readonly type: 'init'; readonly build?: 'single'; readonly threads?: number }
+  /**
+   * First and once. `single`: one thread, also where more are possible. `graphics`: grids of cubes are solved on the graphics card if there is one;
+   * the result is as exact, but not the same bit for bit. A card that the browser
+   * imitates on the processor counts only with `software-too`, for tests.
+   */
+  | { readonly type: 'init'; readonly build?: 'single'; readonly threads?: number; readonly graphics?: true | 'software-too' }
   | { readonly type: 'start'; readonly id: JobId; readonly spec: JobSpec }
   | { readonly type: 'cancel'; readonly id: JobId }
   /**
