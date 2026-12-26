@@ -8,10 +8,11 @@ mod multigrid;
 #[cfg(test)]
 mod tests;
 
+use crate::accelerator::{Accelerator, System, Weights};
 use crate::discretization::{Discretization, Grid, VOID, number, place, stiffness_above};
 use crate::faces::{Face, Layers, Place};
-use crate::gradients::Gradients;
-use crate::job::{Context, JobError, try_vec};
+use crate::gradients::{Gradients, TOLERANCE};
+use crate::job::{Context, JobError, room_for, try_vec};
 use crate::math;
 use crate::pool::Pool;
 use crate::problem::{Parameters, Problem};
@@ -32,6 +33,7 @@ pub struct Cubes {
     shear: f64,
     /// By the longest edge.
     size: [f64; 3],
+    poisson: f64,
     penalty: f64,
     epsilon: f64,
     elasticity: Elasticity<f64x4>,
@@ -49,6 +51,127 @@ pub struct Cubes {
     mirrored: [bool; 3],
     gradients: Gradients<3>,
     r32: Field<f32>,
+    accelerator: Option<Accelerated>,
+}
+
+struct Accelerated {
+    device: Box<dyn Accelerator>,
+    /// It has the current system.
+    ready: bool,
+    fixed: Vec<u32>,
+    /// As in [`System`].
+    sprung: Vec<u32>,
+    springs: Vec<f32>,
+    x: Field<f32>,
+}
+
+/// The cell and the corner in it that stand for the node at a place: any of the cells around it would do.
+fn cell_at(layout: &Layout, place: usize) -> (usize, usize) {
+    let at = layout.position(place);
+    let cell: [usize; 3] = std::array::from_fn(|d| at[d].min(layout.cells[d] - 1));
+    let corner = (0..3).map(|d| (at[d] - cell[d]) << d).sum();
+    (number(layout.cells, cell), corner)
+}
+
+/// Each answer of the graphics card makes the residual this much smaller: less costs more rounds, and more is close to
+/// what single precision can do.
+const REDUCTION: f64 = 1e-4;
+/// Three are usual.
+const ROUNDS: usize = 12;
+
+impl Accelerated {
+    fn new(device: Box<dyn Accelerator>, layout: &Layout, held: &Held<f64>) -> Result<Self, JobError> {
+        let mut fixed = try_vec(0, layout.len)?;
+        for (c, nodes) in held.fixed.iter().enumerate() {
+            nodes.iter().for_each(|node| fixed[*node as usize] |= 1 << c);
+        }
+        let of_faces = held.faces.iter().map(|face| number(layout.cells, face.cell));
+        let of_nodes = held
+            .springs
+            .iter()
+            .flatten()
+            .map(|(place, _)| cell_at(layout, *place as usize).0);
+        let mut sprung = room_for(held.faces.len() + held.springs.iter().map(Vec::len).sum::<usize>())?;
+        sprung.extend(of_faces.chain(of_nodes).map(|cell| cell as u32));
+        sprung.sort_unstable();
+        sprung.dedup();
+        Ok(Self {
+            device,
+            ready: false,
+            fixed,
+            springs: try_vec(0.0, 192 * sprung.len())?,
+            sprung,
+            x: field(0.0, layout.len)?,
+        })
+    }
+
+    /// Fills in [`System::springs`] for the present stiffness of the faces.
+    fn set_springs(&mut self, layout: &Layout, held: &Held<f64>) {
+        let Self { sprung, springs, .. } = self;
+        springs.fill(0.0);
+        // Every cell asked for is in the list.
+        let first = |cell: usize| 192 * sprung.binary_search(&(cell as u32)).unwrap_or_default();
+        for face in &held.faces {
+            let to = &mut springs[first(number(layout.cells, face.cell))..][..192];
+            for (c, stiffness) in face.stiffness.iter().enumerate() {
+                for (j, row) in face.shape.iter().enumerate() {
+                    for (i, share) in row.iter().enumerate() {
+                        to[64 * c + 8 * i + j] += (stiffness * share) as f32;
+                    }
+                }
+            }
+        }
+        for (c, nodes) in held.springs.iter().enumerate() {
+            for (place, stiffness) in nodes {
+                let (cell, corner) = cell_at(layout, *place as usize);
+                springs[first(cell) + 64 * c + 9 * corner] += *stiffness as f32;
+            }
+        }
+    }
+
+    /// Improves `gradients.x`, once `gradients.r` is set. Returns the number of iterations, or `None` if the graphics card
+    /// does not get there; `x` is then still a start vector, and `r` belongs to it.
+    fn solve(
+        &mut self,
+        cx: &Context<'_>,
+        gradients: &mut Gradients<3>,
+        r32: &mut Field<f32>,
+        residual: impl Fn(&Field<f64>, &Field<f64>, &mut Field<f64>),
+    ) -> Result<Option<usize>, JobError> {
+        let (pool, Gradients { b, x, r, .. }) = (cx.pool, gradients);
+        let size = to_single(pool, slices(b), slices_mut(r32));
+        let Some(whole) = self.device.solve(r32, &mut self.x, f64::INFINITY, 1.0) else {
+            return Ok(None);
+        };
+        let goal = TOLERANCE * whole.length * size;
+        let (mut iterations, mut before) = (0, f64::INFINITY);
+        for _ in 0..ROUNDS {
+            cx.check_cancelled()?;
+            let size = to_single(pool, slices(r), slices_mut(r32));
+            let Some(answer) = self.device.solve(r32, &mut self.x, goal / size, REDUCTION) else {
+                break;
+            };
+            let length = answer.length * size;
+            if length <= goal {
+                return Ok(Some(iterations));
+            }
+            let closer = length < 0.5 * before;
+            if !closer || answer.iterations == 0 {
+                break;
+            }
+            (iterations, before) = (iterations + answer.iterations, length);
+            change(pool, slices_mut(x), |piece, x| {
+                for (x, step) in x.into_iter().zip(&self.x) {
+                    let step = &step[piece.clone()];
+                    x.iter_mut()
+                        .zip(step)
+                        .for_each(|(x, step)| *x += f64::from(*step) * size);
+                }
+            });
+            residual(b, x, r);
+        }
+        Ok(None)
+    }
 }
 
 fn nodes(layout: &Layout) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -151,6 +274,7 @@ impl Cubes {
             stiffness,
             shear: problem.material.shear() / edge,
             size,
+            poisson,
             penalty: parameters.penalty,
             epsilon: parameters.epsilon,
             elasticity: Elasticity::new(size, poisson, parameters.epsilon),
@@ -179,6 +303,7 @@ impl Cubes {
             mirrored,
             gradients: Gradients::new(layout.len)?,
             r32: field(0.0, layout.len)?,
+            accelerator: None,
         })
     }
 
@@ -204,7 +329,30 @@ impl Cubes {
             convert(pool, [&self.density.stored], [&mut self.density32.stored], |x| x as f32);
         }
         self.layers.update(&mut self.held.faces, &self.density.nodal);
-        self.multigrid.update(cx, &self.density32, &self.held.faces)
+        self.multigrid.update(cx, &self.density32, &self.held.faces)?;
+        if let Some(accelerated) = &mut self.accelerator {
+            accelerated.set_springs(layout, &self.held);
+            let direct = self.multigrid.inverse_of_coarsest(cx.pool)?;
+            let Density { nodal, stored, inside } = &self.density32;
+            let system = System {
+                size: self.size,
+                poisson: self.poisson,
+                epsilon: self.epsilon,
+                density: nodal,
+                weights: match (stored.is_empty(), inside.is_empty()) {
+                    (false, _) => Weights::Stiffness(stored),
+                    (true, false) => Weights::Shares(inside),
+                    (true, true) => Weights::None,
+                },
+                sprung: &accelerated.sprung,
+                springs: &accelerated.springs,
+                fixed: &accelerated.fixed,
+                grids: self.multigrid.grids(),
+                direct: &direct,
+            };
+            accelerated.ready = accelerated.device.set(&system);
+        }
+        Ok(())
     }
 
     fn padded(&self, pool: &Pool, u: &[f64]) -> Result<Field<f64>, JobError> {
@@ -222,15 +370,23 @@ impl Cubes {
             self.elasticity.apply(pool, &self.layout, &self.density, u, f);
             self.held.apply(u, f);
         };
+        let residual = |b: &Field<f64>, x: &Field<f64>, r: &mut Field<f64>| {
+            multiply(x, r);
+            change(pool, slices_mut(r), |piece, r| {
+                for (r, b) in r.into_iter().zip(b) {
+                    r.iter_mut().zip(&b[piece.clone()]).for_each(|(r, b)| *r = b - *r);
+                }
+            });
+        };
         let Gradients { b, x, r, .. } = &mut self.gradients;
         self.held.clear(x);
         self.held.clear(b);
-        multiply(x, r);
-        change(pool, slices_mut(r), |piece, r| {
-            for (r, b) in r.into_iter().zip(&*b) {
-                r.iter_mut().zip(&b[piece.clone()]).for_each(|(r, b)| *r = b - *r);
-            }
-        });
+        residual(b, x, r);
+        if let Some(accelerated) = self.accelerator.as_mut().filter(|a| a.ready)
+            && let Some(iterations) = accelerated.solve(cx, &mut self.gradients, &mut self.r32, residual)?
+        {
+            return Ok(iterations);
+        }
         self.gradients.solve(cx, multiply, |r, z| {
             let size = to_single(pool, slices(r), slices_mut(&mut self.r32));
             let solution = self.multigrid.solve(pool, &self.density32, &self.r32);
@@ -332,6 +488,15 @@ impl Discretization for Cubes {
         Ok(self.stiffness * energy)
     }
 
+    fn accelerate(&mut self, device: Box<dyn Accelerator>) {
+        // It is only an offer: without memory for it the processor computes.
+        self.accelerator = Accelerated::new(device, &self.layout, &self.held).ok();
+    }
+
+    fn release(&mut self) -> Option<Box<dyn Accelerator>> {
+        self.accelerator.take().map(|accelerated| accelerated.device)
+    }
+
     fn set_contact(&mut self, holds: &[bool]) {
         self.layers.set_contact(holds);
     }
@@ -404,7 +569,8 @@ impl Discretization for Cubes {
 
     fn von_mises(&self, cx: &Context<'_>, u: &[f64], to: &mut [f64]) -> Result<(), JobError> {
         assert!(u.len() == 3 * self.nodes() && to.len() == self.nodes());
-        let (layout, size) = (&self.layout, self.size);
+        let (layout, size, mirrored) = (&self.layout, self.size, self.mirrored);
+        let (elasticity, density, shear) = (&self.elasticity, &self.density, self.shear);
         let slopes: [_; 8] = std::array::from_fn(|q| slopes(size, q));
         let count = layout.cells.map(|c| c + 1);
         change_by(cx.pool, 256, 1, [to], |piece, [to]| {
@@ -418,14 +584,14 @@ impl Discretization for Cubes {
                 for side in 0..8 {
                     let mut cell: [usize; 3] = std::array::from_fn(|d| (at[d] + (side >> d & 1)).wrapping_sub(1));
                     // Beyond a mirror lies the image of the cell before it.
-                    let image: [bool; 3] = std::array::from_fn(|d| self.mirrored[d] && cell[d] == layout.cells[d]);
+                    let image: [bool; 3] = std::array::from_fn(|d| mirrored[d] && cell[d] == layout.cells[d]);
                     (0..3).filter(|d| image[*d]).for_each(|d| cell[d] -= 1);
                     if (0..3).any(|d| cell[d] >= layout.cells[d]) {
                         continue;
                     }
                     let [i, j, k] = cell;
                     let lane = i % 4;
-                    let stiffness = self.elasticity.stiffness(layout, &self.density, j, k, i - lane);
+                    let stiffness = elasticity.stiffness(layout, density, j, k, i - lane);
                     let nodes = corners(layout.cells, number(layout.cells, cell));
                     for (q, slopes) in slopes.iter().enumerate() {
                         let mut slope = [[0.0; 3]; 3];
@@ -447,7 +613,7 @@ impl Discretization for Cubes {
                         fit.add(stiffness[q][lane], from, slope);
                     }
                 }
-                *to = self.shear * fit.von_mises();
+                *to = shear * fit.von_mises();
             }
         });
         cx.check_cancelled()

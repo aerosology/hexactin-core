@@ -2,7 +2,10 @@
 
 mod support;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use support::*;
+use topo_core::accelerator::{Accelerator, Answer, System};
 use topo_core::job::{CancelWord, Context, JobError, Status};
 use topo_core::opt::{Iteration, State};
 use topo_core::pool::NativePool;
@@ -328,6 +331,33 @@ fn a_limit_before_the_change_holds_and_can_be_raised() {
 }
 
 /// A solid zone that only the small cubes can leave small enough
+/// A graphics card that takes no system and notes the cells of each one it is offered.
+struct Offered(Rc<RefCell<Vec<[usize; 3]>>>);
+
+impl Accelerator for Offered {
+    fn set(&mut self, system: &System<'_>) -> bool {
+        self.0.borrow_mut().push(system.grids[0].cells);
+        false
+    }
+
+    fn solve(&mut self, _r: &[Vec<f32>; 3], _x: &mut [Vec<f32>; 3], _goal: f64, _reduction: f64) -> Option<Answer> {
+        None
+    }
+}
+
+#[test]
+fn the_small_cubes_take_the_graphics_card_over_from_the_large_ones() {
+    let offered = Rc::new(RefCell::new(vec![]));
+    on(2, |cx| {
+        let mut run = Case::new(Some(4)).start(cx).unwrap();
+        run.accelerate(Box::new(Offered(offered.clone())));
+        go(&mut run, cx, 6);
+    });
+    let offered = offered.borrow();
+    assert_eq!(offered.first(), Some(&[12, 3, 5]));
+    assert_eq!(offered.last(), Some(&[24, 6, 10]));
+}
+
 #[test]
 fn a_part_that_large_cubes_cannot_hold_starts_with_the_small_ones() {
     let thin = |coarse| {

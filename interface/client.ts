@@ -29,6 +29,8 @@ export interface EngineOptions {
   readonly build?: 'single';
   /** Without it two thirds of the logical processors. */
   readonly threads?: number;
+  /** Solves grids of cubes on the graphics card, if there is one: as exact, but not the same bit for bit. */
+  readonly graphics?: boolean | 'software-too';
   /** Starts the worker with the first job. */
   readonly lazy?: boolean;
   /**
@@ -56,6 +58,11 @@ export interface Engine {
   run<K extends JobKind>(spec: JobSpec<K> & { readonly kind: K }, options?: RunOptions<K>): Promise<Finished<K>>;
   /** Ends a running optimization after the current iteration; its promise resolves with the design reached. */
   stop(): void;
+  /**
+   * Starts the core anew with or without the graphics card, which loses the open part and the last optimization. Throws `busy` while
+   * a job runs.
+   */
+  setGraphics(graphics: NonNullable<EngineOptions['graphics']>): void;
   dispose(): void;
 }
 
@@ -72,11 +79,13 @@ export class EngineClient implements Engine {
   private lastId: JobId = 0;
   private state: EngineStatus = { state: 'starting' };
   private readonly listeners = new Set<() => void>();
+  private graphics: EngineOptions['graphics'];
 
   constructor(
     private readonly createWorker: () => EngineWorker,
     private readonly options: EngineOptions = {},
   ) {
+    this.graphics = options.graphics;
     if (!options.lazy) this.start();
   }
 
@@ -140,6 +149,13 @@ export class EngineClient implements Engine {
     if (this.current) this.worker?.postMessage({ type: 'stop', id: this.current.id });
   }
 
+  setGraphics(graphics: NonNullable<EngineOptions['graphics']>): void {
+    if (this.current) throw new EngineError('busy', 'another job is running');
+    if (this.disposed || graphics === (this.graphics ?? false)) return;
+    this.graphics = graphics;
+    if (this.worker) this.start(); // a lazy one starts with it
+  }
+
   dispose(): void {
     this.disposed = true;
     this.current?.settle(new EngineError('cancelled', 'the engine was closed'));
@@ -184,7 +200,8 @@ export class EngineClient implements Engine {
       this.crashed(e.message || 'the engine could not be loaded');
     };
     const { build, threads } = this.options;
-    worker.postMessage({ type: 'init', ...(build && { build }), ...(threads !== undefined && { threads }) });
+    const { graphics } = this;
+    worker.postMessage({ type: 'init', ...(build && { build }), ...(threads !== undefined && { threads }), ...(graphics && { graphics }) });
   }
 
   private crashed(message: string): void {

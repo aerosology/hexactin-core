@@ -253,6 +253,45 @@ describe('a lazy client', () => {
   });
 });
 
+describe('the choice of the graphics card', () => {
+  it('starts a new engine that is told of it, and only when it changes', () => {
+    const first = worker();
+    first.ready();
+    client.setGraphics(true);
+    expect(first.terminated).toBe(true);
+    expect(client.getStatus().state).toBe('starting');
+    expect(worker().received).toEqual([{ type: 'init', graphics: true }]);
+    client.setGraphics(true);
+    expect(workers).toHaveLength(2);
+    client.setGraphics(false);
+    expect(workers).toHaveLength(3);
+    expect(worker().received).toEqual([{ type: 'init' }]);
+  });
+
+  it('is refused while a job runs', async () => {
+    worker().ready();
+    const run = client.run(SPEC);
+    await flush();
+    expect(() => {
+      client.setGraphics(true);
+    }).toThrow('another job is running');
+    expect(workers).toHaveLength(1);
+    worker().say({ type: 'done', id: 1, result: RESULT, ms: 1 });
+    await run;
+  });
+
+  it('waits in a lazy client for its first job', async () => {
+    const started: FakeWorker[] = [];
+    const lazy = new EngineClient(() => { started.push(new FakeWorker()); return started.at(-1) ?? new FakeWorker(); }, { lazy: true });
+    lazy.setGraphics(true);
+    expect(started).toHaveLength(0);
+    void lazy.run(SPEC).catch(() => undefined);
+    await flush();
+    expect(started[0]?.received).toEqual([{ type: 'init', graphics: true }]);
+    lazy.dispose();
+  });
+});
+
 it('replaces an engine that does not hear a cancel within a second', async () => {
   let started = 0;
   let last = new FakeWorker();

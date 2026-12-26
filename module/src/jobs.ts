@@ -218,7 +218,7 @@ function deformationOf(job: OptimizationJob, level: number): OptimizeResult['def
   }
 }
 
-export function createJobs({ api, memory }: LoadedCore): (id: JobId, spec: JobSpec) => RunningJob | Promise<RunningJob> {
+export function createJobs({ api, memory, graphics }: LoadedCore): (id: JobId, spec: JobSpec) => RunningJob | Promise<RunningJob> {
   let part: OpenPart | null = null;
   let kept: OptimizationJob | null = null;
 
@@ -407,7 +407,7 @@ export function createJobs({ api, memory }: LoadedCore): (id: JobId, spec: JobSp
         const last = lastIteration(job);
         if (last && last.number !== reported) {
           reported = last.number;
-          fresh.push(last);
+          fresh.push(graphics ? { ...last, graphics: graphics.takeWaited() } : last);
         }
         return done;
       },
@@ -459,6 +459,7 @@ export function createJobs({ api, memory }: LoadedCore): (id: JobId, spec: JobSp
         kept?.free(); // first, so that there is room for the next one
         kept = null;
         kept = spec.kind === 'optimize' ? createOptimization(api, id, spec) : createPartOptimization(api, id, spec);
+        if (graphics) kept.accelerate(graphics.set, graphics.solve);
         return optimization(kept);
       case 'resume':
         if (!kept) throw badInput('there is no run to go on with');

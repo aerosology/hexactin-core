@@ -4,10 +4,12 @@ import { createJobs, type RunningJob } from './jobs';
 import type { Issue, IssueCode, JobId, JobSpec, ToEngine } from '../../interface/protocol';
 import type { FromCore } from './relay';
 
+type Options = Omit<Extract<ToEngine, { type: 'init' }>, 'type'>;
+
 export interface EngineHost {
   readonly cores: number;
   post(message: FromCore): void;
-  load(options: { build?: 'single'; threads?: number }): Promise<{ core: LoadedCore; note?: string }>;
+  load(options: Options): Promise<{ core: LoadedCore; note?: string; graphicsError?: string }>;
   /** Lets waiting messages be handled. */
   pause(): Promise<void>;
 }
@@ -37,15 +39,16 @@ export function createEngine(host: EngineHost): (message: ToEngine) => void {
   let onRead: () => void = () => undefined;
   const densityRead = (): Promise<void> => (readId === 0 ? Promise.resolve() : new Promise((resolve) => (onRead = resolve)));
 
-  async function init(options: { build?: 'single'; threads?: number }): Promise<void> {
+  async function init(options: Options): Promise<void> {
     try {
-      const { core: loaded, note } = await host.load(options);
+      const { core: loaded, note, graphicsError = 'the threads could not be started' } = await host.load(options);
       core = loaded;
       const version = loaded.api.version();
       createJob = createJobs(loaded);
+      const graphics = options.graphics && { graphics: loaded.graphics ? { name: loaded.graphics.name } : { error: graphicsError } };
       host.post({
         type: 'ready',
-        capabilities: { ...ABOUT, version, source: `${REPOSITORY}/tree/v${version.split('+')[0] ?? ''}`, build: loaded.build, threads: loaded.threads, cores: host.cores, ...(note !== undefined && { note }) },
+        capabilities: { ...ABOUT, version, source: `${REPOSITORY}/tree/v${version.split('+')[0] ?? ''}`, build: loaded.build, threads: loaded.threads, cores: host.cores, ...(note !== undefined && { note }), ...graphics },
         cancelWord: loaded.cancelWord,
       });
     } catch (e) {
