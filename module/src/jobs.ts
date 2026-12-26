@@ -1,0 +1,471 @@
+import type { LoadedCore } from './core-load';
+import { issue } from './issue';
+import {
+  shownFrom, SYMMETRIES, type Block, type DesignState, type FaceCondition, type Faces, type GridSpec, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type Symmetry, type Vec3,
+} from '../../interface/protocol';
+import { createSaving } from './result-save';
+import { isStep, loadKernel, readStep } from './step-file';
+
+export interface RunningJob {
+  /** True once the job is done. */
+  step(): boolean;
+  /** Whether the page may end the job after this step and still get a result. */
+  canStop?(): boolean;
+  /** Without `mayShow` the relay still reads the last density: its memory must not change. */
+  progress(mayShow: boolean): JobProgress;
+  /** Called once, when no density is being read. `stopped`: ended by the page. */
+  result(stopped: boolean): JobResult;
+  /** Called last; `failed` also after a cancel. */
+  end(failed: boolean): void;
+}
+
+type Api = LoadedCore['api'];
+type OptimizationJob = InstanceType<Api['OptimizationJob']>;
+type PartProblem = InstanceType<Api['PartProblem']>;
+type OpenPart = NonNullable<ReturnType<InstanceType<Api['OpenFileJob']>['take']>>;
+type GridPlan = ReturnType<OpenPart['plan']>;
+
+const badInput = (message: string): Error => issue('bad-input', message);
+
+function copy(view: Float32Array): Float32Array {
+  try {
+    return view.slice();
+  } catch {
+    throw issue('out-of-memory', `not enough memory for ${String(view.byteLength)} more bytes`);
+  }
+}
+
+function facesOf(part: OpenPart, angle: number): Faces {
+  const faces = part.faces(angle);
+  try {
+    return { ofTriangle: faces.of_triangle(), areas: faces.areas(), edges: faces.edges() };
+  } finally {
+    faces.free();
+  }
+}
+
+const triple = ([x = NaN, y = NaN, z = NaN]: Float64Array): Vec3 => [x, y, z];
+const gridOf = (plan: GridPlan): GridSpec => ({ cells: triple(plan.grid_cells()), size: triple(plan.size()), origin: triple(plan.origin()) });
+
+const holesOf = (numbers: Float64Array): Hole[] =>
+  Array.from({ length: numbers.length / 15 }, (_, i) => {
+    const [axis = 0, x = NaN, y = NaN, z = NaN, radius = NaN, low = NaN, high = NaN, flatLow, flatHigh, ...rest] = numbers.subarray(15 * i);
+    const [wideLow = NaN, rimLow = NaN, wideHigh = NaN, rimHigh = NaN, coneLow, coneHigh] = rest;
+    return {
+      axis: axis as Hole['axis'], center: [x, y, z], radius, ends: [low, high],
+      flat: [flatLow === 1, flatHigh === 1], rims: [{ radius: wideLow, at: rimLow }, { radius: wideHigh, at: rimHigh }],
+      cones: [coneLow === 1, coneHigh === 1],
+    };
+  });
+
+/** `around`: the part that the grid shows. */
+function meshOf(part: OpenPart, around = part): PartMesh {
+  const plan = part.mesh_grid(around);
+  try {
+    return {
+      cells: {
+        points: part.mesh_points(),
+        cellSizes: part.mesh_cell_sizes(),
+        nodes: part.mesh_nodes(),
+        nodeOfPoint: part.node_of_point(),
+        cellOfTriangle: part.cell_of_triangle(),
+      },
+      nodes: part.mesh_used_nodes(),
+      volume: part.mesh_volume(),
+      memory: part.mesh_memory(),
+      grid: gridOf(plan),
+    };
+  } finally {
+    plan.free();
+  }
+}
+
+const surfaceOf = (part: OpenPart): Surface => ({ points: part.points(), triangles: part.triangles() });
+
+function describe(part: OpenPart, faces: Faces, lostBodies: number): OpenFileResult {
+  const [x0 = NaN, y0 = NaN, z0 = NaN, x1 = NaN, y1 = NaN, z1 = NaN] = part.bounds();
+  return {
+    kind: 'open-file',
+    format: part.format() as OpenFileResult['format'],
+    surface: surfaceOf(part),
+    faces,
+    report: {
+      min: [x0, y0, z0],
+      max: [x1, y1, z1],
+      area: part.area(),
+      volume: part.volume() ?? null,
+      bodies: part.bodies(),
+      unit: part.unit() as LengthUnit,
+      dropped: part.dropped(),
+      turned: part.turned(),
+      openEdges: part.open_edges(),
+      crowdedEdges: part.crowded_edges(),
+      twistedEdges: part.twisted_edges(),
+    },
+    lostBodies,
+    mesh: part.has_mesh() ? meshOf(part) : null,
+  };
+}
+
+const place = (blocks: readonly Block[]): Float64Array => Float64Array.from(blocks.flatMap(({ min, max }) => [...min, ...max]));
+
+/** JavaScript would silently turn -1 into 4294967295 and 2.7 into 2. */
+function counts(values: Vec3): Uint32Array {
+  const whole = Uint32Array.from(values);
+  if (values.some((v, i) => v !== whole[i])) throw badInput(`the numbers of cells must be whole numbers, not ${values.join(', ')}`);
+  return whole;
+}
+
+function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Api['OptimizationParameters']> {
+  const p = new api.OptimizationParameters();
+  p.volume_fraction = parameters.volumeFraction;
+  p.penalty = parameters.penalty;
+  p.epsilon = parameters.epsilon;
+  p.filter_radius = parameters.filterRadius;
+  p.move_limit = parameters.moveLimit;
+  p.beta_interval = parameters.betaInterval;
+  p.beta_max = parameters.betaMax;
+  p.max_iterations = parameters.maxIterations;
+  p.tolerance = parameters.tolerance;
+  p.most_compliance = parameters.mostCompliance;
+  p.conservatism = parameters.conservatism;
+  p.bending_modes = parameters.bendingModes ?? false;
+  return p;
+}
+
+const goOn = (p: InstanceType<Api['OptimizationParameters']>, { design, iterations, beta, contact, asymptotes }: DesignState): void => {
+  p.go_on_from(design, iterations, beta, contact, asymptotes);
+};
+
+function createOptimization(api: Api, id: JobId, { grid, material, conditions, parameters, from }: OptimizeSpec): OptimizationJob {
+  const problem = new api.GridProblem(
+    counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), material.young, material.poisson,
+  );
+  const p = parametersOf(api, parameters);
+  try {
+    for (const condition of conditions) {
+      const at = place(condition.blocks);
+      if (condition.type === 'fixed') problem.fix(at, ...condition.components);
+      else if (condition.type === 'load') problem.load(at, Float64Array.from(condition.traction));
+      else if (condition.type === 'spring') problem.spring(at, Float64Array.from(condition.stiffness));
+      else if (condition.type === 'output') problem.output(at, Float64Array.from(condition.direction));
+      else problem[condition.type](at);
+    }
+    if (from) goOn(p, from);
+    return new api.OptimizationJob(id, problem, p);
+  } finally {
+    p.free();
+    problem.free();
+  }
+}
+
+function add(problem: PartProblem, condition: FaceCondition): void {
+  const { type, triangles } = condition;
+  if (type === 'fixed') problem.fix(triangles, ...condition.components);
+  else if (type === 'force') {
+    const { force, per, aim } = condition;
+    if (!aim) problem.force(triangles, Float64Array.from(force), per === 'area');
+    else if (aim === 'any') problem.turning_force(triangles, Float64Array.from(force), per === 'area', undefined, 0);
+    else problem.turning_force(triangles, Float64Array.from(force), per === 'area', aim.normal, aim.angle);
+  }
+  else if (type === 'output') problem.output(triangles, Float64Array.from(condition.direction));
+  else if (type === 'spring') problem.spring(triangles, Float64Array.from(condition.stiffness), condition.per === 'area');
+  else if (type === 'bolt') problem.bolt(triangles, condition.head ?? undefined, ...condition.ends);
+  else problem[type](triangles, condition.depth);
+}
+
+const numbersOf = (symmetry: readonly Symmetry[]): Uint8Array => Uint8Array.from(symmetry, (s) => SYMMETRIES.indexOf(s));
+
+function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, material, conditions, symmetry, continuation, parameters, from }: JobSpec<'optimize-part'>): OptimizationJob {
+  const problem = new api.PartProblem(
+    surface.points, surface.triangles, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin),
+    material.young, material.poisson,
+  );
+  const p = parametersOf(api, parameters);
+  try {
+    if (mesh) problem.on_mesh(mesh.points, mesh.cellSizes, mesh.nodes, mesh.nodeOfPoint, mesh.cellOfTriangle);
+    for (const condition of conditions) add(problem, condition);
+    p.coarse_iterations = continuation?.coarseIterations;
+    if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
+    if (from) goOn(p, from);
+    return api.OptimizationJob.on_part(id, problem, p);
+  } finally {
+    p.free();
+    problem.free();
+  }
+}
+
+function lastIteration(job: OptimizationJob): Iteration | null {
+  const last = job.last();
+  if (!last) return null;
+  const { number, compliance, output, volume, change, beta, solver_iterations: solverIterations } = last;
+  last.free();
+  return { number, compliance, ...(output !== undefined && { output }), volume, change, beta, solverIterations };
+}
+
+/** Comes after the design, which must not be lost when memory runs out here. */
+function deformationOf(job: OptimizationJob, level: number): OptimizeResult['deformation'] {
+  try {
+    const solid = job.solid(level);
+    if (!solid) return 'not-carried';
+    const { stress, displacement, output } = solid;
+    solid.free();
+    return { stress, displacement, ...(output !== undefined && { output }) };
+  } catch (e) {
+    if (e instanceof Error && e.name === 'out-of-memory') return 'no-memory';
+    throw e;
+  }
+}
+
+export function createJobs({ api, memory }: LoadedCore): (id: JobId, spec: JobSpec) => RunningJob | Promise<RunningJob> {
+  let part: OpenPart | null = null;
+  let kept: OptimizationJob | null = null;
+
+  function systemCheck(id: JobId, { cells, faultAt }: JobSpec<'system-check'>): RunningJob {
+    const job = new api.SystemCheckJob(id, cells, faultAt);
+    // Conjugate gradients need about 2.77 iterations per cell along an edge here (32 to 192 cells).
+    const expected = 2.77 * cells;
+    return {
+      step: () => job.step(),
+      progress: () => ({ fraction: Math.min(1, job.iterations() / expected), iterations: job.iterations() }),
+      result() {
+        const o = job.outcome();
+        const { iterations, residual, center, helped } = o;
+        const checksum = o.checksum();
+        o.free();
+        return { kind: 'system-check', iterations, residual, center, checksum, helped };
+      },
+      end: () => {
+        job.free();
+      },
+    };
+  }
+
+  function openFile(id: JobId, { name, bytes, angle }: JobSpec<'open-file'>): RunningJob | Promise<RunningJob> {
+    return isStep(bytes) ? openStep(id, bytes, angle) : opening(new api.OpenFileJob(id, name, new Uint8Array(bytes)), angle, 0);
+  }
+
+  async function openStep(id: JobId, bytes: ArrayBuffer, angle: number): Promise<RunningJob> {
+    // The kernel is not kept: its memory cannot shrink.
+    const { points, triangles, faces, lostBodies } = readStep(await loadKernel(), bytes);
+    return opening(api.OpenFileJob.from_step(id, points, triangles, faces), angle, lostBodies);
+  }
+
+  function opening(job: InstanceType<Api['OpenFileJob']>, angle: number, lostBodies: number): RunningJob {
+    return {
+      step: () => job.step(),
+      progress: () => ({ fraction: job.fraction() }),
+      result() {
+        const read = job.take();
+        if (!read) throw new Error('the file was read without a part');
+        try {
+          const result = describe(read, facesOf(read, angle), lostBodies);
+          part?.free();
+          part = read;
+          return result;
+        } catch (e) {
+          read.free(); // the part before it stays open
+          throw e;
+        }
+      },
+      end: () => {
+        job.free();
+      },
+    };
+  }
+
+  function groupFaces({ angle }: JobSpec<'group-faces'>): RunningJob {
+    const open = part;
+    if (!open) throw badInput('no part is open');
+    return {
+      step: () => true,
+      progress: () => {
+        throw new Error('grouping faces takes one step');
+      },
+      result: () => ({ kind: 'group-faces', faces: facesOf(open, angle) }),
+      end: () => undefined,
+    };
+  }
+
+  function planGrid(id: JobId, { cellSize, symmetry, continuation = false }: JobSpec<'plan-grid'>): RunningJob {
+    const open = part;
+    if (!open) throw badInput('no part is open');
+    let plan: GridPlan | undefined;
+    return {
+      step() {
+        plan = open.plan(id, cellSize, numbersOf(symmetry), continuation);
+        return true;
+      },
+      progress: () => {
+        throw new Error('planning a grid takes one step');
+      },
+      result() {
+        if (!plan) throw new Error('there is no plan');
+        return { kind: 'plan-grid', grid: gridOf(plan), cells: plan.cells(), thin: plan.thin() };
+      },
+      end: () => {
+        plan?.free();
+      },
+    };
+  }
+
+  function fitMesh(id: JobId, { cellSize, angle }: JobSpec<'fit-mesh'>): RunningJob {
+    const open = part;
+    if (!open) throw badInput('no part is open');
+    let fitted: FitMeshResult | undefined;
+    return {
+      step() {
+        const made = open.body_fitted(id, cellSize, angle);
+        const [liesOn, worst, leftOut] = [made.lies_on(), made.worst(), made.left_out()];
+        const own = made.take();
+        try {
+          fitted = { kind: 'fit-mesh', surface: surfaceOf(own), mesh: meshOf(own, open), liesOn, worst, leftOut };
+        } finally {
+          own.free();
+        }
+        return true;
+      },
+      progress: () => {
+        throw new Error('making a mesh takes one step');
+      },
+      result() {
+        if (!fitted) throw new Error('there is no mesh');
+        return fitted;
+      },
+      end: () => undefined,
+    };
+  }
+
+  function findHoles(id: JobId, { surface, triangles }: JobSpec<'find-holes'>): RunningJob {
+    let found: readonly Hole[] = [];
+    return {
+      step() {
+        found = holesOf(api.find_holes(id, surface.points, surface.triangles, triangles));
+        return true;
+      },
+      progress: () => {
+        throw new Error('finding holes takes one step');
+      },
+      result: () => ({ kind: 'find-holes', holes: found }),
+      end: () => undefined,
+    };
+  }
+
+  function findSymmetry(id: JobId, { surface, conditions }: JobSpec<'find-symmetry'>): RunningJob {
+    let found: Uint8Array = new Uint8Array();
+    return {
+      step() {
+        // Grid and material do not matter here.
+        const problem = new api.PartProblem(surface.points, surface.triangles, Uint32Array.of(1, 1, 1), Float64Array.of(1, 1, 1), new Float64Array(3), 1, 0);
+        try {
+          for (const condition of conditions) add(problem, condition);
+          found = problem.symmetries(id);
+        } finally {
+          problem.free();
+        }
+        return true;
+      },
+      progress: () => {
+        throw new Error('finding symmetries takes one step');
+      },
+      result: () => ({ kind: 'find-symmetry', found: SYMMETRIES.flatMap((symmetry, i) => (found[i] ? [{ symmetry, loaded: found[i] === 2 }] : [])) }),
+      end: () => undefined,
+    };
+  }
+
+  function saveResult(id: JobId, spec: JobSpec<'save-result'>): Promise<RunningJob> {
+    const { grid, density, level } = spec;
+    return createSaving(spec, () => {
+      const around = new api.IsoSurface(id, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), density, level);
+      try {
+        return { points: around.points(), triangles: around.triangles() };
+      } finally {
+        around.free();
+      }
+    });
+  }
+
+  function optimization(job: OptimizationJob): RunningJob {
+    let done = false;
+    let reported = lastIteration(job)?.number ?? 0;
+    let fresh: Iteration[] = [];
+    const takeFresh = () => {
+      const taken = fresh;
+      fresh = [];
+      return taken;
+    };
+    /** The core's memory itself when shared; otherwise a copy, since a message would carry all of the memory. */
+    const show = (): Float32Array => {
+      const at = job.show_density();
+      const view = new Float32Array(memory.buffer, at, job.nodes());
+      return view.buffer instanceof ArrayBuffer ? copy(view) : view;
+    };
+    return {
+      step() {
+        done = job.step();
+        const last = lastIteration(job);
+        if (last && last.number !== reported) {
+          reported = last.number;
+          fresh.push(last);
+        }
+        return done;
+      },
+      // No design exists while the part is being placed.
+      canStop: () => reported > 0,
+      progress(mayShow) {
+        const density = mayShow && fresh.length > 0 ? show() : null;
+        return { iterations: takeFresh(), density };
+      },
+      result(stopped) {
+        const density = copy(show());
+        return {
+          kind: 'optimize',
+          ended: stopped ? 'stopped' : job.converged() ? 'converged' : 'max-iterations',
+          iterations: takeFresh(),
+          density,
+          state: { design: job.design(), iterations: job.iterations(), beta: job.beta(), contact: job.contact(), asymptotes: job.asymptotes() },
+          deformation: deformationOf(job, shownFrom(density)),
+        };
+      },
+      end(failed) {
+        if (!failed) return;
+        kept = null;
+        job.free();
+      },
+    };
+  }
+
+  return (id, spec) => {
+    switch (spec.kind) {
+      case 'system-check':
+        return systemCheck(id, spec);
+      case 'open-file':
+        return openFile(id, spec);
+      case 'group-faces':
+        return groupFaces(spec);
+      case 'plan-grid':
+        return planGrid(id, spec);
+      case 'fit-mesh':
+        return fitMesh(id, spec);
+      case 'find-holes':
+        return findHoles(id, spec);
+      case 'find-symmetry':
+        return findSymmetry(id, spec);
+      case 'save-result':
+        return saveResult(id, spec);
+      case 'optimize':
+      case 'optimize-part':
+        kept?.free(); // first, so that there is room for the next one
+        kept = null;
+        kept = spec.kind === 'optimize' ? createOptimization(api, id, spec) : createPartOptimization(api, id, spec);
+        return optimization(kept);
+      case 'resume':
+        if (!kept) throw badInput('there is no run to go on with');
+        kept.resume(id, spec.maxIterations);
+        return optimization(kept);
+      default: // from a page that knows more kinds
+        throw badInput(`this core has no job “${(spec as JobSpec).kind}”`);
+    }
+  };
+}

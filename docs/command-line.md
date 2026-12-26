@@ -1,0 +1,71 @@
+# The command line
+
+```bash
+cd core
+cargo build --release -p topo-cli        # makes target/release/hexactine
+```
+
+## `hexactine faces <file> [--angle A]`
+
+Lists the faces of an STL or mesh file (`.msh`, `.vtu`, `.vtk`, `.inp`, `.bdf`): number, area, triangles and bounding box. Neighboring triangles
+belong to one face while their normals differ by less than the angle, 30 degrees if none is given. The numbers hold for this angle.
+
+## `hexactine optimize <job.json> <result.stl> [--threads N]`
+
+Computes a job, prints a line per iteration and writes the surface around everything denser than one half as a binary STL file. The result is the same
+bit for bit on every number of threads, and the same design as in the browser.
+
+```json
+{
+  "file": "bracket.stl",
+  "angle": 30,
+  "cell": 2.5,
+  "material": { "young": 2000, "poisson": 0.3 },
+  "symmetry": ["y"],
+  "conditions": [
+    { "type": "fixed", "faces": [9, 10], "components": [true, true, true] },
+    { "type": "force", "faces": [11], "force": [100, 0, 20], "per": "total" }
+  ],
+  "parameters": {
+    "volumeFraction": 0.4, "penalty": 3, "epsilon": 1e-6, "filterRadius": 3.75, "moveLimit": 0.05,
+    "betaInterval": 10, "betaMax": 128, "maxIterations": 100, "tolerance": 1e-5
+  }
+}
+```
+
+- `file` is relative to the job file. `cell` is the edge of the cubes the part is divided into; a mesh file is computed on its own cells, without
+  `cell` and `symmetry`.
+- No unit is assumed: force, material and stiffness have to fit the length of the file. With millimeters and newtons, stiffness is in N/mm².
+- `symmetry` may be left out. It keeps the design symmetric: `x`, `y`, `z`, `x=y`, `x=-y`, `y=z`, `y=-z`, `z=x`, `z=-x`, `turn-x`, `turn-y`, `turn-z`.
+- `"continuation": { "coarseIterations": 60 }` may be left out. So many iterations are then computed with cubes twice as large, which is faster and
+  changes the result a little; see "Mesh continuation" in [ARCHITECTURE.md](ARCHITECTURE.md).
+- Every parameter is needed, except `mostCompliance` for a mechanism and `conservatism` for forces of uncertain direction, which are needed there and
+  only there. What they mean is in `OptimizeParameters` in [interface/protocol.ts](../interface/protocol.ts).
+- `"bendingModes": true` among the parameters is for mesh files only and may be left out. Thin walls then need fewer hexahedra; see "Bending modes" in
+  [ARCHITECTURE.md](ARCHITECTURE.md).
+- A misspelled name is refused.
+
+| Condition | Fields beside `faces` |
+|---|---|
+| `fixed` | `components`: which of x, y, z are held |
+| `force` | `force`, `per`: `"total"` or `"area"`; `aim`, optional: `"any"` or `{ "normal": 2, "angle": 15 }` for an uncertain direction |
+| `spring` | `stiffness` along x, y, z, `per` |
+| `bolt` | `head`: diameter or `null`, `ends`: `[true, true]` |
+| `output` | `direction`: what a mechanism is to move |
+| `solid`, `void` | `depth` |
+
+[fixtures/jobs/](../fixtures/jobs) has four complete jobs.
+
+**What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold), and
+computes stress and deformation. The surface from the command line may reach up to one cell beyond the part where material lies at its sides.
+
+## `hexactine mesh <file> <size> <result.msh>`
+
+Writes hexahedra of about this size that follow the faces of a part (Gmsh 2.2), and prints how well they fit. It works for closed parts of flat faces and cylinders at
+right angles and for round tubes with holes across them; other parts are refused with the reason, see "Hexahedra along the surface" in
+[ARCHITECTURE.md](ARCHITECTURE.md). `--angle` is that between faces, 30 if left out. Use `hexactine faces` on the result for the numbers of its faces, and
+`"bendingModes": true` in the job for thin walls.
+
+## `hexactine check`, `hexactine run <case.json>`
+
+The system check and the reference cases of `fixtures/reference/`, for tests and speed comparisons; see the head of `core/topo-cli/src/main.rs`.

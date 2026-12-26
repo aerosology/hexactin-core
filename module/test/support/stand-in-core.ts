@@ -1,0 +1,371 @@
+/**
+ * The exports of the core that the engine uses, to test what lies between core and page. Stricter than the core: freed or
+ * rewritten memory is filled with `POISON`, a freed object refuses every call, and `alive` names what was not freed. Its numbers
+ * are made up, but depend on the run so far like those of the solver.
+ */
+import type { CoreApi, LoadedCore } from '../../src/core-load';
+
+export const POISON = -9;
+const PAGE = 65_536;
+
+const error = (name: string, message: string): Error => Object.assign(new Error(message), { name });
+const noLoad = () => error('bad-input', 'there is no load: add a force');
+
+export interface StandIn {
+  readonly core: LoadedCore;
+  readonly alive: () => string[];
+  readonly given: unknown[][];
+}
+
+export interface StandInOptions {
+  readonly shared: boolean;
+  readonly stepMs?: number;
+  /** The same for each of the two steps that place a part. */
+  readonly placeMs?: number;
+  /** The memory suffices for the design, but not for its stress. */
+  readonly noRoom?: boolean;
+}
+
+/** `rest` fills in what the stand-in does not replace: a real core, or nothing. */
+export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1000, shared });
+  const cancelWord = new Int32Array(memory.buffer, 0, 1);
+  let used = 16;
+  const live = new Set<Tracked>();
+  const given: unknown[][] = [];
+
+  /** Nothing is used twice, so a late reader finds the poison. */
+  function allocate(length: number): number {
+    const at = used;
+    used += 4 * length;
+    if (used > memory.buffer.byteLength) memory.grow(Math.ceil((used - memory.buffer.byteLength) / PAGE));
+    return at;
+  }
+
+  function compute(id: number, ms = stepMs): void {
+    const end = performance.now() + ms;
+    do {
+      if (Atomics.load(new Int32Array(memory.buffer, 0, 1), 0) === id) throw error('cancelled', 'cancelled');
+    } while (performance.now() < end);
+  }
+
+  class Tracked {
+    constructor() {
+      live.add(this);
+    }
+    protected use(): void {
+      if (!live.has(this)) throw new Error(`${this.constructor.name} was used after it was freed`);
+    }
+    free(): void {
+      this.use();
+      live.delete(this);
+    }
+  }
+
+  class GridProblem extends Tracked {
+    readonly cells: number;
+    readonly nodes: number;
+    loads = 0;
+    outputs = 0;
+    constructor(cells: Uint32Array) {
+      super();
+      this.cells = cells.reduce((n, c) => n * c, 1);
+      this.nodes = cells.reduce((n, c) => n * (c + 1), 1);
+    }
+    fix() { this.use(); }
+    load() { this.use(); this.loads++; }
+    spring() { this.use(); }
+    output() { this.use(); this.outputs++; }
+    solid() { this.use(); }
+    void() { this.use(); }
+  }
+
+  class PartProblem extends Tracked {
+    readonly cells: number;
+    readonly nodes: number;
+    loads = 0;
+    turning = 0;
+    bolts = 0;
+    outputs = 0;
+    private taken = false;
+    constructor(points: Float64Array, triangles: Uint32Array, cells: Uint32Array, ...rest: unknown[]) {
+      super();
+      this.cells = cells.reduce((n, c) => n * c, 1);
+      this.nodes = cells.reduce((n, c) => n * (c + 1), 1);
+      given.push(['part', points, triangles, cells, ...rest]);
+    }
+    private add(...call: unknown[]) {
+      this.use();
+      given.push(call);
+    }
+    fix(...a: unknown[]) { this.add('fix', ...a); }
+    force(...a: unknown[]) { this.add('force', ...a); this.loads++; }
+    turning_force(...a: unknown[]) { this.add('turning', ...a); this.loads++; this.turning++; }
+    spring(...a: unknown[]) { this.add('spring', ...a); }
+    output(...a: unknown[]) { this.add('output', ...a); this.outputs++; }
+    bolt(...a: unknown[]) { this.add('bolt', ...a); this.bolts++; }
+    solid(...a: unknown[]) { this.add('solid', ...a); }
+    void(...a: unknown[]) { this.add('void', ...a); }
+    on_mesh(...a: unknown[]) { this.add('mesh', ...a); }
+    keep_symmetric(...a: unknown[]) { this.add('symmetric', ...a); }
+    /** Mirrored in x also with its loads, in y without them. */
+    symmetries(id: number) { this.use(); compute(id); return Uint8Array.of(2, 1, ...Array<number>(10).fill(0)); }
+    take() {
+      this.use();
+      if (this.taken) throw error('bad-input', 'another job has taken this part');
+      this.taken = true;
+    }
+  }
+
+  class OptimizationParameters extends Tracked {
+    volume_fraction = 0;
+    penalty = 0;
+    epsilon = 0;
+    filter_radius = 0;
+    move_limit = 0;
+    beta_interval = 0;
+    beta_max = 0;
+    max_iterations = 0;
+    tolerance = 0;
+    most_compliance: number | undefined;
+    conservatism: number | undefined;
+    bending_modes = false;
+    coarse_iterations: number | undefined;
+    from: { design?: Float64Array; iterations: number; beta: number; contact?: Uint8Array | undefined; asymptotes?: Float64Array | undefined } = { iterations: 0, beta: 1 };
+    go_on_from(design: Float64Array, iterations: number, beta: number, contact?: Uint8Array, asymptotes?: Float64Array) {
+      this.from = { design, iterations, beta, contact, asymptotes };
+    }
+  }
+
+  class OptimizationIteration extends Tracked {
+    readonly compliance: number;
+    readonly volume = 0.5;
+    readonly change: number;
+    readonly solver_iterations = 10;
+    constructor(readonly number: number, readonly beta: number, tolerance: number, readonly output: number | undefined) {
+      super();
+      this.compliance = 1 + 1 / number;
+      this.change = number >= 1000 ? tolerance / 2 : 1;
+    }
+  }
+
+  class SolidPart extends Tracked {
+    constructor(readonly stress: Float32Array, readonly displacement: Float32Array, readonly output: number | undefined) {
+      super();
+    }
+  }
+
+  class OptimizationJob extends Tracked {
+    private readonly at: number;
+    private readonly count: number;
+    private values: Float64Array;
+    /** Like the start vectors of the solver: no saved state has it. */
+    private memory = 0.1;
+    private done: number;
+    private b: number;
+    private own = false;
+    private limit: number;
+    private readonly tolerance: number;
+    /** Steps before the first iteration: one places the part, another creates the optimization. */
+    private before = 0;
+    private refusal: Error | null = null;
+    private holds = new Uint8Array();
+    private readonly mechanism: boolean;
+    static on_part(id: number, problem: PartProblem, p: OptimizationParameters) {
+      problem.take();
+      if (p.coarse_iterations !== undefined) given.push(['coarse', p.coarse_iterations]);
+      const { design, contact } = p.from;
+      const job = new OptimizationJob(id, { cells: problem.cells, nodes: problem.nodes, loads: 1, outputs: problem.outputs, turning: problem.turning }, p);
+      job.holds = Uint8Array.from({ length: problem.bolts }, (_, i) => i % 2);
+      if (design && String(contact ?? '') !== String(job.holds)) throw error('bad-input', 'the saved design does not fit');
+      job.before = 2;
+      if (!problem.loads) job.refusal = noLoad();
+      return job;
+    }
+    constructor(private id: number, problem: { cells: number; nodes: number; loads: number; outputs: number; turning?: number }, p: OptimizationParameters) {
+      const { design, iterations, beta, asymptotes } = p.from;
+      if (!problem.loads) throw noLoad();
+      if (Boolean(problem.turning) !== (p.conservatism !== undefined)) throw error('bad-input', 'forces of uncertain direction need a conservatism');
+      if (problem.outputs > 0 !== (p.most_compliance !== undefined)) throw error('bad-input', 'a mechanism needs a limit of its compliance');
+      if ((asymptotes?.length ?? 0) !== (problem.outputs && iterations ? 4 * problem.cells : 0)) throw error('bad-input', 'the saved design does not fit');
+      super();
+      this.mechanism = problem.outputs > 0;
+      this.values = design?.slice() ?? new Float64Array(problem.cells).fill(p.volume_fraction);
+      this.done = iterations;
+      this.b = beta;
+      this.limit = p.max_iterations;
+      this.tolerance = p.tolerance;
+      this.count = problem.nodes;
+      this.at = allocate(problem.nodes);
+    }
+    /** Before the optimization exists only `step` and `last` answer. */
+    private running() {
+      this.use();
+      if (this.before > 0) throw new Error('the optimization has not started yet');
+    }
+    private shown() { return new Float32Array(memory.buffer, this.at, this.count); }
+    step(): boolean {
+      this.use();
+      if (this.before > 0) {
+        compute(this.id, placeMs);
+        if (this.refusal) throw this.refusal;
+        this.before--;
+        return false;
+      }
+      if (this.done >= this.limit) return true;
+      compute(this.id);
+      this.done++;
+      this.own = true;
+      this.memory = Math.sin(1 + this.memory + this.done);
+      this.values = this.values.map((x, i) => Math.abs(Math.cos(x + this.memory * i)));
+      if (this.done % 10 === 0) this.b *= 2;
+      return this.done >= this.limit || this.done >= 1000;
+    }
+    resume(id: number, limit: number) {
+      this.running();
+      if (!Number.isInteger(limit)) throw error('bad-input', 'whole number');
+      this.id = id;
+      this.limit = limit;
+    }
+    last() {
+      this.use();
+      return this.own ? new OptimizationIteration(this.done, this.b, this.tolerance, this.mechanism ? this.done / 10 : undefined) : undefined;
+    }
+    converged() { this.running(); return this.done >= 1000; }
+    /** Every node shows the number of iterations done. */
+    show_density() {
+      this.running();
+      this.shown().fill(this.done);
+      return this.at;
+    }
+    nodes() { this.running(); return this.count; }
+    /** Nothing carries the load in the first iteration. */
+    solid(level: number) {
+      this.running();
+      if (noRoom) throw error('out-of-memory', 'not enough memory');
+      return this.done > 1 ? new SolidPart(new Float32Array(this.count).fill(this.done), new Float32Array(3 * this.count).fill(-level), this.mechanism ? this.done / 20 : undefined) : undefined;
+    }
+    design() { this.running(); return this.values.slice(); }
+    iterations() { this.running(); return this.done; }
+    beta() { this.running(); return this.b; }
+    contact() { this.running(); return this.holds.slice(); }
+    asymptotes() { this.running(); return new Float64Array(this.mechanism ? 4 * this.values.length : 0).fill(this.done); }
+    override free() {
+      this.shown().fill(POISON);
+      super.free();
+    }
+  }
+
+  class PartFaces extends Tracked {
+    constructor(private readonly count: number, private readonly angle: number) { super(); }
+    of_triangle() { this.use(); return new Uint32Array(this.count); }
+    areas() { this.use(); return new Float64Array([this.count, this.angle]); }
+    edges() { this.use(); return new Uint32Array(); }
+  }
+
+  /** 1000 cells and the cell size as the only thin triangle. */
+  class GridPlan extends Tracked {
+    constructor(private readonly cell: number) { super(); }
+    grid_cells() { this.use(); return new Float64Array([10, 20, 5]); }
+    size() { this.use(); return new Float64Array([this.cell, this.cell, this.cell]); }
+    origin() { this.use(); return new Float64Array([-1, -2, -3]); }
+    cells() { this.use(); return 1000; }
+    thin() { this.use(); return new Uint32Array([this.cell]); }
+  }
+
+  /** One triangle per byte of the file, and a mesh when the first byte is 9. */
+  class OpenPart extends Tracked {
+    constructor(private readonly count: number, private readonly withMesh: boolean) { super(); }
+    faces(angle: number) {
+      this.use();
+      if (!(angle > 0 && angle <= 180)) throw error('bad-input', 'the angle must be above 0 and at most 180 degrees');
+      return new PartFaces(this.count, angle);
+    }
+    plan(id: number, cell: number, chosen: Uint8Array, continuation: boolean) {
+      this.use();
+      given.push(['plan', cell, chosen, continuation]);
+      compute(id);
+      if (!(cell > 0)) throw error('bad-input', 'the cells need a positive size');
+      return new GridPlan(cell);
+    }
+    format() { this.use(); return 'stl'; }
+    points() { return new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0]); }
+    triangles() { return Uint32Array.from({ length: 3 * this.count }, (_, i) => i % 3); }
+    bounds() { return new Float64Array([0, 1, 2, 3, 4, 5]); }
+    area() { return this.count; }
+    volume() { return undefined; }
+    bodies() { return 1; }
+    unit() { return 'mm'; }
+    dropped() { return 0; }
+    turned() { return 0; }
+    open_edges() { return new Uint32Array([0, 1]); }
+    crowded_edges() { return new Uint32Array(); }
+    twisted_edges() { return new Uint32Array(); }
+    has_mesh() { this.use(); return this.withMesh; }
+    mesh_points() { return new Float64Array(12); }
+    mesh_cell_sizes() { return new Uint32Array([4]); }
+    mesh_nodes() { return new Uint32Array([0, 1, 2, 3]); }
+    node_of_point() { return new Uint32Array([2, 1, 0]); }
+    cell_of_triangle() { return new Uint32Array(this.count); }
+    mesh_used_nodes() { return 4; }
+    mesh_volume() { return 6; }
+    mesh_memory() { return 5000; }
+    mesh_grid(around: OpenPart) { around.use(); return new GridPlan(around === this ? 0.5 : 0.25); }
+    body_fitted(id: number, cell: number, angle: number) {
+      this.use();
+      given.push(['fit', cell, angle]);
+      compute(id);
+      if (!(cell > 0)) throw error('bad-input', 'the size of the cells must be positive');
+      return new FittedPart(this.count);
+    }
+  }
+
+  class FittedPart extends Tracked {
+    constructor(private readonly count: number) { super(); }
+    lies_on() { this.use(); return new Uint32Array(this.count).fill(7); }
+    worst() { this.use(); return 0.75; }
+    left_out() { this.use(); return 0.25; }
+    take() { this.free(); return new OpenPart(this.count, true); }
+  }
+
+  /** Reads one byte per step. The byte 0 is an error, 254 an exception that passes through the core, 255 a trap. */
+  class OpenFileJob extends Tracked {
+    private read = 0;
+    private readonly bytes: Uint8Array;
+    constructor(private readonly id: number, _name: string, bytes: Uint8Array) {
+      super();
+      this.bytes = bytes.slice();
+    }
+    step() {
+      this.use();
+      compute(this.id);
+      const byte = this.bytes[this.read++];
+      if (byte === 0) throw error('bad-input', 'this is no STL file');
+      if (byte === 254) throw new RangeError('Maximum call stack size exceeded');
+      if (byte === 255) throw new WebAssembly.RuntimeError('unreachable');
+      return this.read >= this.bytes.length;
+    }
+    fraction() { return this.read / this.bytes.length; }
+    take() { this.use(); return new OpenPart(this.bytes.length, this.bytes[0] === 9); }
+  }
+
+  const replaced = {
+    GridProblem, PartProblem, OptimizationParameters, OptimizationJob, OpenFileJob,
+    version: () => 'stand-in',
+    last_panic: () => 'trapped on purpose',
+    cancel: (id: number) => {
+      new Int32Array(memory.buffer, 0, 1)[0] = id;
+    },
+  };
+  return {
+    core: {
+      api: { ...rest, ...replaced } as unknown as CoreApi,
+      memory,
+      build: shared ? 'threaded' : 'single',
+      threads: 1,
+      cancelWord: shared ? cancelWord : null,
+    },
+    given,
+    alive: () => [...live].map((o) => o.constructor.name),
+  };
+}

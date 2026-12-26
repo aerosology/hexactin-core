@@ -1,0 +1,202 @@
+# Architecture
+
+```
+ any page                  module/src: worker.js        module/src: core-worker         pool workers
+ interface/client.ts  ◀──▶ relay.ts                ◀──▶ engine.ts               ◀──▶    the same WebAssembly module,
+                   messages  always answers    cancel   one job at a time, in steps     the same shared memory
+                             only              word
+```
+
+| Path | What it is |
+|---|---|
+| `core/topo-core` | The computations. Pure Rust, no browser, no I/O. `pool.rs` threads, `job.rs` steps, cancel and errors, `check.rs` the system check; `problem.rs`, `discretization.rs` and `opt.rs` the contracts of the solver. |
+| `core/topo-geom` | Reads STL and mesh files, checks their surface, groups it into faces, puts conditions onto a grid or mesh, and runs a part (`run.rs`). It may use `topo-core`, never the other way round. |
+| `core/topo-wasm` | Thin `wasm-bindgen` exports, one struct per kind of job; `arrays.rs` hands arrays to JavaScript. |
+| `core/topo-cli` | The command line, see [command-line.md](command-line.md). |
+| `core/build.mjs` | Builds the two WebAssembly variants into `module/src/wasm/`: `threaded` (shared memory) and `single` (pages without cross-origin isolation). |
+| `interface` | What a page and a core say to each other, see [its description](../interface/README.md). |
+| `module` | The core for the browser. `worker.ts` is what a page loads, `relay.ts` its side of the interface; `host.ts`/`engine.ts` run in the worker of the core, `jobs.ts` has one case per kind of job. `config/delivery.ts` adds license texts and compressed files to `module/dist/`. |
+| `fixtures` | Reference values and test geometry, see [fixtures/README.md](../fixtures/README.md). |
+| `reference` | The Python scripts that computed them. |
+
+## Rules that hold everywhere
+
+1. **The same result on every machine.** Work is split into fixed items, and every sum has a fixed order. Only then are 1 and N
+   threads, native and browser equal bit for bit. No relaxed SIMD, no fused multiply-add behind a feature flag, no sum over "whatever a
+   thread computed". The system check proves it for the foundation; every new kernel gets the same test. Functions of
+   Rust's standard library that round differently natively and in the browser are refused by a lint (`core/clippy.toml`; use `topo_core::math`).
+2. **Short steps.** A job implements `Job::step`. Inside long loops it calls `Context::check_cancelled` at least once per solver
+   iteration. The relay writes the job's id into the cancel word in shared memory, so a cancel works while the core computes.
+   If nothing happens within 0.9 seconds, the client replaces the whole worker.
+3. **A crash is survivable.** A trap, a panic or any exception without a code of its own ends the WebAssembly instance; the
+   client starts a new one and the job fails with `crashed`. Nothing of the old memory is used again.
+4. **Errors are typed.** `JobError` in Rust and `IssueCode` in TypeScript carry the same names. Allocation of large arrays goes through
+   `try_vec`, which returns an error instead of aborting.
+5. **The page owns what it gets.** No memory is shared with it. The density of a running optimization is read from the core's memory by the relay, which copies
+   it once and moves the copy to the page; until then the core does not write the next one. So nobody reads memory that was
+   reused or freed.
+
+## Threads
+
+The pool is our own (`pool.rs`), not Rayon: the first solvers were measured with it. Threads claim small items one after another, so
+fast and slow cores share the work. Waiting threads spin briefly, then sleep. A call inside a parallel region runs serially.
+By default two thirds of the logical processors compute; beyond that the solver waits for memory: on 12 logical
+processors 8 threads were as fast as 12.
+
+One nightly toolchain is pinned for all builds (`core/rust-toolchain.toml`), because the threaded build needs `build-std` and the kernels
+need `portable_simd`.
+
+## The solver
+
+```
+core/topo-core/src/
+  problem.rs        what is solved: material, nodal loads, fixed components, springs, zones, parameters
+  discretization.rs the trait below
+  grid/             cubes: matrix-free operator, geometric multigrid, filter, cut cells, springs
+  mesh/             free meshes: half-stored block matrix, algebraic multigrid
+  gradients.rs      conjugate gradients, for the solver of both
+  faces.rs          springs over faces and contacts, for both
+  stress.rs         von Mises stress at the nodes, for both
+  symmetry.rs       mirrorings and quarter turns: half a grid of cubes, and designs that stay symmetric
+  opt.rs, opt/      the loop as a Job, Heaviside, optimality criteria, MMA (`asymptotes.rs`), uncertain directions
+```
+
+The optimizer knows only one trait, `Discretization` in `discretization.rs`, so both discretizations share filter logic, projection,
+update, boundary conditions and results. What it settles:
+
+- **One numbering.** Arrays use the numbering of the problem, three values per node side by side. The cubes with their padding and the free
+  mesh with its sorted nodes translate inside.
+- **Several load cases** stand one after another in one `solve`, so they can share the work. `add_energy` takes pairs of
+  displacements with a weight: that covers compliance, the adjoint of a mechanism, and the products an uncertain direction needs.
+- **Start vectors belong to the caller,** also those of the transposed filter, one for each quantity.
+- **Zones** are pinned at nodes all of whose cells lie in the zone. Only the discretization knows the neighbors: `nodes_inside`.
+- **Volume** is linear in the physical density, so `volume_shares` is value and derivative at once.
+
+**Contacts** (`Problem::contacts`) are springs over pieces of a face that hold only where the part pushes on them: the head and nut of a bolt.
+The first steps of a job search which ones hold in the design it starts with; from then on each iteration sets them for the next one from
+the solution it has anyway. Each takes the mean displacement of its piece only, so that nothing
+jumps when it lets go.
+
+**Bending modes** (`Parameters::bending_modes`, off unless asked for, free meshes only). A hexahedron with linear shape functions cannot take on the shape
+of a bent wall and answers with shear that is not there. With the setting each gets nine displacements of its own, 1 - ξ² along each of its axes
+in x, y and z (Wilson; in Taylor's form, which passes the patch test on warped cells). Neighbors do not share them, so each cell eliminates its own
+(`Bending` in `mesh/cells.rs`): matrix, solver and design keep their size, and the derivative needs nothing extra.
+
+- A strip twenty times as long as thick, cells twice as long as thick, movement of the end and stress halfway as shares of those in the book:
+
+  | Cells through the thickness | 1 | 2 | 4 |
+  |---|--:|--:|--:|
+  | without | 0.37, 0.35 | 0.70, 0.67 | 0.90, 0.88 |
+  | with | 0.99, 1.00 | 1.00, 1.00 | 1.00, 1.00 |
+
+- Where the density changes inside a cell, the cell is also softer than without. So compliances of the same design differ a little, also without bending.
+- The more a cell deviates from a parallelepiped, the smaller the gain. Prisms, pyramids and tetrahedra have none.
+- Cubes in a grid do without: there all cells share one matrix, which with a cut or a varying density the modes would not. Asking for both is refused.
+
+**Mechanisms.** With `Problem::output` the goal is no longer a stiff part, but a long movement: the displacements times these weights. Its
+derivative needs a second solve with the weights as the load. Volume and compliance are the limits; without the second the part would only
+give way. Optimality criteria cannot do that, so the update is then the method of moving asymptotes (Svanberg), written as a search for the
+two multipliers of the limits: no matrix, and exact to rounding. An actuator is a force and a spring on the same faces, an effector a spring and
+an output; the core knows only these three.
+
+**Forces of uncertain direction** (`Problem::turning`, `opt/directions.rs`) keep their size and turn: anywhere, or in a plane around the entered
+direction by a normally distributed angle whose ± value is two standard deviations. Each is a sum of forces along x, y and z, so the
+displacement of every direction is the same sum of three solutions. The goal is √(mean² + (κ · standard deviation)²) of the compliance, after Torii, as in the
+Python version. The compliance has degree two in the direction and its square degree four; twelve directions per force have
+the exact means of both, so there is no sampling error. Several forces turn independently, which takes every combination, at most 12⁴.
+A mechanism cannot be computed this way yet, and neither can a bolt: where it pushes depends on the direction. `Optimization::solid`
+uses the directions as entered.
+
+**Stop and resume.** `Optimization` stays alive after its end; further steps equal the uninterrupted run bit for bit. A saved `State`
+(design, iterations, β, contacts that hold, asymptotes of a mechanism) lacks the start vectors, so going on from it agrees up to the tolerance of the solver.
+
+**Stress and displacement** are those of the saved part, not of the design with its partly filled cells. When a run ends or is stopped,
+`Optimization::solid` solves once more: solid where the density exceeds the level at which the surface is drawn and saved, void elsewhere.
+Each quadrature point gets the share of its piece of the cell that lies above that level, from the density there and how much it varies
+across the cell (`stiffness_above`). Supports, springs and contacts stay as in the last iteration. This takes about as long as one
+iteration, and a run that goes on afterwards is the same bit for bit.
+
+- Checked against the same shape cut out of the grid with exact shares: once a cantilever is formed (60 iterations and more), its largest
+  displacement and the median of the stress on its surface agree within 1 %; a tenth of the surface is off by more than 20 % at most. After 25
+  iterations, while the shape is still blurred, the displacement is 12 % too small. The design itself had 30 to 40 % too much stress even
+  after 200 iterations. On a coarse grid the highest percent of the stress is less sure: up to 23 % too high at 16 cells across.
+- The void has a stiffness of its own, 1e-6, whatever ε is set for the design.
+- If void takes up more than 1 % of the work of the load, the part does not carry it: it is in pieces, or the load acts beside it. Then
+  there are no values.
+- Where the design leaves a gap under a load, the part counts as solid there, about half a cell deep. Without that, the load on the gap would have
+  nothing to act on.
+- Linear cells know the strain at their quadrature points only, not at the surface where it is largest; so for each node a linear function
+  is fitted to the strain at the points around it, each weighted with its stiffness (`stress.rs`). At the hole of a solid plate (Kirsch)
+  the peak is then 14, 8 and 3 % too low with 4, 8 and 16 cells over the radius, where the plain mean gives 29, 17 and 9 %.
+
+## Symmetry
+
+Cubes only. Nothing is looked for or chosen on its own. There are twelve candidates (`turns` in
+`core/topo-geom/src/place/symmetry.rs`, `SYMMETRIES` in `protocol.ts`, in the same order): three mirror planes normal to the axes, six between two
+axes, three quarter turns, all through the middle of the bounding box.
+
+- **Found** by laying the image of each triangle on the surface, then the same for the faces and values of loads and supports. Places within
+  0.2 % of the diagonal are the same, because the flats of a round face are not mirrored exactly. Zones do not count: the solver
+  joins each with its image.
+- **A chosen symmetry is one of the design.** Where loads and supports share a mirror plane normal to an axis, `Optimization::on_symmetric_grid` computes
+  half of the grid for each such plane, and the result is that of the whole grid up to the tolerance of the solver. In every other case the grid stays
+  whole and the derivatives are averaged over the images before each update, which makes the design symmetric and nothing faster.
+- **A force of uncertain direction** shares no symmetry, because most of its directions are not symmetric: the grid stays whole.
+- **The core decides which of both,** each time a run starts. The page only says what is chosen.
+- **The grid** gets an even number of cells across a plane, so that the plane lies between cells, and equal numbers along axes that change places.
+- On a plane the component across it is fixed, loads, outputs, springs and shares count half, and the stress takes the mirrored cells into
+  account. Compliance, movement of an output, its limit on the compliance, and volume are those of the whole part.
+- Measured in the cloud with 4 threads, time per iteration: 1.9 to 2.3 times as fast with one plane and 3.2 to 4 times with two at 96³ cells; 1.8 times
+  with one at 331,776 cells (Beam 3D) and 1.4 times at 41,472, where the ends of the shorter rows take up more of the time.
+- Density, stress and displacement leave the engine for the whole grid; only `DesignState.design` has the computed cells.
+
+## Mesh continuation
+
+Cubes only, and only when it is asked for (`continuation` in `protocol.ts`), because it shifts the result: the first iterations are computed with cubes
+twice as large, their design is the start for the small ones (mesh refinement continuation). `Run` in `core/topo-geom/src/run.rs` does it.
+
+- **The grid** has to be planned for it: an even number of cells along each axis, a multiple of four across a plane that halves it. So every large cube is
+  exactly eight small ones, and one that lies in the part has none beside it that is missing.
+- **Outside of `Run`** there is only the small grid. Densities and displacements are interpolated to its nodes, a design is given out for its cells. A saved
+  design whose eight small cubes are equal everywhere comes from large ones and goes on with them.
+- **β, the number of the iteration and the asymptotes of a mechanism** go on. The contact of bolts is found again.
+- **Where large cubes do not work** (a zone too thin for them, a solver that does not converge), the run goes on with the small ones.
+
+## The geometry
+
+`core/topo-geom` is a crate of its own so that geometry and solver can be written at the same time. It has the
+readers (`stl.rs`, `mesh/`), the check of the surface and the face detection (`surface.rs`), and the part in a grid of cubes (`place.rs`): shares
+of the cut cells, conditions on faces, thin walls; and the surface of a result (`iso.rs`).
+A mesh file is computed on its own cells: `place/on_mesh.rs` puts the same conditions on the outer sides of these. For the view and for saving,
+`place/sampling.rs` reads its density off on a grid, so nothing after the solver has to know free meshes.
+
+**Hexahedra along the surface** (`fitted/`, `body_fitted`). From a closed surface alone, without anything to choose but the size of the cells. No method
+does this for every part, so two kinds are recognized, in any position and unit, and all else is refused with the reason:
+
+- *Round tubes with holes across the wall* (`tube.rs`): meshed unrolled, then rolled up in layers. Lines through the wall follow the bore close to a hole.
+- *Flat faces and cylinders along three directions at right angles* (`blocks.rs`): bricks between lines through the faces, and around each cylinder a block with
+  even rings.
+
+Shared by both: `shapes.rs` finds planes and cylinders, `rows.rs` finds the numbers of cells closest to the wanted size that match around every block, exactly
+the same for mirrored rows; then the points in between are evened out. Faces narrower than a cell, such as chamfers, are left out if they are at most 5 % of the
+surface together. A mesh whose volume is off by more than 3 %, that misses a face, or with a corner far from a right angle is refused as well.
+Each side of the mesh knows the triangle of the part it lies on (`liesOn` of the job `fit-mesh`): conditions and faces are carried over by it, while the
+page goes on showing and cutting the part itself. Choices ignore a thousandth of a cell,
+because the last digits of a file differ with its unit and place.
+
+Walls that bend need [bending modes](#the-solver) to gain from such a mesh. Not possible yet: cylinders that cross or lie in each other's blocks (a flange with
+bolt holes in its ring), rounded edges wider than a cell, slanted faces, free-form surfaces.
+
+A **face** is a set of triangles. Boundary conditions refer to triangles, not to face numbers: the Python version learned that numbers
+change whenever the merge angle does.
+
+STEP files
+are read in the module by OpenCascade (`step-file.ts`, the package `occt-wasm`, 21.5 MB), loaded when a STEP file is opened. It hands over triangles
+with the numbers of their CAD faces; everything after that is the same as for an STL.
+
+**Saving a result** (`result-save.ts`) runs in the module. The core lays a closed surface around the density as the view shows it;
+beyond the last cells the density counts as zero, so the surface reaches past the sides of the part. Manifold (`result-mesh.ts`, the package
+`manifold-3d`, 0.6 MB) takes away what the allowed deviation permits, cuts with the triangles of the part and says of each triangle where it
+comes from: that tells which bodies join a force with a support. This is the STL file. For a STEP file OpenCascade cuts the same surface
+with the original file (`step-save.ts`), so the faces of the part stay what they were. Both libraries are
+loaded when they are needed, and nothing keeps them, because their memory cannot shrink.

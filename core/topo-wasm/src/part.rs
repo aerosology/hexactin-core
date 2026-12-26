@@ -1,0 +1,359 @@
+//! The grid around the open part, a part with its conditions put together call by call, and the surface of its result.
+
+use crate::arrays::{Float64Array, Uint32Array, float64, uint32};
+use crate::{Failure, bad, context, grid, triple};
+use topo_core::discretization::{CellKind, Grid, Mesh};
+use topo_core::job::try_vec;
+use topo_core::problem::{Aim, Material, Zone};
+use topo_core::symmetry::Turn;
+use topo_geom::place::{Allowed, FaceCondition, Hole, Per, Plan, holes, plan, symmetries, turns};
+use topo_geom::run::PartInGrid;
+use topo_geom::{Surface, Volume, iso_surface};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+pub struct GridPlan(Plan);
+
+impl GridPlan {
+    pub(crate) fn new(
+        surface: &Surface,
+        cell: f64,
+        chosen: &[u8],
+        coarse_start: bool,
+        id: u32,
+    ) -> Result<Self, Failure> {
+        Ok(Self(plan(
+            surface,
+            cell,
+            &chosen_turns(chosen)?,
+            coarse_start,
+            &context(id),
+        )?))
+    }
+
+    /// The part keeps its own mesh with so many cells; the grid only shows it.
+    pub(crate) fn of_mesh(grid: Grid, cells: usize) -> Self {
+        Self(Plan {
+            grid,
+            cells,
+            thin: vec![],
+        })
+    }
+}
+
+#[wasm_bindgen]
+impl GridPlan {
+    pub fn grid_cells(&self) -> Vec<f64> {
+        self.0.grid.cells.map(|c| c as f64).to_vec()
+    }
+
+    pub fn size(&self) -> Vec<f64> {
+        self.0.grid.size.to_vec()
+    }
+
+    pub fn origin(&self) -> Vec<f64> {
+        self.0.grid.origin.to_vec()
+    }
+
+    /// Cells that lie in the part, wholly or partly.
+    pub fn cells(&self) -> usize {
+        self.0.cells
+    }
+
+    pub fn thin(&self) -> Result<Uint32Array, Failure> {
+        uint32(&self.0.thin)
+    }
+}
+
+/// As a `Vec` an array too large for the memory would end the instance instead of being refused.
+pub(crate) fn numbers(values: &js_sys::Uint32Array) -> Result<Vec<u32>, Failure> {
+    let mut copy = try_vec(0, values.length() as usize)?;
+    values.copy_to(&mut copy);
+    Ok(copy)
+}
+
+fn threes(length: u32, name: &str) -> Result<usize, Failure> {
+    if length.is_multiple_of(3) {
+        Ok(length as usize / 3)
+    } else {
+        Err(bad(&format!("the {name} of the surface need three values each")))
+    }
+}
+
+pub(crate) fn surface(points: &js_sys::Float64Array, triangles: &js_sys::Uint32Array) -> Result<Surface, Failure> {
+    let mut surface = Surface {
+        points: try_vec([0.0; 3], threes(points.length(), "points")?)?,
+        triangles: try_vec([0; 3], threes(triangles.length(), "triangles")?)?,
+    };
+    points.copy_to(surface.points.as_flattened_mut());
+    triangles.copy_to(surface.triangles.as_flattened_mut());
+    Ok(surface)
+}
+
+/// The round holes whose walls the triangles `wall` are, as one step that the job `id` can cancel. 15 numbers each: the
+/// axis (0, 1 or 2), the center, the radius, both ends along the axis, for each end 1 if a flat face lies around it,
+/// for each end how wide the hole gets there and where along the axis, and for each end 1 if it widens in a cone.
+#[wasm_bindgen]
+pub fn find_holes(
+    id: u32,
+    points: &js_sys::Float64Array,
+    triangles: &js_sys::Uint32Array,
+    wall: &js_sys::Uint32Array,
+) -> Result<Vec<f64>, Failure> {
+    let found = holes(&surface(points, triangles)?, &numbers(wall)?, &context(id))?;
+    let all = |h: Hole| {
+        let ([x, y, z], [low, high]) = (h.center, h.ends);
+        let [flat_low, flat_high] = h.flat.map(f64::from);
+        let [cone_low, cone_high] = h.cones.map(f64::from);
+        let [[wide_low, rim_low], [wide_high, rim_high]] = h.rims;
+        [
+            h.axis as f64,
+            x,
+            y,
+            z,
+            h.radius,
+            low,
+            high,
+            flat_low,
+            flat_high,
+            wide_low,
+            rim_low,
+            wide_high,
+            rim_high,
+            cone_low,
+            cone_high,
+        ]
+    };
+    Ok(found.into_iter().flat_map(all).collect())
+}
+
+#[wasm_bindgen]
+pub struct IsoSurface(Surface);
+
+#[wasm_bindgen]
+impl IsoSurface {
+    /// One step that the job `id` can cancel. The grid is as in `GridProblem`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        id: u32,
+        cells: &[u32],
+        size: &[f64],
+        origin: &[f64],
+        density: &js_sys::Float32Array,
+        level: f64,
+    ) -> Result<Self, Failure> {
+        let grid = grid(cells, size, origin)?;
+        let mut copy = try_vec(0.0, density.length() as usize)?;
+        density.copy_to(&mut copy);
+        Ok(Self(iso_surface(&grid, &copy, level, &context(id))?))
+    }
+
+    pub fn points(&self) -> Result<Float64Array, Failure> {
+        float64(self.0.points.as_flattened())
+    }
+
+    pub fn triangles(&self) -> Result<Uint32Array, Failure> {
+        uint32(self.0.triangles.as_flattened())
+    }
+}
+
+/// By their numbers in `topo_geom::place::turns`.
+fn chosen_turns(numbers: &[u8]) -> Result<Vec<Turn>, Failure> {
+    let turn = |n: &u8| turns().get(usize::from(*n)).copied();
+    let known = numbers.iter().map(turn).collect::<Option<_>>();
+    known.ok_or_else(|| bad("there is no symmetry with this number"))
+}
+
+fn per(area: bool) -> Per {
+    if area { Per::Area } else { Per::Total }
+}
+
+/// Put together call by call. Empty once a job has taken it.
+#[wasm_bindgen]
+pub struct PartProblem(Option<PartInGrid>);
+
+#[wasm_bindgen]
+impl PartProblem {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        points: &js_sys::Float64Array,
+        triangles: &js_sys::Uint32Array,
+        cells: &[u32],
+        size: &[f64],
+        origin: &[f64],
+        young: f64,
+        poisson: f64,
+    ) -> Result<Self, Failure> {
+        let grid = grid(cells, size, origin)?;
+        Ok(Self(Some(PartInGrid {
+            surface: surface(points, triangles)?,
+            volume: None,
+            grid,
+            material: Material { young, poisson },
+            conditions: Vec::new(),
+            chosen: Vec::new(),
+        })))
+    }
+
+    /// Computes on the mesh of the part, as `OpenPart` has given it out; the grid then only shows the density.
+    pub fn on_mesh(
+        &mut self,
+        points: &js_sys::Float64Array,
+        cell_sizes: &js_sys::Uint32Array,
+        nodes: &js_sys::Uint32Array,
+        node_of_point: &js_sys::Uint32Array,
+        cell_of_triangle: &js_sys::Uint32Array,
+    ) -> Result<(), Failure> {
+        let mut own = try_vec([0.0; 3], threes(points.length(), "points")?)?;
+        points.copy_to(own.as_flattened_mut());
+        let sizes = numbers(cell_sizes)?;
+        let mut kinds = try_vec(CellKind::Tetrahedron, sizes.len())?;
+        for (kind, size) in kinds.iter_mut().zip(sizes) {
+            *kind = match size {
+                4 => CellKind::Tetrahedron,
+                5 => CellKind::Pyramid,
+                6 => CellKind::Prism,
+                8 => CellKind::Hexahedron,
+                other => return Err(bad(&format!("there are no cells with {other} nodes"))),
+            };
+        }
+        let volume = Volume {
+            mesh: Mesh {
+                points: own,
+                kinds,
+                nodes: numbers(nodes)?,
+            },
+            node_of_point: numbers(node_of_point)?,
+            cell_of_triangle: numbers(cell_of_triangle)?,
+            ..Volume::default()
+        };
+        self.0.as_mut().ok_or_else(taken)?.volume = Some(volume);
+        Ok(())
+    }
+
+    /// Keeps the design symmetric, by the numbers of `topo_geom::place::turns`, and computes only the share of the grid
+    /// that it takes.
+    pub fn keep_symmetric(&mut self, chosen: &[u8]) -> Result<(), Failure> {
+        self.0.as_mut().ok_or_else(taken)?.chosen = chosen_turns(chosen)?;
+        Ok(())
+    }
+
+    /// For each of `topo_geom::place::turns`: 0 if the part does not have this symmetry, 1 if its loads and supports do
+    /// not share it, 2 if they do. One step that the job `id` can cancel. The grid does not matter.
+    pub fn symmetries(&self, id: u32) -> Result<Vec<u8>, Failure> {
+        let PartInGrid {
+            surface, conditions, ..
+        } = self.0.as_ref().ok_or_else(taken)?;
+        let found = symmetries(surface, conditions, &context(id))?;
+        Ok(found
+            .map(|allowed| match allowed {
+                Allowed::No => 0,
+                Allowed::ByPart => 1,
+                Allowed::ByAll => 2,
+            })
+            .to_vec())
+    }
+
+    pub fn fix(&mut self, triangles: &js_sys::Uint32Array, x: bool, y: bool, z: bool) -> Result<(), Failure> {
+        self.add(FaceCondition::Fixed {
+            triangles: numbers(triangles)?,
+            components: [x, y, z],
+        })
+    }
+
+    /// Three values, for all triangles together or `per_area`.
+    pub fn force(&mut self, triangles: &js_sys::Uint32Array, force: &[f64], per_area: bool) -> Result<(), Failure> {
+        self.add(FaceCondition::Force {
+            triangles: numbers(triangles)?,
+            force: triple(force, "force")?,
+            per: per(per_area),
+            aim: None,
+        })
+    }
+
+    /// Points in any direction, or turns around the axis `normal` (0 to 2) by ± `angle` degrees.
+    pub fn turning_force(
+        &mut self,
+        triangles: &js_sys::Uint32Array,
+        force: &[f64],
+        per_area: bool,
+        normal: Option<usize>,
+        angle: f64,
+    ) -> Result<(), Failure> {
+        self.add(FaceCondition::Force {
+            triangles: numbers(triangles)?,
+            force: triple(force, "force")?,
+            per: per(per_area),
+            aim: Some(normal.map_or(Aim::Any, |normal| Aim::Around { normal, angle })),
+        })
+    }
+
+    /// The output of a mechanism, which moves in `direction` as far as it can.
+    pub fn output(&mut self, triangles: &js_sys::Uint32Array, direction: &[f64]) -> Result<(), Failure> {
+        self.add(FaceCondition::Output {
+            triangles: numbers(triangles)?,
+            direction: triple(direction, "direction")?,
+        })
+    }
+
+    /// Along x, y and z, for all triangles together or `per_area`.
+    pub fn spring(
+        &mut self,
+        triangles: &js_sys::Uint32Array,
+        stiffness: &[f64],
+        per_area: bool,
+    ) -> Result<(), Failure> {
+        self.add(FaceCondition::Spring {
+            triangles: numbers(triangles)?,
+            stiffness: triple(stiffness, "spring stiffness")?,
+            per: per(per_area),
+        })
+    }
+
+    /// `head` is the diameter of head and nut, without one twice that of the hole or as wide as its countersink. They
+    /// push at the end with the smaller coordinate if `low` and at the other if `high`.
+    pub fn bolt(
+        &mut self,
+        triangles: &js_sys::Uint32Array,
+        head: Option<f64>,
+        low: bool,
+        high: bool,
+    ) -> Result<(), Failure> {
+        self.add(FaceCondition::Bolt {
+            triangles: numbers(triangles)?,
+            head,
+            ends: [low, high],
+        })
+    }
+
+    pub fn solid(&mut self, triangles: &js_sys::Uint32Array, depth: f64) -> Result<(), Failure> {
+        self.zone(triangles, depth, Zone::Solid)
+    }
+
+    pub fn void(&mut self, triangles: &js_sys::Uint32Array, depth: f64) -> Result<(), Failure> {
+        self.zone(triangles, depth, Zone::Void)
+    }
+}
+
+impl PartProblem {
+    fn zone(&mut self, triangles: &js_sys::Uint32Array, depth: f64, zone: Zone) -> Result<(), Failure> {
+        self.add(FaceCondition::Zone {
+            triangles: numbers(triangles)?,
+            depth,
+            zone,
+        })
+    }
+
+    fn add(&mut self, condition: FaceCondition) -> Result<(), Failure> {
+        self.0.as_mut().ok_or_else(taken)?.conditions.push(condition);
+        Ok(())
+    }
+
+    pub(crate) fn take(&mut self) -> Result<PartInGrid, Failure> {
+        self.0.take().ok_or_else(taken)
+    }
+}
+
+fn taken() -> Failure {
+    bad("another job has taken this part")
+}

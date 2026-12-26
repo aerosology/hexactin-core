@@ -1,0 +1,389 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buffersIn, type FromCore } from '../src/relay';
+import type { Iteration, JobKind, JobResult, JobSpec, OptimizeProgress } from '../../interface/protocol';
+import { createStandIn, POISON, type StandIn, type StandInOptions } from './support/stand-in-core';
+import { startEngine } from './support/start-engine';
+
+const beam = (maxIterations: number): JobSpec<'optimize'> => ({
+  kind: 'optimize',
+  grid: { cells: [6, 2, 1], size: [1, 1, 1], origin: [0, 0, 0] },
+  material: { young: 100, poisson: 0.25 },
+  conditions: [
+    { type: 'fixed', blocks: [{ min: [0, 0, 0], max: [0, 2, 1] }], components: [true, true, true] },
+    { type: 'load', blocks: [{ min: [6, 0, 0], max: [6, 2, 1] }], traction: [0, -0.2, 0] },
+    { type: 'void', blocks: [{ min: [2, 0, 0], max: [3, 1, 1] }] },
+  ],
+  parameters: {
+    volumeFraction: 0.5, penalty: 3, epsilon: 1e-6, filterRadius: 1.2, moveLimit: 0.02, betaInterval: 10, betaMax: 128, maxIterations, tolerance: 1e-5,
+  },
+});
+const part = (maxIterations: number): JobSpec<'optimize-part'> => {
+  const { grid, material, parameters } = beam(maxIterations);
+  const triangles = new Uint32Array([0]);
+  return {
+    kind: 'optimize-part',
+    surface: { points: new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), triangles: new Uint32Array([0, 1, 2]) },
+    grid,
+    material,
+    conditions: [
+      { type: 'fixed', triangles, components: [true, true, true] },
+      { type: 'force', triangles, force: [0, -1, 0], per: 'total' },
+    ],
+    parameters,
+  };
+};
+const NODES = 7 * 3 * 2;
+const file = (...bytes: number[]): JobSpec<'open-file'> => ({ kind: 'open-file', name: 'a.stl', bytes: new Uint8Array(bytes).buffer, angle: 30 });
+
+let standIn: StandIn;
+let engine: Awaited<ReturnType<typeof startEngine>>;
+const start = async (options: StandInOptions) => {
+  standIn = createStandIn(options);
+  engine = await startEngine(standIn.core);
+};
+const run = (id: number, spec: JobSpec) => engine.finish(id, { type: 'start', id, spec });
+const resultOf = <K extends JobKind>(kind: K, message: FromCore | undefined): JobResult<K> => {
+  if (message?.type !== 'done' || message.result.kind !== kind) throw new Error(JSON.stringify(message));
+  return message.result;
+};
+const reports = (): OptimizeProgress[] => engine.messages.flatMap((m) => (m.type === 'progress' ? [m.progress as OptimizeProgress] : []));
+/** While a part is placed the reports have no iteration. */
+const iterating = () => reports().filter((p) => p.iterations.length > 0);
+/** Calls `f` in every pause after a report with an iteration. */
+const whileIterating = (f: () => void) => {
+  engine.whilePausing(() => {
+    if (reports().at(-1)?.iterations.length) f();
+  });
+};
+/** What the relay does: it reads a density as soon as it arrives. */
+const readAtOnce = (id: number) => {
+  let seen = 0;
+  engine.whilePausing(() => {
+    const all = reports();
+    if (all.slice(seen).some((p) => p.density)) engine.send({ type: 'density-read', id });
+    seen = all.length;
+  });
+};
+
+describe.each([
+  ['optimize', true], ['optimize', false], ['optimize-part', true], ['optimize-part', false],
+] as const)('%s with shared memory: %s', (kind, shared) => {
+  const job = kind === 'optimize' ? beam : part;
+  // Placing takes so long that a report comes before the first iteration, as on a busy computer.
+  beforeEach(() => start({ shared, stepMs: 20, placeMs: 60 }));
+
+  it('reports every iteration once and ends with the design', async () => {
+    readAtOnce(1);
+    const result = resultOf('optimize', await run(1, job(12)));
+    const rows: Iteration[] = [...reports().flatMap((p) => p.iterations), ...result.iterations];
+    expect(rows.map((i) => i.number)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+    expect(reports().length).toBeGreaterThan(1);
+    expect(result).toMatchObject({ ended: 'max-iterations', state: { iterations: 12, beta: 2 } });
+    expect(result.density).toEqual(new Float32Array(NODES).fill(12));
+    expect(result.density.buffer).toBeInstanceOf(ArrayBuffer);
+    expect(result.deformation).toEqual({ stress: new Float32Array(NODES).fill(12), displacement: new Float32Array(3 * NODES).fill(-0.5) });
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+  });
+
+  it('sends the density of the last iteration, in place where the memory is shared', async () => {
+    const shown: (number | undefined)[] = [];
+    whileIterating(() => {
+      const { iterations, density } = iterating().at(-1) ?? { iterations: [], density: null };
+      expect(density).toHaveLength(NODES);
+      expect(density?.buffer === standIn.core.memory.buffer).toBe(shared);
+      expect(density?.buffer.byteLength).toBe(shared ? standIn.core.memory.buffer.byteLength : 4 * NODES);
+      shown.push(density?.[0]);
+      expect(density?.[0]).toBe(iterations.at(-1)?.number);
+      engine.send({ type: 'density-read', id: 1 });
+    });
+    await run(1, job(12));
+    expect(shown.length).toBeGreaterThan(1);
+  });
+
+  it('neither writes nor frees a density before it is read, and then shows the newest', async () => {
+    let pauses = 0;
+    whileIterating(() => {
+      pauses++;
+      const [first, ...later] = iterating();
+      if (pauses < 4) expect(first?.density?.[0]).toBe(first?.iterations.at(-1)?.number);
+      if (pauses < 4) expect(later.every((p) => p.density === null && p.iterations.length > 0)).toBe(true);
+      if (pauses === 3) engine.send({ type: 'density-read', id: 1 });
+      if (pauses === 4) {
+        const newest = iterating().at(-1);
+        expect(newest?.density?.[0]).toBe(newest?.iterations.at(-1)?.number);
+        engine.send({ type: 'cancel', id: 1 });
+      }
+    });
+    expect(await run(1, job(1000))).toMatchObject({ issue: { code: 'cancelled' } });
+    expect(pauses).toBe(4);
+    const last = iterating().at(-1)?.density;
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+    expect(last?.[0]).toBeGreaterThan(0);
+    engine.send({ type: 'density-read', id: 1 });
+    await expect.poll(standIn.alive).toEqual([]);
+    if (shared) expect(last?.[0]).toBe(POISON);
+  });
+
+  it('waits with the result until the density is read', async () => {
+    const end = run(1, job(4));
+    await expect.poll(() => iterating().length).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(engine.messages.some((m) => m.type === 'done')).toBe(false);
+    expect(iterating()[0]?.density?.[0]).toBe(iterating()[0]?.iterations.at(-1)?.number);
+    engine.send({ type: 'density-read', id: 1 });
+    expect(resultOf('optimize', await end).density[0]).toBe(4);
+  });
+
+  it('that is stopped and resumed equals the uninterrupted run bit for bit', async () => {
+    readAtOnce(1);
+    const whole = resultOf('optimize', await run(1, job(15)));
+    let stopAt = 0;
+    whileIterating(() => {
+      engine.send({ type: 'density-read', id: 2 });
+      engine.send({ type: 'stop', id: 2 });
+      stopAt ||= iterating().at(-1)?.iterations.at(-1)?.number ?? 0;
+    });
+    const half = resultOf('optimize', await run(2, job(15)));
+    expect(half).toMatchObject({ ended: 'stopped', iterations: [], state: { iterations: stopAt } });
+    expect(stopAt).toBeLessThan(15);
+    readAtOnce(3);
+    const rest = resultOf('optimize', await run(3, { kind: 'resume', maxIterations: 15 }));
+    expect(rest).toEqual({ ...whole, iterations: rest.iterations });
+    // Going on from the saved state alone would not pass.
+    readAtOnce(4);
+    const saved = resultOf('optimize', await run(4, { ...job(15), from: half.state }));
+    expect(saved.state.iterations).toBe(15);
+    expect(saved.state.design).not.toEqual(whole.state.design);
+  });
+
+  it('takes a stop that arrives before it, after one iteration', async () => {
+    await start({ shared }); // so fast that nothing is reported before the end
+    engine.send({ type: 'stop', id: 7 });
+    const result = resultOf('optimize', await run(7, job(15)));
+    expect(result).toMatchObject({ ended: 'stopped', state: { iterations: 1 }, iterations: [{ number: 1 }] });
+    expect(result.density).toHaveLength(NODES);
+    readAtOnce(8);
+    expect(resultOf('optimize', await run(8, { kind: 'resume', maxIterations: 9 }))).toMatchObject({ ended: 'max-iterations' });
+    expect(resultOf('optimize', await run(9, { kind: 'resume', maxIterations: 9 }))).toMatchObject({ iterations: [], state: { iterations: 9 } });
+  });
+
+  it('goes on from a saved state with the places where its bolts hold', async () => {
+    const bolted = part(3);
+    const triangles = new Uint32Array([0]);
+    const bolt = { type: 'bolt', triangles, head: null, ends: [true, true] } as const;
+    const spec = { ...bolted, conditions: [...bolted.conditions, bolt, bolt] };
+    readAtOnce(1);
+    const { state } = resultOf('optimize', await run(1, spec));
+    expect([...(state.contact ?? [])]).toEqual([0, 1]);
+    readAtOnce(2);
+    const longer = { ...spec, parameters: { ...spec.parameters, maxIterations: 5 }, from: state };
+    expect(resultOf('optimize', await run(2, longer))).toMatchObject({ state: { iterations: 5, contact: state.contact } });
+  });
+
+  it('goes on with a mechanism from what its optimizer remembers', async () => {
+    const triangles = new Uint32Array([0]);
+    const from = part(3);
+    const parameters = { ...from.parameters, mostCompliance: 0.7 };
+    const spec = { ...from, parameters, conditions: [...from.conditions, { type: 'output', triangles, direction: [0, 1, 0] } as const] };
+    readAtOnce(1);
+    const { state, iterations, deformation } = resultOf('optimize', await run(1, spec));
+    expect(deformation).toMatchObject({ output: 0.15 });
+    const seen = [...reports().flatMap((p) => p.iterations), ...iterations];
+    expect(seen.map((i) => i.output)).toEqual([0.1, 0.2, 0.3]);
+    expect(state.asymptotes).toEqual(new Float64Array(4 * state.design.length).fill(3));
+    expect(standIn.given).toContainEqual(['output', triangles, new Float64Array([0, 1, 0])]);
+    readAtOnce(2);
+    expect(resultOf('optimize', await run(2, { ...spec, parameters: { ...parameters, maxIterations: 5 }, from: state }))).toMatchObject({ state: { iterations: 5 } });
+  });
+
+  it('keeps the design when the solid part does not carry the load, or when there is no memory for its deformation', async () => {
+    expect(resultOf('optimize', await run(1, job(1)))).toMatchObject({ deformation: 'not-carried', state: { iterations: 1 } });
+    await start({ shared, noRoom: true });
+    expect(resultOf('optimize', await run(2, job(2)))).toMatchObject({ deformation: 'no-memory', state: { iterations: 2 } });
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+  });
+
+  it('says that it has converged', async () => {
+    await start({ shared }); // so fast that nothing is reported before the end
+    const state = { design: new Float64Array(12).fill(0.5), iterations: 998, beta: 4 };
+    expect(resultOf('optimize', await run(1, { ...job(2000), from: state }))).toMatchObject({ ended: 'converged', iterations: [{ number: 999 }, { number: 1000 }] });
+  });
+
+  it('is forgotten after a cancel, but not after a refused resume', async () => {
+    expect(await run(1, { kind: 'resume', maxIterations: 9 })).toMatchObject({ issue: { code: 'bad-input' } });
+    await run(2, job(1));
+    expect(await run(3, { kind: 'resume', maxIterations: 2.5 })).toMatchObject({ issue: { code: 'bad-input' } });
+    engine.send({ type: 'cancel', id: 4 });
+    expect(await run(4, { kind: 'resume', maxIterations: 9 })).toMatchObject({ issue: { code: 'cancelled' } });
+    expect(await run(5, { kind: 'resume', maxIterations: 9 })).toMatchObject({ issue: { code: 'bad-input' } });
+    expect(standIn.alive()).toEqual([]);
+  });
+
+  it('says that the memory is not enough for the design', async () => {
+    const slice = vi.spyOn(Float32Array.prototype, 'slice').mockImplementation(() => {
+      throw new RangeError('Array buffer allocation failed');
+    });
+    try {
+      expect(await run(1, job(1))).toMatchObject({ issue: { code: 'out-of-memory' } });
+    } finally {
+      slice.mockRestore();
+    }
+    expect(standIn.alive()).toEqual([]);
+  });
+
+  it('refuses a problem without leaving anything behind', async () => {
+    await run(1, job(1));
+    expect(await run(2, { ...job(1), conditions: [] })).toMatchObject({ issue: { code: 'bad-input', message: 'there is no load: add a force' } });
+    const half: JobSpec = { ...job(1), grid: { ...job(1).grid, cells: [2.5, 1, 1] } };
+    expect(await run(3, half)).toMatchObject({ issue: { code: 'bad-input', message: expect.stringContaining('2.5') as string } });
+    expect(standIn.alive()).toEqual([]);
+  });
+});
+
+describe('a part in a grid', () => {
+  it('gets every condition as it was meant', async () => {
+    await start({ shared: false });
+    const [one, two] = [new Uint32Array([1]), new Uint32Array([2, 3])];
+    const conditions: JobSpec<'optimize-part'>['conditions'] = [
+      { type: 'fixed', triangles: one, components: [true, false, true] },
+      { type: 'force', triangles: two, force: [1, 2, 3], per: 'total' },
+      { type: 'force', triangles: one, force: [4, 5, 6], per: 'area' },
+      { type: 'force', triangles: two, force: [3, 2, 1], per: 'area', aim: 'any' },
+      { type: 'force', triangles: one, force: [6, 0, 4], per: 'total', aim: { normal: 1, angle: 20 } },
+      { type: 'spring', triangles: two, stiffness: [7, 8, 9], per: 'total' },
+      { type: 'spring', triangles: one, stiffness: [0, 0, 1], per: 'area' },
+      { type: 'bolt', triangles: two, head: 20, ends: [true, false] },
+      { type: 'bolt', triangles: one, head: null, ends: [false, true] },
+      { type: 'solid', triangles: two, depth: 0.5 },
+      { type: 'void', triangles: one, depth: 0.25 },
+    ];
+    const from = part(1);
+    const spec = { ...from, conditions, symmetry: ['z', 'turn-z'] as const, parameters: { ...from.parameters, conservatism: 0.5 } };
+    resultOf('optimize', await run(1, spec));
+    const { points, triangles } = spec.surface;
+    expect(standIn.given).toEqual([
+      ['part', points, triangles, new Uint32Array([6, 2, 1]), new Float64Array([1, 1, 1]), new Float64Array(3), 100, 0.25],
+      ['fix', one, true, false, true],
+      ['force', two, new Float64Array([1, 2, 3]), false],
+      ['force', one, new Float64Array([4, 5, 6]), true],
+      ['turning', two, new Float64Array([3, 2, 1]), true, undefined, 0],
+      ['turning', one, new Float64Array([6, 0, 4]), false, 1, 20],
+      ['spring', two, new Float64Array([7, 8, 9]), false],
+      ['spring', one, new Float64Array([0, 0, 1]), true],
+      ['bolt', two, 20, true, false],
+      ['bolt', one, undefined, false, true],
+      ['solid', two, 0.5],
+      ['void', one, 0.25],
+      ['symmetric', Uint8Array.of(2, 11)],
+    ]);
+  });
+
+  it('is searched for its symmetries with its conditions', async () => {
+    await start({ shared: false });
+    const { surface, conditions } = part(1);
+    const spec = { kind: 'find-symmetry', surface, conditions } as const;
+    expect(resultOf('find-symmetry', await run(1, spec)).found).toEqual([{ symmetry: 'x', loaded: true }, { symmetry: 'y', loaded: false }]);
+    expect(standIn.given[1]?.[0]).toBe(conditions[0]?.type === 'fixed' ? 'fix' : conditions[0]?.type);
+    engine.send({ type: 'cancel', id: 2 });
+    expect(await run(2, spec)).toMatchObject({ issue: { code: 'cancelled' } });
+    expect(standIn.alive()).toEqual([]);
+  });
+
+  it('is computed on its own mesh when that comes along', async () => {
+    await start({ shared: false });
+    const { mesh, surface } = resultOf('open-file', await run(1, file(9, 2)));
+    expect(mesh).toMatchObject({ nodes: 4, volume: 6, memory: 5000, grid: { size: [0.5, 0.5, 0.5] } });
+    if (!mesh) throw new Error('there is a mesh');
+    resultOf('optimize', await run(2, { ...part(1), surface, grid: mesh.grid, mesh: mesh.cells }));
+    // Five different arrays, so that none can take the place of another.
+    expect(standIn.given[1]).toEqual([
+      'mesh', new Float64Array(12), new Uint32Array([4]), new Uint32Array([0, 1, 2, 3]), new Uint32Array([2, 1, 0]), new Uint32Array(2),
+    ]);
+    expect(standIn.alive()).toEqual(['OpenPart', 'OptimizationJob']);
+  });
+
+  it.each([true, false])('is cancelled while it is placed, and shows no density before it has one (shared memory: %s)', async (shared) => {
+    await start({ shared, stepMs: 60 });
+    engine.whilePausing(() => { engine.send({ type: 'cancel', id: 1 }); });
+    expect(await run(1, part(5))).toMatchObject({ issue: { code: 'cancelled' } });
+    expect(reports()).toEqual([{ iterations: [], density: null }]);
+    expect(standIn.alive()).toEqual([]);
+    expect(await run(2, { kind: 'resume', maxIterations: 9 })).toMatchObject({ issue: { code: 'bad-input' } });
+  });
+});
+
+describe('a file', () => {
+  beforeEach(() => start({ shared: false }));
+
+  it('becomes a part whose faces can be grouped again', async () => {
+    const { surface, faces, report, mesh, format } = resultOf('open-file', await run(1, file(1, 2, 3)));
+    expect({ format, mesh, triangles: surface.triangles.length, areas: [...faces.areas] }).toEqual({ format: 'stl', mesh: null, triangles: 9, areas: [3, 30] });
+    expect(report).toMatchObject({ min: [0, 1, 2], max: [3, 4, 5], volume: null, openEdges: new Uint32Array([0, 1]) });
+    expect(await run(2, { kind: 'group-faces', angle: 60 })).toMatchObject({ result: { kind: 'group-faces', faces: { areas: new Float64Array([3, 60]) } } });
+    expect(standIn.alive()).toEqual(['OpenPart']);
+  });
+
+  it('gets a plan of its grid, and stays open when that is refused', async () => {
+    const plan = (cellSize: number) => ({ kind: 'plan-grid', cellSize, symmetry: ['y', 'x=-y'] }) as const;
+    expect(await run(1, plan(2))).toMatchObject({ issue: { code: 'bad-input', message: 'no part is open' } });
+    await run(2, file(1, 2, 3));
+    expect(resultOf('plan-grid', await run(3, plan(2)))).toEqual({
+      kind: 'plan-grid', grid: { cells: [10, 20, 5], size: [2, 2, 2], origin: [-1, -2, -3] }, cells: 1000, thin: new Uint32Array([2]),
+    });
+    expect(standIn.given).toEqual([['plan', 2, Uint8Array.of(1, 4), false]]);
+    expect(await run(4, plan(0))).toMatchObject({ issue: { code: 'bad-input', message: 'the cells need a positive size' } });
+    engine.send({ type: 'cancel', id: 5 });
+    expect(await run(5, plan(2))).toMatchObject({ issue: { code: 'cancelled' } });
+    expect(standIn.alive()).toEqual(['OpenPart']);
+    resultOf('plan-grid', await run(6, { ...plan(2), continuation: true }));
+    expect(standIn.given.at(-1)).toEqual(['plan', 2, Uint8Array.of(1, 4), true]);
+  });
+
+  it('gets a mesh along its faces, and stays open when there is none', async () => {
+    const fit = (cellSize: number) => ({ kind: 'fit-mesh', cellSize, angle: 20 }) as const;
+    expect(await run(1, fit(2))).toMatchObject({ issue: { code: 'bad-input', message: 'no part is open' } });
+    await run(2, file(1, 2, 3));
+    const { surface, mesh, ...rest } = resultOf('fit-mesh', await run(3, fit(2)));
+    expect(rest).toEqual({ kind: 'fit-mesh', liesOn: Uint32Array.of(7, 7, 7), worst: 0.75, leftOut: 0.25 });
+    expect(surface.triangles.length).toBe(9);
+    expect(mesh).toMatchObject({ nodes: 4, volume: 6, memory: 5000, grid: { size: [0.25, 0.25, 0.25] } });
+    expect(standIn.given).toEqual([['fit', 2, 20]]);
+    expect(await run(4, fit(0))).toMatchObject({ issue: { code: 'bad-input', message: 'the size of the cells must be positive' } });
+    engine.send({ type: 'cancel', id: 5 });
+    expect(await run(5, fit(2))).toMatchObject({ issue: { code: 'cancelled' } });
+    expect(standIn.alive()).toEqual(['OpenPart']);
+  });
+
+  it('that cannot be read leaves the part before it open', async () => {
+    expect(await run(1, { kind: 'group-faces', angle: 30 })).toMatchObject({ issue: { code: 'bad-input', message: 'no part is open' } });
+    await run(2, file(1, 2, 3));
+    expect(await run(3, file(1, 0))).toMatchObject({ issue: { code: 'bad-input', message: 'this is no STL file' } });
+    expect(await run(4, { ...file(1), angle: 200 })).toMatchObject({ issue: { code: 'bad-input' } });
+    engine.send({ type: 'cancel', id: 5 });
+    expect(await run(5, file(1))).toMatchObject({ issue: { code: 'cancelled' } });
+    expect(await run(6, { kind: 'group-faces', angle: 30 })).toMatchObject({ result: { faces: { areas: new Float64Array([3, 30]) } } });
+    expect(standIn.alive()).toEqual(['OpenPart']);
+  });
+});
+
+it.each([254, 255])('gives up a core that an exception passed through (byte %i)', async (byte) => {
+  await start({ shared: false });
+  engine.send({ type: 'start', id: 1, spec: file(1, byte) });
+  await expect.poll(() => engine.messages.at(-1)).toEqual({ type: 'fatal', message: 'trapped on purpose' });
+  expect(engine.messages.some((m) => m.type === 'failed')).toBe(false);
+  expect(await run(2, file(1))).toMatchObject({ issue: { code: 'unavailable' } });
+});
+
+it('keeps one part and one run, however many there were', async () => {
+  await start({ shared: false });
+  for (let id = 1; id <= 40; id += 2) {
+    await run(id, file(1, 2));
+    await run(id + 1, beam(2));
+  }
+  expect(standIn.alive().sort()).toEqual(['OpenPart', 'OptimizationJob']);
+});
+
+it('moves the arrays of a message to the page, but never shared memory', () => {
+  const [own, shared] = [new Float32Array(2), new Float32Array(new SharedArrayBuffer(8))];
+  expect(buffersIn({ a: [1, { own }], shared, text: 'x', nothing: null })).toEqual([own.buffer]);
+});

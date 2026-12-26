@@ -1,0 +1,579 @@
+//! A part in a grid of cubes: the grid around it, the share of each cell, and conditions on its faces as numbers per
+//! node and cell. The same conditions for a part on its own mesh, and its density read off on a grid.
+
+mod bolt;
+mod clip;
+mod groups;
+mod on_mesh;
+mod sampling;
+mod shape;
+mod shares;
+mod spread;
+mod symmetry;
+mod thin;
+pub(crate) mod tree;
+pub(crate) mod zone;
+
+use crate::Surface;
+use crate::memory::{make_room, room_for};
+use crate::scan::bad;
+use crate::vector::{Vec3, sub};
+pub use bolt::{Hole, holes};
+use groups::Groups;
+pub use on_mesh::place_on_mesh;
+pub use sampling::{Sampling, mesh_size, sampling_grid};
+use shape::{Layers, Shape};
+use spread::Spread;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+pub use symmetry::{Allowed, symmetries, symmetry, turns};
+use topo_core::discretization::{Grid, number};
+use topo_core::job::{Context, JobError, try_vec};
+use topo_core::pool::Parts;
+use topo_core::problem::{Aim, Contact, FaceSpring, Material, PAIRS, Problem, Turning, Zone};
+use topo_core::symmetry::Turn;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub grid: Grid,
+    pub cells: usize,
+    /// Triangles behind which the part is thinner than three cells, and the nearly as thin ones connected to them.
+    pub thin: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Per {
+    Total,
+    Area,
+}
+
+/// On triangles of the surface; refused without any, or if they have no area.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FaceCondition {
+    /// Holds the chosen components of the face itself, see [`FaceSpring`].
+    Fixed { triangles: Vec<u32>, components: [bool; 3] },
+    /// The same direction on every triangle. Refused on a body that is not held along x, y and z. On a crumb of less
+    /// than one cell, which the grid cut off, it goes to the held cells beside it.
+    Force {
+        triangles: Vec<u32>,
+        force: [f64; 3],
+        per: Per,
+        /// Where its direction is uncertain.
+        aim: Option<Aim>,
+    },
+    /// Makes the part a [mechanism](Problem::output): the mean movement of the triangles in this direction, whose
+    /// length counts as well, is to become large. Several outputs add up. It needs to be held like a force.
+    Output { triangles: Vec<u32>, direction: [f64; 3] },
+    /// Against the ground along x, y and z: force per length, or that per area.
+    Spring {
+        triangles: Vec<u32>,
+        stiffness: [f64; 3],
+        per: Per,
+    },
+    /// Loose bolts through round holes along x, y or z, whose walls the triangles are. Head and nut are rigid, lie on
+    /// the flat faces around the ends without a gap or a preload, and only push. The bolt holds the wall across its
+    /// axis in a narrow band halfway through, so the part may tilt. A head that is not wider than the countersink of
+    /// its hole lies in it and holds along the axis only.
+    Bolt {
+        triangles: Vec<u32>,
+        /// The diameter of head and nut; without one, twice that of each hole.
+        head: Option<f64>,
+        /// Whether something pushes at the end with the smaller coordinate and at the other. An end without a flat face
+        /// or a countersink has nothing.
+        ends: [bool; 2],
+    },
+    /// What lies in the part at most `depth` away from the triangles. The last zone on a cell counts.
+    Zone {
+        triangles: Vec<u32>,
+        depth: f64,
+        zone: Zone,
+    },
+}
+
+/// What [`Optimization::on_cut_grid`](topo_core::opt::Optimization::on_cut_grid) needs, in the numbering of the grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub inside: Vec<[f32; 8]>,
+    pub problem: Problem,
+}
+
+/// The solver needs about 850 bytes for each (measured), and a browser gives a page at most 4 GiB.
+const MOST_CELLS: f64 = 5e6;
+
+/// How far the part may reach beyond the grid, in cells, for the single precision of files.
+const BEYOND: f64 = 1e-3;
+
+/// The grid with cubes twice as large in the same place, if it falls onto itself after the turns in `chosen` as well.
+pub fn coarser(grid: &Grid, chosen: &[Turn]) -> Option<Grid> {
+    (for_coarse_start(grid.cells.map(|c| c as f64), chosen) == grid.cells.map(|c| c as f64)).then(|| Grid {
+        cells: grid.cells.map(|c| c / 2),
+        size: grid.size.map(|h| 2.0 * h),
+        origin: grid.origin,
+    })
+}
+
+fn for_coarse_start(count: [f64; 3], chosen: &[Turn]) -> [f64; 3] {
+    symmetry::counts(count.map(|n| (0.5 * n).ceil()), chosen).map(|n| 2.0 * n)
+}
+
+/// Lays cubes with this edge around the part, which must be closed. The grid falls onto itself after the turns in
+/// `chosen`, and with `coarse_start` also has a [`coarser`] one.
+pub fn plan(
+    surface: &Surface,
+    cell: f64,
+    chosen: &[Turn],
+    coarse_start: bool,
+    cx: &Context<'_>,
+) -> Result<Plan, JobError> {
+    cx.check_cancelled()?;
+    if !(cell.is_finite() && cell > 0.0) {
+        return bad(format!("the size of a cell must be positive, not {cell}"));
+    }
+    let shape = Shape::new(surface, cx)?;
+    let extent = sub(shape.max, shape.min);
+    let count = extent.map(|x| (x / cell - BEYOND).ceil().max(1.0));
+    let count = if coarse_start {
+        for_coarse_start(count, chosen)
+    } else {
+        symmetry::counts(count, chosen)
+    };
+    let total: f64 = count.iter().product();
+    if total > MOST_CELLS {
+        return bad("the grid would have more than 5 million cells: choose larger cells");
+    }
+    let grid = Grid {
+        cells: count.map(|n| n as usize),
+        size: [cell; 3],
+        // What the cells are longer than the part is shared between both ends.
+        origin: [0, 1, 2].map(|d| shape.min[d] - 0.5 * (count[d] * cell - extent[d])),
+    };
+    grid.check()?;
+    let layers = Layers::new(&shape, &grid, cx)?;
+    let filled = AtomicUsize::new(0);
+    shares::each_run(&shape, &layers, &grid, cx, &|_, shares| {
+        filled.fetch_add(shares.iter().filter(|s| in_part(s)).count(), Relaxed);
+    })?;
+    let cells = filled.into_inner();
+    if cells == 0 {
+        return bad("the part has no volume, or the cells are far larger than the part");
+    }
+    let thin = thin::thin(surface, &shape, &grid, cx)?;
+    Ok(Plan { grid, cells, thin })
+}
+
+fn in_part(shares: &[f32; 8]) -> bool {
+    shares.iter().any(|s| *s > 0.0)
+}
+
+/// Less of a cell or of its side than this may come from the single precision of a file. Neither a condition nor the
+/// joint between two bodies hangs on it.
+const SLIVER: f64 = 1e-4;
+
+fn carries(shares: &[f32; 8]) -> bool {
+    volume(shares) >= SLIVER
+}
+
+fn volume(shares: &[f32; 8]) -> f64 {
+    shares.iter().map(|s| f64::from(*s)).sum::<f64>() / 8.0
+}
+
+/// Puts the part and its conditions onto a grid. Refuses points that are no numbers and triangles without a point, as
+/// the surface may come from the page.
+pub fn place(
+    surface: &Surface,
+    grid: &Grid,
+    material: Material,
+    conditions: &[FaceCondition],
+    cx: &Context<'_>,
+) -> Result<Placed, JobError> {
+    cx.check_cancelled()?;
+    grid.check()?;
+    if grid.cells.iter().map(|c| *c as f64).product::<f64>() > MOST_CELLS {
+        return bad("the grid has more than 5 million cells");
+    }
+    let shape = Shape::new(surface, cx)?;
+    for d in 0..3 {
+        let place = |x: f64| (x - grid.origin[d]) / grid.size[d];
+        if !(place(shape.min[d]) >= -BEYOND && place(shape.max[d]) <= grid.cells[d] as f64 + BEYOND) {
+            return bad("the part reaches beyond the grid");
+        }
+    }
+    let conditions = Checked::new(conditions, &shape, cx)?;
+
+    let layers = Layers::new(&shape, grid, cx)?;
+    let mut inside = try_vec([0.0; 8], grid.cell_count())?;
+    let parts = Parts::new(&mut inside);
+    shares::each_run(&shape, &layers, grid, cx, &|first, shares| {
+        // SAFETY: every run has its own cells and comes once.
+        unsafe { parts.part(first, shares.len()) }.copy_from_slice(shares);
+    })?;
+    drop(layers);
+    if !inside.iter().any(in_part) {
+        return bad("the part has no volume");
+    }
+
+    let nodes = grid.node_count();
+    let mut problem = Problem::new(material, grid.cell_count(), nodes)?;
+    let spread = Spread::new(&shape, grid, &inside, cx);
+    for one in &conditions {
+        cx.check_cancelled()?;
+        let Checked {
+            condition,
+            triangles,
+            place,
+        } = one;
+        match condition {
+            FaceCondition::Fixed { components, .. } => {
+                let corners = spread.corners(triangles);
+                add_springs(&spread, corners, place, held(*components), &mut problem.face_springs)?;
+            }
+            FaceCondition::Spring { stiffness, per, .. } => {
+                let share = share(&shape, triangles, per);
+                let stiffness = stiffness.map(|k| k * share);
+                let corners = spread.corners(triangles);
+                add_springs(&spread, corners, place, stiffness, &mut problem.face_springs)?;
+            }
+            FaceCondition::Bolt { head, ends, .. } => {
+                let bolts = Bolts::new(surface, &shape, triangles, *head, *ends, place, cx)?;
+                for (pieces, stiffness) in &bolts.bands {
+                    let corners = pieces.iter().map(|(_, corners)| *corners);
+                    add_springs(&spread, corners, place, *stiffness, &mut problem.face_springs)?;
+                }
+                for (pieces, stiffness, push) in &bolts.rings {
+                    let corners = pieces.iter().map(|(_, corners)| *corners);
+                    let mut springs = vec![];
+                    add_springs(&spread, corners, place, *stiffness, &mut springs)?;
+                    add_contacts(&mut problem, springs, *push)?;
+                }
+            }
+            // They need to know what is held.
+            FaceCondition::Force { .. } | FaceCondition::Output { .. } => {}
+            FaceCondition::Zone { depth, zone, .. } => {
+                let mut reached = false;
+                zone::near(&shape, triangles, *depth, grid, cx, &mut |cell| {
+                    if in_part(&inside[cell]) {
+                        problem.zones[cell] = *zone;
+                        reached = true;
+                    }
+                })?;
+                if !reached {
+                    return bad(format!(
+                        "{place} reaches nothing: no center of a cell in the part is that close to its faces; make it deeper or the cells smaller"
+                    ));
+                }
+            }
+        }
+    }
+    add_loads(&spread, &conditions, &shape, &mut problem, cx)?;
+    Ok(Placed { inside, problem })
+}
+
+/// What a value counts for on each unit of area.
+fn share(shape: &Shape, triangles: &[u32], per: &Per) -> f64 {
+    match per {
+        Per::Total => 1.0 / shape.area(triangles),
+        Per::Area => 1.0,
+    }
+}
+
+fn held(components: [bool; 3]) -> [f64; 3] {
+    components.map(|held| if held { f64::INFINITY } else { 0.0 })
+}
+
+/// Each with the number of its triangle in the [`Shape`].
+type Pieces = Vec<(u32, [Vec3; 3])>;
+
+struct Bolts {
+    bands: Vec<(Pieces, [f64; 3])>,
+    /// Heads and nuts, with their stiffness and the direction in which the part pushes on them.
+    rings: Vec<(Pieces, [f64; 3], [f64; 3])>,
+}
+
+impl Bolts {
+    fn new(
+        surface: &Surface,
+        shape: &Shape,
+        triangles: &[u32],
+        head: Option<f64>,
+        ends: [bool; 2],
+        place: &str,
+        cx: &Context<'_>,
+    ) -> Result<Self, JobError> {
+        let named = |e| match e {
+            JobError::BadInput(what) => JobError::BadInput(format!("{place}: {what}")),
+            other => other,
+        };
+        let (mut bands, mut rings) = (vec![], vec![]);
+        for drilled in bolt::drilled(surface, shape, triangles, cx).map_err(named)? {
+            let hole = &drilled.hole;
+            if !(0..2).any(|end| ends[end] && hole.has_seat(end)) {
+                return Err(named(bolt::no_seat(hole)));
+            }
+            bands.push((drilled.band(shape)?, held([0, 1, 2].map(|d| d != hole.axis))));
+            for end in (0..2).filter(|end| ends[*end] && hole.has_seat(*end)) {
+                let mut push = [0.0; 3];
+                push[hole.axis] = if end == 0 { -1.0 } else { 1.0 };
+                let ring = drilled.ring(shape, end, head).map_err(named)?;
+                rings.push((ring, held([0, 1, 2].map(|d| d == hole.axis)), push));
+            }
+        }
+        Ok(Self { bands, rings })
+    }
+}
+
+/// Contacts with the mean displacement of each piece only. The mean decides whether a piece holds, so nothing else may
+/// carry a force: otherwise the search for those that hold might not end.
+fn add_contacts(problem: &mut Problem, springs: Vec<FaceSpring>, push: [f64; 3]) -> Result<(), JobError> {
+    make_room(&mut problem.contacts, springs.len())?;
+    let contacts = springs.into_iter().map(|mut spring| {
+        let weights = spring.matrix().map(|row| row.iter().sum::<f64>());
+        let area: f64 = weights.iter().sum();
+        spring.shape = PAIRS.map(|(i, j)| weights[i] * weights[j] / area);
+        Contact { spring, push }
+    });
+    problem.contacts.extend(contacts);
+    Ok(())
+}
+
+/// One for every cell the condition reaches, in the order of the cells.
+fn add_springs(
+    spread: &Spread<'_>,
+    triangles: impl Iterator<Item = [Vec3; 3]> + Clone,
+    place: &str,
+    stiffness: [f64; 3],
+    springs: &mut Vec<FaceSpring>,
+) -> Result<(), JobError> {
+    const NONE: u32 = u32::MAX;
+    let home = |cell, _| Ok(cell);
+    // The number of the spring of every cell. Found first, so that the list of the large springs needs no more memory
+    // than in the end.
+    let mut at = try_vec(NONE, spread.inside.len())?;
+    let mut reached = 0;
+    spread.over(triangles.clone(), place, &home, &mut |cell, _, _| {
+        let at = &mut at[number(spread.grid.cells, cell)];
+        reached += usize::from(*at == NONE);
+        *at = 0;
+        Ok(())
+    })?;
+    make_room(springs, reached)?;
+    for (cell, at) in at.iter_mut().enumerate().filter(|(_, at)| **at != NONE) {
+        *at = springs.len() as u32;
+        let shape = [0.0; 36];
+        springs.push(FaceSpring { cell, shape, stiffness });
+    }
+    spread.over(triangles, place, &home, &mut |cell, weights, area| {
+        let at = at[number(spread.grid.cells, cell)];
+        for ((i, j), entry) in PAIRS.into_iter().zip(&mut springs[at as usize].shape) {
+            *entry += area * weights[i] * weights[j];
+        }
+        Ok(())
+    })
+}
+
+impl FaceCondition {
+    fn load(&self, output: bool) -> Option<(&[f64; 3], &Per)> {
+        match self {
+            Self::Force { force, per, .. } if !output && *force != [0.0; 3] => Some((force, per)),
+            Self::Output { direction, .. } if output => Some((direction, &Per::Total)),
+            _ => None,
+        }
+    }
+
+    fn aim(&self) -> Option<Aim> {
+        match self {
+            Self::Force { aim, .. } => *aim,
+            _ => None,
+        }
+    }
+}
+
+/// Comes after all springs: a force needs something to rest on.
+fn add_loads(
+    spread: &Spread<'_>,
+    conditions: &[Checked<'_>],
+    shape: &Shape,
+    problem: &mut Problem,
+    cx: &Context<'_>,
+) -> Result<(), JobError> {
+    let loads = |output| {
+        conditions
+            .iter()
+            .filter_map(move |one| one.condition.load(output).map(|(load, per)| (one, load, per)))
+    };
+    if loads(false).chain(loads(true)).next().is_none() {
+        return Ok(());
+    }
+    // The solver cannot notice a force on a held face: no node is held.
+    let mut held = try_vec([false; 3], shape.triangles.len())?;
+    for one in conditions {
+        if let FaceCondition::Fixed { components, .. } = one.condition {
+            for t in &one.triangles {
+                (0..3).for_each(|c| held[*t as usize][c] |= components[c]);
+            }
+        }
+    }
+    let acts = |(one, load, _): (&Checked<'_>, &[f64; 3], &Per)| {
+        let axes = one.condition.aim().map_or(load.map(|f| f != 0.0), Aim::axes);
+        let free = |t: &u32| (0..3).any(|c| axes[c] && !held[*t as usize][c]);
+        one.triangles.iter().any(|t| free(t) && shape.area(&[*t]) > 0.0)
+    };
+    let in_vain = |output| loads(output).count() > 0 && !loads(output).any(acts);
+    if in_vain(false) {
+        return bad("all forces act on faces that are held in their direction, where they do nothing");
+    }
+    if in_vain(true) {
+        return bad("the output is on faces that are held in its direction, so it cannot move");
+    }
+
+    let grid = spread.grid;
+    let groups = Groups::new(
+        grid,
+        spread.inside,
+        problem
+            .face_springs
+            .iter()
+            .chain(problem.contacts.iter().map(|c| &c.spring)),
+        cx,
+    )?;
+    let nodes = grid.cells.map(|c| c + 1);
+    if loads(true).next().is_some() {
+        problem.output = try_vec(0.0, problem.load.len())?;
+    }
+    for (to, output) in [(&mut problem.load, false), (&mut problem.output, true)] {
+        for (
+            Checked {
+                condition,
+                triangles,
+                place,
+            },
+            load,
+            per,
+        ) in loads(output)
+        {
+            let share = share(shape, triangles, per);
+            let carrier = |cell, p| {
+                groups.carrier(cell, p).or_else(|axis| {
+                    bad(format!(
+                        "{place} acts on a body that nothing holds in the {axis} direction: add a support to it"
+                    ))
+                })
+            };
+            let each = |visit: &mut dyn FnMut(usize, f64)| {
+                spread.over(
+                    spread.corners(triangles),
+                    place,
+                    &carrier,
+                    &mut |cell, weights, area| {
+                        for (corner, weight) in weights.iter().enumerate() {
+                            let node = number(nodes, [0, 1, 2].map(|d| cell[d] + (corner >> d & 1)));
+                            visit(node, area * weight);
+                        }
+                        Ok(())
+                    },
+                )
+            };
+            if let Some(aim) = condition.aim() {
+                let mut spread = try_vec(0.0, grid.node_count())?;
+                each(&mut |node, weight| spread[node] += share * weight)?;
+                problem.turning.push(Turning {
+                    spread,
+                    force: *load,
+                    aim,
+                });
+            } else {
+                each(&mut |node, weight| {
+                    for (c, load) in load.iter().enumerate() {
+                        to[3 * node + c] += load * share * weight;
+                    }
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A condition whose numbers are sound.
+struct Checked<'a> {
+    condition: &'a FaceCondition,
+    triangles: Vec<u32>,
+    place: String,
+}
+
+impl<'a> Checked<'a> {
+    fn new(conditions: &'a [FaceCondition], shape: &Shape, cx: &Context<'_>) -> Result<Vec<Self>, JobError> {
+        let mut order = try_vec(0, shape.ids.len())?;
+        for (at, id) in shape.ids.iter().enumerate() {
+            order[*id as usize] = at as u32;
+        }
+        let one = |(number, condition): (usize, &'a FaceCondition)| {
+            cx.check_cancelled()?;
+            let good = |x: &f64| x.is_finite() && *x >= 0.0;
+            let (what, triangles, wrong) = match condition {
+                FaceCondition::Fixed { triangles, components } => (
+                    "support",
+                    triangles,
+                    (!components.contains(&true)).then_some("it holds no direction"),
+                ),
+                FaceCondition::Force { triangles, force, .. } => (
+                    "force",
+                    triangles,
+                    (!force.iter().all(|f| f.is_finite())).then_some("the force is not a number"),
+                ),
+                FaceCondition::Output { triangles, direction } => (
+                    "output",
+                    triangles,
+                    (!direction.iter().all(|x| x.is_finite()) || *direction == [0.0; 3])
+                        .then_some("it needs a direction"),
+                ),
+                FaceCondition::Spring {
+                    triangles, stiffness, ..
+                } => (
+                    "spring",
+                    triangles,
+                    (!stiffness.iter().all(good)).then_some("a spring needs a stiffness of zero or more"),
+                ),
+                FaceCondition::Bolt { triangles, head, ends } => (
+                    "bolt",
+                    triangles,
+                    if !ends.contains(&true) {
+                        Some("nothing pushes at either end")
+                    } else if !head.is_none_or(|d| good(&d)) {
+                        Some("the diameter of the head must be positive")
+                    } else {
+                        None
+                    },
+                ),
+                FaceCondition::Zone { triangles, depth, .. } => (
+                    "zone",
+                    triangles,
+                    (!(good(depth) && *depth > 0.0)).then_some("the depth must be positive"),
+                ),
+            };
+            let place = format!("condition {} ({what})", number + 1);
+            if let Some(wrong) = wrong {
+                return bad(format!("{place}: {wrong}"));
+            }
+            if triangles.is_empty() {
+                return bad(format!("{place} has no faces"));
+            }
+            let mut own = room_for(triangles.len())?;
+            for t in triangles {
+                match order.get(*t as usize) {
+                    Some(at) => own.push(*at),
+                    None => return bad(format!("{place}: the part has no triangle {t}")),
+                }
+            }
+            own.sort_unstable();
+            own.dedup();
+            // Also when it is too small for a number: a total could not be divided by it.
+            if !shape.area(&own).is_normal() {
+                return bad(format!("{place}: its faces have no area"));
+            }
+            Ok(Self {
+                condition,
+                triangles: own,
+                place,
+            })
+        };
+        conditions.iter().enumerate().map(one).collect()
+    }
+}

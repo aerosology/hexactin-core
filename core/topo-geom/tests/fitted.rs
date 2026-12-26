@@ -1,0 +1,283 @@
+//! Hexahedra along the surface of a part: whether they fill it, keep its faces, and depend on neither its place nor its
+//! unit.
+
+mod support;
+
+use std::f64::consts::PI;
+use support::{Triangle, binary, fixture, open, patch, text};
+use topo_core::job::{CancelWord, Context, JobError};
+use topo_core::pool::Pool;
+use topo_geom::{Fitted, Part, body_fitted};
+
+fn try_fit(part: &Part, size: f64) -> Result<Fitted, JobError> {
+    let (pool, cancel) = (Pool::new(), CancelWord::new());
+    let cx = Context {
+        pool: &pool,
+        cancel: &cancel,
+        id: 1,
+    };
+    body_fitted(part, 30.0, size, &cx)
+}
+
+fn fit(part: &Part, size: f64) -> Fitted {
+    try_fit(part, size).unwrap()
+}
+
+fn refusal(part: &Part, size: f64) -> String {
+    try_fit(part, size).err().expect("this should be refused").to_string()
+}
+
+/// A tube along y with a hole of radius `r` through one wall, halfway. Inside and outside are rings from the hole to the
+/// border of the unrolled wall.
+fn drilled([inner, outer]: [f64; 2], long: f64, r: f64) -> Vec<Triangle> {
+    const AROUND: usize = 240;
+    // Once around the unrolled wall, -1 to 1 in both directions, from the middle of the right side on
+    let border = |a: f64| {
+        let a = (a * 8.0).rem_euclid(8.0);
+        match a {
+            a if a < 1.0 => [1.0, a],
+            a if a < 3.0 => [2.0 - a, 1.0],
+            a if a < 5.0 => [-1.0, 4.0 - a],
+            a if a < 7.0 => [a - 6.0, -1.0],
+            a => [1.0, a - 8.0],
+        }
+    };
+    let rolled = |radius: f64, angle: f64, y: f64| [radius * angle.sin(), y, radius * angle.cos()];
+    let rim = |radius: f64, a: f64| {
+        let t = 2.0 * PI * a;
+        [(r * t.cos() / radius).asin(), long / 2.0 + r * t.sin()]
+    };
+    let edge = |a: f64| {
+        let [x, y] = border(a);
+        [PI * x, long / 2.0 * (1.0 + y)]
+    };
+    let wall = |radius: f64, a: f64, out: f64| {
+        let (from, to) = (rim(radius, a), edge(a));
+        rolled(
+            radius,
+            from[0] + (to[0] - from[0]) * out,
+            from[1] + (to[1] - from[1]) * out,
+        )
+    };
+    let mut all = patch(AROUND, 30, |a, out| wall(outer, a, 1.0 - out));
+    all.extend(patch(AROUND, 30, |a, out| wall(inner, a, out)));
+    all.extend(patch(AROUND, 2, |a, k| {
+        let radius = [inner, (inner + outer) / 2.0, outer][(2.0 * k).round() as usize];
+        let [angle, y] = rim(radius, a);
+        rolled(radius, angle, y)
+    }));
+    // At both ends the quarter of the border that lies there
+    for (from, to) in [(0.125, 0.375), (0.625, 0.875)] {
+        all.extend(patch(AROUND / 4, 1, |a, k| {
+            let radius = [outer, inner][k.round() as usize];
+            let [angle, y] = edge(from + (to - from) * a);
+            rolled(radius, angle, y)
+        }));
+    }
+    all
+}
+
+fn moved(triangles: &[Triangle], to: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<Triangle> {
+    triangles.iter().map(|t| t.map(&to)).collect()
+}
+
+fn triangles(part: &Part) -> Vec<Triangle> {
+    let corners = |t: &[u32; 3]| t.map(|p| part.surface.points[p as usize]);
+    part.surface.triangles.iter().map(corners).collect()
+}
+
+/// Turned about two axes and moved away.
+fn oblique([x, y, z]: [f64; 3]) -> [f64; 3] {
+    let ((s, c), (t, d)) = (0.7f64.sin_cos(), 1.1f64.sin_cos());
+    let (x, y) = (c * x - s * y, s * x + c * y);
+    [x + 7.0, d * y - t * z - 20.0, t * y + d * z + 3.0]
+}
+
+fn bracket() -> Part {
+    open("bracket.stl", &fixture("geometry/bracket.stl")).unwrap()
+}
+
+fn tube() -> Part {
+    open("tube.stl", &text(&drilled([8.0, 10.0], 40.0, 4.0))).unwrap()
+}
+
+#[test]
+fn the_mesh_fills_the_part_and_keeps_its_faces() {
+    let fixtures = ["bracket", "plate_with_holes", "tube"].map(|name| {
+        let part = open(name, &fixture(&format!("geometry/{name}.stl"))).unwrap();
+        (name, part, if name == "tube" { 1.0 } else { 2.0 })
+    });
+    for (name, part, size) in fixtures.into_iter().chain([("drilled tube", tube(), 1.0)]) {
+        let fitted = fit(&part, size);
+        let mesh = &fitted.part.volume.as_ref().unwrap().mesh;
+        let cells = mesh.kinds.len() as f64 * size.powi(3) / part.report.volume.unwrap();
+        println!(
+            "{name}: {} cells, volume {}, worst {}",
+            mesh.kinds.len(),
+            fitted.volume,
+            fitted.worst
+        );
+        assert!((0.7..2.0).contains(&cells), "{name}: {cells}");
+        assert!((fitted.volume - 1.0).abs() < 0.012, "{name}: {}", fitted.volume);
+        assert!(fitted.worst > 0.65, "{name}: {}", fitted.worst);
+        assert_eq!(fitted.left_out, 0.0);
+        assert!(fitted.part.report.open_edges.is_empty() && fitted.part.report.bodies == 1);
+
+        let (before, after) = (part.faces(30.0).unwrap(), fitted.part.faces(30.0).unwrap());
+        let sorted = |mut areas: Vec<f64>| {
+            areas.sort_by(f64::total_cmp);
+            areas
+        };
+        let (before, after) = (sorted(before.areas), sorted(after.areas));
+        assert_eq!(before.len(), after.len(), "{name}");
+        for (b, a) in before.iter().zip(&after) {
+            assert!((a / b - 1.0).abs() < 0.03, "{name}: {before:?} {after:?}");
+        }
+    }
+}
+
+#[test]
+fn each_side_knows_the_triangle_it_lies_on() {
+    for (part, size) in [(bracket(), 2.0), (tube(), 1.0)] {
+        let fitted = fit(&part, size);
+        let (sides, whole) = (triangles(&fitted.part), triangles(&part));
+        assert_eq!(fitted.lies_on.len(), sides.len());
+        for (pair, on) in fitted.part.surface.triangles.chunks(2).zip(fitted.lies_on.chunks(2)) {
+            let shared = pair[0].iter().filter(|p| pair[1].contains(p)).count();
+            assert!(
+                shared == 2 && on[0] == on[1],
+                "two triangles make a side: {pair:?} {on:?}"
+            );
+        }
+        for (side, on) in sides.iter().zip(&fitted.lies_on) {
+            let normal = |[a, b, c]: Triangle| {
+                let [u, v] = [b, c].map(|p| [0, 1, 2].map(|d| p[d] - a[d]));
+                let n = [0, 1, 2].map(|d| u[(d + 1) % 3] * v[(d + 2) % 3] - u[(d + 2) % 3] * v[(d + 1) % 3]);
+                let long = n.iter().map(|x| x * x).sum::<f64>().sqrt();
+                n.map(|x| x / long)
+            };
+            let on = whole[*on as usize];
+            let n = normal(on);
+            let dot = |a: [f64; 3]| (0..3).map(|d| a[d] * n[d]).sum::<f64>();
+            assert!(dot(normal(*side)) > 0.8, "{side:?} {on:?}");
+            for corner in side {
+                assert!((dot(*corner) - dot(on[0])).abs() < 0.3 * size, "{side:?} {on:?}");
+            }
+        }
+    }
+}
+
+/// A support on the end of a tube must hold all of the mesh there, also where the part has a chamfer.
+#[test]
+fn an_end_beside_a_chamfer_belongs_to_its_face() {
+    // Around the wall, counterclockwise seen with the axis upwards
+    let wall = [[8.0, 0.0], [9.4, 0.0], [10.0, 0.6], [10.0, 40.0], [8.0, 40.0]];
+    let sides = (0..wall.len()).flat_map(|i| {
+        let ends = [wall[i], wall[(i + 1) % wall.len()]];
+        patch(240, 1, |a, k| {
+            let [r, z] = ends[k.round() as usize];
+            let (s, c) = (2.0 * PI * a).sin_cos();
+            [r * c, r * s, z]
+        })
+    });
+    let part = open("chamfer.stl", &text(&sides.collect::<Vec<_>>())).unwrap();
+    let fitted = fit(&part, 1.0);
+    assert!((0.01..0.03).contains(&fitted.left_out), "{}", fitted.left_out);
+    let whole = triangles(&part);
+    let area: f64 = triangles(&fitted.part)
+        .iter()
+        .zip(&fitted.lies_on)
+        .filter(|(_, on)| whole[**on as usize].iter().all(|p| p[2] == 0.0))
+        .map(|([a, b, c], _)| ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.0)
+        .sum();
+    assert!((area / (PI * 36.0) - 1.0).abs() < 0.01, "{area}");
+}
+
+#[test]
+fn finer_cells_come_closer_to_the_part() {
+    let part = tube();
+    let off = [2.0, 1.0, 0.5].map(|size| (fit(&part, size).volume - 1.0).abs());
+    println!("{off:?}");
+    assert!(off[1] < 0.6 * off[0] && off[2] < 0.002, "{off:?}");
+}
+
+/// Numbers of points and cells, and for each cell the length of its diagonals, in order.
+fn outline(fitted: &Fitted) -> (usize, usize, Vec<f64>) {
+    let mesh = &fitted.part.volume.as_ref().unwrap().mesh;
+    let long = |cell: &[u32]| {
+        let opposite = |[i, j]: [usize; 2]| {
+            let [a, b] = [cell[i], cell[j]].map(|n| mesh.points[n as usize]);
+            (0..3).map(|d| (a[d] - b[d]).powi(2)).sum::<f64>().sqrt()
+        };
+        [[0, 6], [1, 7], [2, 4], [3, 5]].map(opposite).iter().sum::<f64>()
+    };
+    let mut diagonals: Vec<f64> = mesh.nodes.chunks(8).map(long).collect();
+    diagonals.sort_by(f64::total_cmp);
+    (mesh.points.len(), mesh.kinds.len(), diagonals)
+}
+
+#[test]
+fn place_unit_and_order_change_nothing() {
+    // The wall of the tube is 2.5 cells thick, where a last digit could decide.
+    let plate = open("plate.stl", &fixture("geometry/plate_with_holes.stl")).unwrap();
+    for (part, size) in [(bracket(), 2.5), (plate, 2.0), (tube(), 0.8)] {
+        let own = triangles(&part);
+        let one = outline(&fit(&part, size));
+        let backwards: Vec<_> = own.iter().rev().copied().collect();
+        for (name, other, unit) in [
+            ("meters", moved(&own, |p| p.map(|x| x * 1e-3)), 1e-3),
+            ("micrometers", moved(&own, |p| p.map(|x| x * 1e3)), 1e3),
+            ("oblique", moved(&own, oblique), 1.0),
+            ("backwards", backwards, 1.0),
+        ] {
+            let other = outline(&fit(&open("other.stl", &binary(&other)).unwrap(), size * unit));
+            assert_eq!((one.0, one.1), (other.0, other.1), "{name}");
+            for (a, b) in one.2.iter().zip(&other.2) {
+                assert!((b / unit - a).abs() < 0.01 * size, "{name}: {a} {b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_symmetric_part_gets_a_symmetric_mesh() {
+    // The middle of the part, and the axes across its mirror planes
+    for (part, middle, axes, size) in [
+        (bracket(), [40.0, 25.0, 30.0], vec![1], 2.0),
+        // The blocks around the two holes are closer to each other than a cell.
+        (bracket(), [40.0, 25.0, 30.0], vec![1], 4.0),
+        (tube(), [0.0, 20.0, 0.0], vec![0, 1], 1.5),
+    ] {
+        let fitted = fit(&part, size);
+        let points = &fitted.part.volume.as_ref().unwrap().mesh.points;
+        let place = |p: &[f64; 3]| p.map(|x| (x * 1e3).round() as i64);
+        let known: std::collections::HashSet<_> = points.iter().map(place).collect();
+        for axis in axes {
+            let alone = points.iter().filter(|p| {
+                let mut image = **p;
+                image[axis] = 2.0 * middle[axis] - image[axis];
+                let at = place(&image);
+                let near = |i: i64| [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
+                !(0..27).any(|i| known.contains(&std::array::from_fn(|d| at[d] + near(i)[d])))
+            });
+            assert_eq!(alone.count(), 0, "axis {axis}");
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_meshed_is_refused_with_the_reason() {
+    let part = |name: &str| open(name, &fixture(&format!("geometry/{name}.stl"))).unwrap();
+    assert!(refusal(&part("round_cantilever"), 1.0).contains("neither flat nor a cylinder"));
+    let bracket = bracket();
+    assert!(refusal(&bracket, 200.0).contains("larger than the part"));
+    assert!(refusal(&bracket, 0.01).contains("too small"));
+    for size in [0.0, -1.0, f64::NAN] {
+        assert!(refusal(&bracket, size).contains("must be positive"));
+    }
+    let mut open_part = triangles(&bracket);
+    open_part.pop();
+    assert!(refusal(&open("open.stl", &binary(&open_part)).unwrap(), 2.0).contains("closed"));
+    let fitted = fit(&bracket, 5.0);
+    assert!(refusal(&fitted.part, 5.0).contains("a mesh of its own"));
+}

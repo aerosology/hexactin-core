@@ -1,0 +1,362 @@
+use super::shape::Shape;
+use super::tree::Tree;
+use super::zone::{ROUNDING, distance};
+use super::{Bolts, Checked, FaceCondition, Per, add_contacts};
+use crate::memory::{CHUNK, make_room, numbered, room_for};
+use crate::mesh::{key, side_of, sides};
+use crate::scan::bad;
+use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
+use crate::weld::join;
+use crate::{Surface, Volume};
+use topo_core::discretization::{CellKind, Mesh};
+use topo_core::job::{Context, JobError, try_vec};
+use topo_core::problem::{FaceSpring, Material, PAIRS, Problem, Turning};
+
+/// Puts conditions on the faces of a part onto its own mesh. Where a condition has one triangle of a side of a cell,
+/// the whole side counts, except for bolts. Supports and springs go to the nodes. A zone has the cells that touch its
+/// faces, and those whose center is at most its depth away.
+///
+/// Surface and volume may come from the page: what does not fit together is refused.
+pub fn place_on_mesh(
+    surface: &Surface,
+    volume: &Volume,
+    material: Material,
+    conditions: &[FaceCondition],
+    cx: &Context<'_>,
+) -> Result<Problem, JobError> {
+    cx.check_cancelled()?;
+    let own = OwnMesh::new(surface, volume)?;
+    let mesh = &volume.mesh;
+    let shape = Shape::new(surface, cx)?;
+    let conditions = Checked::new(conditions, &shape, cx)?;
+
+    let nodes = mesh.points.len();
+    let mut problem = Problem::new(material, mesh.kinds.len(), nodes)?;
+    for Checked {
+        condition,
+        triangles,
+        place,
+    } in &conditions
+    {
+        cx.check_cancelled()?;
+        let sides = own.sides(&shape, triangles)?;
+        // The value on each unit of area. The sides measure themselves, so that a total stays exact on bent ones.
+        let weights = || sides.iter().flat_map(|s| s.nodes().iter().zip(s.weights(mesh)));
+        let share = |per: &Per| match per {
+            Per::Total => 1.0 / weights().map(|(_, weight)| weight).sum::<f64>(),
+            Per::Area => 1.0,
+        };
+        let spread = |to: &mut [f64], value: &[f64; 3], share: f64| {
+            for (node, weight) in weights() {
+                for (to, value) in to[3 * *node as usize..].iter_mut().zip(value) {
+                    *to += value * share * weight;
+                }
+            }
+        };
+        match condition {
+            FaceCondition::Fixed { components, .. } => {
+                for node in sides.iter().flat_map(|s| s.nodes()) {
+                    for (fixed, held) in problem.fixed[3 * *node as usize..].iter_mut().zip(components) {
+                        *fixed |= held;
+                    }
+                }
+            }
+            FaceCondition::Spring { stiffness, per, .. } => {
+                if problem.springs.is_empty() {
+                    problem.springs = try_vec(0.0, 3 * nodes)?;
+                }
+                spread(&mut problem.springs, stiffness, share(per));
+            }
+            FaceCondition::Bolt { head, ends, .. } => {
+                let bolts = Bolts::new(surface, &shape, triangles, *head, *ends, place, cx)?;
+                for (pieces, stiffness) in &bolts.bands {
+                    let springs = own.springs(&shape, pieces, *stiffness)?;
+                    make_room(&mut problem.face_springs, springs.len())?;
+                    problem.face_springs.extend(springs);
+                }
+                for (pieces, stiffness, push) in &bolts.rings {
+                    add_contacts(&mut problem, own.springs(&shape, pieces, *stiffness)?, *push)?;
+                }
+            }
+            FaceCondition::Force { force, per, aim, .. } => {
+                let share = share(per);
+                if let Some(aim) = *aim {
+                    let (mut spread, force) = (try_vec(0.0, nodes)?, *force);
+                    weights().for_each(|(node, weight)| spread[*node as usize] += share * weight);
+                    problem.turning.push(Turning { spread, force, aim });
+                } else {
+                    spread(&mut problem.load, force, share);
+                }
+            }
+            FaceCondition::Output { direction, .. } => {
+                if problem.output.is_empty() {
+                    problem.output = try_vec(0.0, 3 * nodes)?;
+                }
+                spread(&mut problem.output, direction, share(&Per::Total));
+            }
+            FaceCondition::Zone { depth, zone, .. } => {
+                let mut touched = try_vec(false, nodes)?;
+                for node in sides.iter().flat_map(|s| s.nodes()) {
+                    touched[*node as usize] = true;
+                }
+                let corners = |t: u32| shape.triangles[triangles[t as usize] as usize];
+                let tree = Tree::new(triangles.len(), &corners, cx)?;
+                let depth = depth * (1.0 + ROUNDING);
+                for (cell, own_zone) in problem.zones.iter_mut().enumerate() {
+                    if cell % CHUNK == 0 {
+                        cx.check_cancelled()?;
+                    }
+                    let nodes = own.cell(cell);
+                    if nodes.iter().any(|n| touched[*n as usize])
+                        || tree.nearest(own.center(cell), &|t| distance(own.center(cell), corners(t))) <= depth
+                    {
+                        *own_zone = *zone;
+                    }
+                }
+            }
+        }
+    }
+    check_held(&own, &shape, &conditions, &problem, cx)?;
+    Ok(problem)
+}
+
+/// Refuses a force or an output on a body that nothing holds. Only cells with a common side belong to one body: at an
+/// edge or a node they would turn like at a hinge.
+fn check_held(
+    own: &OwnMesh<'_>,
+    shape: &Shape,
+    conditions: &[Checked<'_>],
+    problem: &Problem,
+    cx: &Context<'_>,
+) -> Result<(), JobError> {
+    let kinds = &own.volume.mesh.kinds;
+    // Sorted, the two at the same place are neighbors.
+    let mut all: Vec<([u32; 4], u32)> = room_for(kinds.iter().map(|k| sides(*k).len()).sum())?;
+    for (cell, kind) in kinds.iter().enumerate() {
+        if cell % CHUNK == 0 {
+            cx.check_cancelled()?;
+        }
+        let nodes = own.cell(cell);
+        all.extend(sides(*kind).iter().map(|s| (key(&side_of(nodes, s)), cell as u32)));
+    }
+    cx.check_cancelled()?;
+    all.sort_unstable();
+    cx.check_cancelled()?;
+    let mut body = numbered(kinds.len())?;
+    for pair in all.windows(2).filter(|pair| pair[0].0 == pair[1].0) {
+        join(&mut body, pair[0].1, pair[1].1);
+    }
+    drop(all);
+    // The smallest number of a body stands for it, so those before `cell` are done.
+    let mut held = try_vec([false; 3], body.len())?;
+    for cell in 0..body.len() {
+        body[cell] = body[body[cell] as usize];
+        for node in own.cell(cell) {
+            for (c, held) in held[body[cell] as usize].iter_mut().enumerate() {
+                let i = 3 * *node as usize + c;
+                *held |= problem.fixed[i] || problem.springs.get(i).is_some_and(|k| *k > 0.0);
+            }
+        }
+    }
+    let contacts = problem.contacts.iter().map(|c| &c.spring);
+    for FaceSpring { cell, stiffness, .. } in problem.face_springs.iter().chain(contacts) {
+        for (held, k) in held[body[*cell] as usize].iter_mut().zip(stiffness) {
+            *held |= *k > 0.0;
+        }
+    }
+    for one in conditions {
+        if one.condition.load(false).or(one.condition.load(true)).is_none() {
+            continue;
+        }
+        for side in own.sides(shape, &one.triangles)? {
+            let held = held[body[side.cell as usize] as usize];
+            if let Some(axis) = held.iter().position(|h| !h) {
+                return bad(format!(
+                    "{} acts on a body that nothing holds in the {} direction: add a support to it",
+                    one.place,
+                    ["x", "y", "z"][axis]
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub struct OwnMesh<'a> {
+    surface: &'a Surface,
+    volume: &'a Volume,
+    /// Where the nodes of each cell begin.
+    pub start: Vec<u32>,
+}
+
+struct Side {
+    /// Counterclockwise as seen from outside. The last of a triangle is its first again.
+    corners: [u32; 4],
+    count: usize,
+    cell: u32,
+}
+
+impl<'a> OwnMesh<'a> {
+    pub fn new(surface: &'a Surface, volume: &'a Volume) -> Result<Self, JobError> {
+        let Volume {
+            mesh,
+            node_of_point,
+            cell_of_triangle,
+            ..
+        } = volume;
+        // Refuses cells whose nodes do not exist.
+        topo_core::mesh::used(mesh)?;
+        let sound = node_of_point.len() == surface.points.len()
+            && node_of_point.iter().all(|n| (*n as usize) < mesh.points.len())
+            && cell_of_triangle.len() == surface.triangles.len()
+            && cell_of_triangle.iter().all(|c| (*c as usize) < mesh.kinds.len())
+            && surface
+                .triangles
+                .as_flattened()
+                .iter()
+                .all(|p| (*p as usize) < node_of_point.len());
+        if !sound {
+            return bad("the surface does not belong to the mesh");
+        }
+        Ok(Self {
+            surface,
+            volume,
+            start: starts(&mesh.kinds)?,
+        })
+    }
+
+    pub fn cell(&self, cell: usize) -> &[u32] {
+        nodes_of(&self.volume.mesh.nodes, &self.start, cell)
+    }
+
+    pub fn center(&self, cell: usize) -> Vec3 {
+        let nodes = self.cell(cell);
+        let sum = nodes
+            .iter()
+            .fold([0.0; 3], |sum, n| add(sum, self.volume.mesh.points[*n as usize]));
+        scale(sum, 1.0 / nodes.len() as f64)
+    }
+
+    pub fn triangle(&self, t: usize) -> [u32; 3] {
+        self.surface.triangles[t].map(|p| self.volume.node_of_point[p as usize])
+    }
+
+    /// One spring for each triangle that has pieces, on the cell behind it. The pieces of a triangle follow one
+    /// another. On a side with four corners the displacement is taken as linear over each of its two triangles.
+    fn springs(
+        &self,
+        shape: &Shape,
+        pieces: &[(u32, [Vec3; 3])],
+        stiffness: [f64; 3],
+    ) -> Result<Vec<FaceSpring>, JobError> {
+        let mut springs = room_for(pieces.len())?;
+        for pieces in pieces.chunk_by(|a, b| a.0 == b.0) {
+            let t = shape.ids[pieces[0].0 as usize] as usize;
+            let cell = self.volume.cell_of_triangle[t] as usize;
+            let nodes = self.triangle(t);
+            let corners = self.surface.triangles[t].map(|p| self.surface.points[p as usize]);
+            let normal = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+            let mut place = [0; 3];
+            for (place, node) in place.iter_mut().zip(nodes) {
+                match self.cell(cell).iter().position(|n| *n == node) {
+                    Some(at) => *place = at,
+                    None => return bad("the surface does not belong to the mesh"),
+                }
+            }
+            let mut full = [[0.0; 8]; 8];
+            for (_, piece) in pieces {
+                let area = 0.5 * length(cross(sub(piece[1], piece[0]), sub(piece[2], piece[0])));
+                // The shape function of each node at the corners of the piece: linear, so this integral is exact.
+                let values: [[f64; 3]; 3] = std::array::from_fn(|i| {
+                    let [a, b] = [corners[(i + 1) % 3], corners[(i + 2) % 3]];
+                    piece.map(|p| dot(cross(sub(b, a), sub(p, a)), normal) / dot(normal, normal))
+                });
+                for (i, a) in values.iter().enumerate() {
+                    for (j, b) in values.iter().enumerate() {
+                        let each: f64 = a.iter().zip(b).map(|(a, b)| a * b).sum();
+                        let all = a.iter().sum::<f64>() * b.iter().sum::<f64>();
+                        full[place[i]][place[j]] += area / 12.0 * (each + all);
+                    }
+                }
+            }
+            let spring = FaceSpring {
+                cell,
+                shape: PAIRS.map(|(i, j)| full[i][j]),
+                stiffness,
+            };
+            if spring.shape.iter().any(|x| *x > 0.0) {
+                springs.push(spring);
+            }
+        }
+        Ok(springs)
+    }
+
+    /// The sides that have one of these triangles of the shape, each once, in the order of the mesh.
+    fn sides(&self, shape: &Shape, triangles: &[u32]) -> Result<Vec<Side>, JobError> {
+        let mut found: Vec<(u32, usize)> = room_for(triangles.len())?;
+        for t in triangles {
+            let t = shape.ids[*t as usize] as usize;
+            let (corners, cell) = (self.triangle(t), self.volume.cell_of_triangle[t]);
+            let nodes = self.cell(cell as usize);
+            let has = |side: &&[usize]| corners.iter().all(|n| side.iter().any(|c| nodes[*c] == *n));
+            match sides(self.volume.mesh.kinds[cell as usize]).iter().position(has) {
+                Some(side) => found.push((cell, side)),
+                None => return bad("the surface does not belong to the mesh"),
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        let mut all = room_for(found.len())?;
+        all.extend(found.iter().map(|(cell, side)| {
+            let corners = sides(self.volume.mesh.kinds[*cell as usize])[*side];
+            let nodes = self.cell(*cell as usize);
+            Side {
+                corners: std::array::from_fn(|i| nodes[corners[i % corners.len()]]),
+                count: corners.len(),
+                cell: *cell,
+            }
+        }));
+        Ok(all)
+    }
+}
+
+/// Where the nodes of each cell begin, and at the end their number.
+pub fn starts(kinds: &[CellKind]) -> Result<Vec<u32>, JobError> {
+    let mut start = try_vec(0, kinds.len() + 1)?;
+    for (cell, kind) in kinds.iter().enumerate() {
+        start[cell + 1] = start[cell] + kind.nodes() as u32;
+    }
+    Ok(start)
+}
+
+pub fn nodes_of<'a>(nodes: &'a [u32], start: &[u32], cell: usize) -> &'a [u32] {
+    &nodes[start[cell] as usize..start[cell + 1] as usize]
+}
+
+impl Side {
+    fn nodes(&self) -> &[u32] {
+        &self.corners[..self.count]
+    }
+
+    /// The integral of the shape function of each node over the side; for a triangle the last is no node's. Four Gauss
+    /// points on a quadrilateral, whose size may change from place to place.
+    fn weights(&self, mesh: &Mesh) -> [f64; 4] {
+        let p = self.corners.map(|n| mesh.points[n as usize]);
+        if self.count == 3 {
+            let third = length(cross(sub(p[1], p[0]), sub(p[2], p[0]))) / 6.0;
+            return [third, third, third, 0.0];
+        }
+        let half = 0.5 / 3f64.sqrt();
+        let gauss = [0.5 - half, 0.5 + half];
+        let mut weights = [0.0; 4];
+        for (u, v) in gauss.iter().flat_map(|u| gauss.map(|v| (*u, v))) {
+            let mix = |a: Vec3, b: Vec3, t: f64| add(scale(a, 1.0 - t), scale(b, t));
+            let along = mix(sub(p[1], p[0]), sub(p[2], p[3]), v);
+            let across = mix(sub(p[3], p[0]), sub(p[2], p[1]), u);
+            let size = 0.25 * length(cross(along, across));
+            let values = [(1.0 - u) * (1.0 - v), u * (1.0 - v), u * v, (1.0 - u) * v];
+            weights.iter_mut().zip(values).for_each(|(w, n)| *w += size * n);
+        }
+        weights
+    }
+}

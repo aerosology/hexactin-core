@@ -1,0 +1,374 @@
+use crate::arrays::{Float32Array, Float64Array, float32, float64};
+use crate::part::PartProblem;
+use crate::{Failure, bad, context, grid, triple};
+use topo_core::discretization::Grid;
+use topo_core::job::{Status, try_vec};
+use topo_core::opt::{Optimization, State};
+use topo_core::problem::{Block, Condition, Material, Parameters, Zone};
+use topo_geom::run::{Run, Stage, Start};
+use wasm_bindgen::prelude::*;
+
+/// Six numbers per block: the smallest x, y and z, then the largest.
+fn blocks(values: &[f64]) -> Result<Vec<Block>, Failure> {
+    let (blocks, rest) = values.as_chunks::<6>();
+    if blocks.is_empty() || !rest.is_empty() {
+        return Err(bad("a place needs six numbers for each block"));
+    }
+    Ok(blocks
+        .iter()
+        .map(|&[x0, y0, z0, x1, y1, z1]| Block {
+            min: [x0, y0, z0],
+            max: [x1, y1, z1],
+        })
+        .collect())
+}
+
+/// JavaScript would turn -1 into 4294967295 and 2.7 into 2 on the way to an integer, so counts arrive as they are.
+fn count(value: f64, name: &str) -> Result<usize, Failure> {
+    if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
+        Ok(value as usize)
+    } else {
+        Err(bad(&format!("the {name} must be a whole number, not {value}")))
+    }
+}
+
+/// A box of cells with its conditions, put together call by call.
+#[wasm_bindgen]
+pub struct GridProblem {
+    grid: Grid,
+    material: Material,
+    conditions: Vec<Condition>,
+}
+
+#[wasm_bindgen]
+impl GridProblem {
+    /// Three values each; `size` is that of one cell.
+    #[wasm_bindgen(constructor)]
+    pub fn new(cells: &[u32], size: &[f64], origin: &[f64], young: f64, poisson: f64) -> Result<Self, Failure> {
+        Ok(Self {
+            grid: grid(cells, size, origin)?,
+            material: Material { young, poisson },
+            conditions: Vec::new(),
+        })
+    }
+
+    pub fn fix(&mut self, place: &[f64], x: bool, y: bool, z: bool) -> Result<(), Failure> {
+        self.conditions.push(Condition::Fixed {
+            blocks: blocks(place)?,
+            components: [x, y, z],
+        });
+        Ok(())
+    }
+
+    pub fn load(&mut self, place: &[f64], traction: &[f64]) -> Result<(), Failure> {
+        self.conditions.push(Condition::Load {
+            blocks: blocks(place)?,
+            traction: triple(traction, "traction")?,
+        });
+        Ok(())
+    }
+
+    /// Along x, y and z, for the whole place.
+    pub fn spring(&mut self, place: &[f64], stiffness: &[f64]) -> Result<(), Failure> {
+        self.conditions.push(Condition::Spring {
+            blocks: blocks(place)?,
+            stiffness: triple(stiffness, "spring stiffness")?,
+        });
+        Ok(())
+    }
+
+    /// The output of a mechanism, which moves in `direction` as far as it can.
+    pub fn output(&mut self, place: &[f64], direction: &[f64]) -> Result<(), Failure> {
+        self.conditions.push(Condition::Output {
+            blocks: blocks(place)?,
+            direction: triple(direction, "direction")?,
+        });
+        Ok(())
+    }
+
+    pub fn solid(&mut self, place: &[f64]) -> Result<(), Failure> {
+        self.zone(place, Zone::Solid)
+    }
+
+    pub fn void(&mut self, place: &[f64]) -> Result<(), Failure> {
+        self.zone(place, Zone::Void)
+    }
+}
+
+impl GridProblem {
+    fn zone(&mut self, place: &[f64], zone: Zone) -> Result<(), Failure> {
+        self.conditions.push(Condition::Zone {
+            blocks: blocks(place)?,
+            zone,
+        });
+        Ok(())
+    }
+}
+
+/// Everything starts at 0, which no field accepts: a forgotten one is refused.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct OptimizationParameters {
+    pub volume_fraction: f64,
+    pub penalty: f64,
+    pub epsilon: f64,
+    pub filter_radius: f64,
+    pub move_limit: f64,
+    pub beta_interval: f64,
+    pub beta_max: f64,
+    pub max_iterations: f64,
+    pub tolerance: f64,
+    /// For a mechanism only, and needed there.
+    pub most_compliance: Option<f64>,
+    /// With forces of uncertain direction only, and needed there.
+    pub conservatism: Option<f64>,
+    /// For a free mesh only.
+    pub bending_modes: bool,
+    /// For a part in a grid only: so many iterations are done with cubes twice as large.
+    pub coarse_iterations: Option<f64>,
+    from: Option<State>,
+}
+
+#[wasm_bindgen]
+impl OptimizationParameters {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The run goes on from this `design`, after `iterations` iterations, with `beta`, with the `contact` that was
+    /// found and with the `asymptotes` of a mechanism. Otherwise it starts anew.
+    pub fn go_on_from(
+        &mut self,
+        design: Vec<f64>,
+        iterations: f64,
+        beta: f64,
+        contact: Option<Vec<u8>>,
+        asymptotes: Option<Vec<f64>>,
+    ) -> Result<(), Failure> {
+        self.from = Some(State {
+            design,
+            iterations: count(iterations, "number of iterations done")?,
+            beta,
+            contact: contact.unwrap_or_default().into_iter().map(|c| c != 0).collect(),
+            asymptotes: asymptotes.unwrap_or_default(),
+        });
+        Ok(())
+    }
+}
+
+impl OptimizationParameters {
+    /// Leaves no design to go on from.
+    fn start(&mut self) -> Result<Start, Failure> {
+        let parameters = Parameters {
+            volume_fraction: self.volume_fraction,
+            penalty: self.penalty,
+            epsilon: self.epsilon,
+            filter_radius: self.filter_radius,
+            move_limit: self.move_limit,
+            beta_interval: count(self.beta_interval, "β interval")?,
+            beta_max: self.beta_max,
+            max_iterations: count(self.max_iterations, "number of iterations")?,
+            tolerance: self.tolerance,
+            most_compliance: self.most_compliance,
+            conservatism: self.conservatism,
+            bending_modes: self.bending_modes,
+        };
+        Ok(Start {
+            parameters,
+            from: self.from.take(),
+            coarse: self
+                .coarse_iterations
+                .map(|n| count(n, "number of iterations with larger cubes"))
+                .transpose()?,
+        })
+    }
+}
+
+#[wasm_bindgen]
+pub struct OptimizationJob {
+    id: u32,
+    stage: Stage,
+    shown: Vec<f32>,
+}
+
+/// Where the densities are shown.
+#[wasm_bindgen]
+pub struct SolidPart {
+    #[wasm_bindgen(getter_with_clone)]
+    pub stress: Float32Array,
+    #[wasm_bindgen(getter_with_clone)]
+    pub displacement: Float32Array,
+    pub output: Option<f64>,
+}
+
+#[wasm_bindgen]
+pub struct OptimizationIteration {
+    pub number: usize,
+    pub compliance: f64,
+    pub output: Option<f64>,
+    pub volume: f64,
+    pub change: f64,
+    pub beta: f64,
+    pub solver_iterations: usize,
+}
+
+#[wasm_bindgen]
+impl OptimizationJob {
+    #[wasm_bindgen(constructor)]
+    pub fn new(id: u32, problem: &GridProblem, parameters: &mut OptimizationParameters) -> Result<Self, Failure> {
+        let Start {
+            parameters,
+            from,
+            coarse,
+        } = parameters.start()?;
+        if coarse.is_some() {
+            return Err(bad("only a part in a grid of cubes can start with larger ones"));
+        }
+        let GridProblem {
+            grid,
+            material,
+            conditions,
+        } = problem;
+        let job = grid
+            .problem(*material, conditions)
+            .and_then(|problem| Optimization::on_grid(grid, problem, parameters, from))?;
+        Ok(Self {
+            id,
+            stage: Stage::of(job),
+            shown: Vec::new(),
+        })
+    }
+
+    /// For a part in a grid or on its own mesh, which it takes out of `problem`.
+    pub fn on_part(
+        id: u32,
+        problem: &mut PartProblem,
+        parameters: &mut OptimizationParameters,
+    ) -> Result<Self, Failure> {
+        let start = parameters.start()?;
+        Ok(Self {
+            id,
+            stage: Stage::Part(problem.take()?, start),
+            shown: Vec::new(),
+        })
+    }
+
+    /// True once the run has converged or reached its limit. A part is placed in the first step and its optimization
+    /// created in the second; until then only `step` and `last` can be called. Bolts take some steps more.
+    pub fn step(&mut self) -> Result<bool, Failure> {
+        if let Stage::Running(run) = &mut self.stage {
+            return Ok(run.step(&context(self.id))? == Status::Done);
+        }
+        self.stage = std::mem::replace(&mut self.stage, Stage::Failed).next(&context(self.id))?;
+        Ok(false)
+    }
+
+    /// Goes on with a run that has ended or was stopped, as the job `id`.
+    pub fn resume(&mut self, id: u32, max_iterations: f64) -> Result<(), Failure> {
+        let limit = count(max_iterations, "number of iterations")?;
+        match &mut self.stage {
+            Stage::Running(run) => run.set_max_iterations(limit),
+            _ => return Err(not_running()),
+        }
+        self.id = id;
+        Ok(())
+    }
+
+    pub fn last(&self) -> Option<OptimizationIteration> {
+        self.running().ok()?.job().last().map(|i| OptimizationIteration {
+            number: i.number,
+            compliance: i.compliance,
+            output: i.output,
+            volume: i.volume,
+            change: i.change,
+            beta: i.beta,
+            solver_iterations: i.solver_iterations,
+        })
+    }
+
+    pub fn converged(&self) -> Result<bool, Failure> {
+        Ok(self.running()?.converged())
+    }
+
+    /// Writes the current physical densities, one per node of the grid, to the place that is returned. It holds until
+    /// the next call or until the job is freed.
+    pub fn show_density(&mut self) -> Result<*const f32, Failure> {
+        let count = self.nodes()?;
+        let Stage::Running(run) = &self.stage else {
+            return Err(not_running());
+        };
+        if self.shown.len() != count {
+            self.shown = try_vec(0.0, count)?;
+        }
+        let density = run.job().physical().as_chunks::<1>().0;
+        run.read(density, self.shown.as_chunks_mut::<1>().0)?;
+        Ok(self.shown.as_ptr())
+    }
+
+    /// What the load does to the part that is solid where the shown density exceeds `level`; nothing if that does not
+    /// carry it.
+    pub fn solid(&mut self, level: f64) -> Result<Option<SolidPart>, Failure> {
+        let cx = context(self.id);
+        let Stage::Running(run) = &mut self.stage else {
+            return Err(not_running());
+        };
+        let Some(solid) = run.job_mut().solid(&cx, level)? else {
+            return Ok(None);
+        };
+        Ok(Some(SolidPart {
+            stress: self.read_off(solid.stress.as_chunks::<1>().0)?,
+            displacement: self.read_off(solid.displacement.as_chunks::<3>().0)?,
+            output: solid.output,
+        }))
+    }
+
+    pub fn nodes(&self) -> Result<usize, Failure> {
+        Ok(self.running()?.nodes())
+    }
+
+    /// One per cell of the grid that is computed, also while the cubes are twice as large.
+    pub fn design(&self) -> Result<Float64Array, Failure> {
+        let run = self.running()?;
+        float64(&run.per_cell(&run.job().state().design)?)
+    }
+
+    pub fn iterations(&self) -> Result<usize, Failure> {
+        Ok(self.running()?.job().state().iterations)
+    }
+
+    pub fn beta(&self) -> Result<f64, Failure> {
+        Ok(self.running()?.job().state().beta)
+    }
+
+    /// What the update of a mechanism keeps; empty without one.
+    pub fn asymptotes(&self) -> Result<Float64Array, Failure> {
+        let run = self.running()?;
+        float64(&run.per_cell(&run.job().state().asymptotes)?)
+    }
+
+    /// Which contacts hold, 1 or 0 for each; empty without bolts, and while the cubes are twice as large.
+    pub fn contact(&self) -> Result<Vec<u8>, Failure> {
+        Ok(self.running()?.contact().iter().map(|c| u8::from(*c)).collect())
+    }
+}
+
+impl OptimizationJob {
+    /// Values of the nodes as a copy, for the places where the densities are shown.
+    fn read_off<const N: usize>(&self, values: &[[f64; N]]) -> Result<Float32Array, Failure> {
+        let mut shown = try_vec([0.0; N], self.nodes()?)?;
+        self.running()?.read(values, &mut shown)?;
+        float32(shown.as_flattened())
+    }
+
+    fn running(&self) -> Result<&Run, Failure> {
+        match &self.stage {
+            Stage::Running(run) => Ok(run),
+            _ => Err(not_running()),
+        }
+    }
+}
+
+fn not_running() -> Failure {
+    bad("the optimization has not started yet")
+}

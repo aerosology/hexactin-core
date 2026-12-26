@@ -1,0 +1,83 @@
+{
+  "id": "beam_2d",
+  "name": "Beam 2D",
+  "description": "Standard cantilever beam optimization (Compliance Minimization). Loaded from JSON.",
+  "mesh": {
+    "type": "rectangle",
+    "domain": [
+      [
+        0,
+        0
+      ],
+      [
+        60,
+        20
+      ]
+    ],
+    "resolutions": {
+      "coarse": [
+        60,
+        20
+      ],
+      "normal": [
+        120,
+        40
+      ],
+      "fine": [
+        240,
+        80
+      ]
+    },
+    "default_elem_type": "quad"
+  },
+  "material": {
+    "E": 100.0,
+    "nu": 0.25
+  },
+  "solver": {
+    "petsc": {
+      "ksp_type": "preonly",
+      "pc_type": "lu"
+    }
+  },
+  "optimization": {
+    "opt_tol": 1e-05,
+    "epsilon": 1e-06,
+    "vol_frac": 0.5,
+    "filter_radius": 1.2,
+    "move_limit": 0.02,
+    "beta_interval": 50,
+    "beta_max": 128.0,
+    "objective_function": "Minimize Compliance",
+    "use_oc": true,
+    "opt_compliance": true
+  },
+  "boundary_conditions": {
+    "regions": {
+      "left_edge": "is_close(x[0], 0)",
+      "load_area": "is_close(x[0], 60) & greater(x[1], 8) & less(x[1], 12)"
+    },
+    "disp_bc": [
+      {
+        "region": "left_edge",
+        "value": [
+          0,
+          0
+        ]
+      }
+    ],
+    "traction_bcs": [
+      {
+        "region": "load_area",
+        "value": [
+          0,
+          -0.2
+        ]
+      }
+    ],
+    "body_force": [
+      0.0,
+      0.0
+    ]
+  }
+}

@@ -1,0 +1,1138 @@
+mod asymptotes;
+mod criteria;
+mod directions;
+mod projection;
+
+use crate::discretization::{Discretization, Grid, LOOSE, Mesh};
+use crate::grid::{Cubes, nodes_of, shares_of_cells};
+use crate::job::{Context, Job, JobError, Status, try_collect, try_vec};
+use crate::mesh::{self, Free};
+use crate::problem::{Parameters, Problem, Zone};
+use crate::symmetry::{Symmetry, average};
+use crate::vector::{change, dot, lanes, sum};
+use directions::Directions;
+use projection::project;
+
+/// Frees the nodes that no cell uses: what holds only them holds nothing. Refuses a load on one with the message for
+/// its number, counted from 1.
+fn release(problem: &mut Problem, used: &[bool], refusal: impl Fn(usize) -> String) -> Result<(), JobError> {
+    for (node, _) in used.iter().enumerate().filter(|(_, used)| !**used) {
+        let components = 3 * node..3 * node + 3;
+        let output = problem.output.get(components.clone()).unwrap_or_default();
+        let turning = problem.turning.iter().map(|t| &t.spread[node]);
+        let forces = problem.load[components.clone()].iter().chain(output).chain(turning);
+        if forces.into_iter().any(|f| *f != 0.0) {
+            return Err(JobError::BadInput(refusal(node + 1)));
+        }
+        problem.fixed[components.clone()].fill(false);
+        if !problem.springs.is_empty() {
+            problem.springs[components].fill(0.0);
+        }
+    }
+    Ok(())
+}
+
+/// Where a run stands between two iterations. Going on from it equals the uninterrupted run up to the tolerance of the
+/// solver; [`Job::step`] on the same [`Optimization`] equals it bit for bit, because it still has the start vectors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    pub design: Vec<f64>,
+    pub iterations: usize,
+    pub beta: f64,
+    /// Which [contacts](Problem::contacts) hold in the next iteration; empty without any, and until the first steps
+    /// have found it. A run that goes on without it finds it anew.
+    pub contact: Vec<bool>,
+    /// What the update of a [mechanism](Problem::output) keeps, four values per cell: the design before, the one before
+    /// that, and the lower and upper asymptotes. Empty otherwise, and before the first iteration.
+    pub asymptotes: Vec<f64>,
+}
+
+/// Compliance and volume belong to the design the iteration started with, `change` to the update at its end, as in the
+/// references.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Iteration {
+    /// From 1.
+    pub number: usize,
+    /// With forces of [uncertain direction](Problem::turning) √(mean² + (conservatism · standard deviation)²).
+    pub compliance: f64,
+    /// Movement of the [output](Problem::output) of a mechanism.
+    pub output: Option<f64>,
+    pub volume: f64,
+    /// Of a cell density.
+    pub change: f64,
+    pub beta: f64,
+    pub solver_iterations: usize,
+}
+
+/// If more rounds than this are needed, the contact does not settle.
+const MOST_ROUNDS: usize = 20;
+
+/// The contact is found once the force on contacts that hold and pull, or push and do not hold, is at most this share
+/// of the force on all contacts and of the load. A last few may go to and fro for ever.
+const SETTLED: f64 = 0.01;
+
+/// On the way to the contact: which ones hold in the next round, and the rounds done.
+struct Search {
+    holds: Vec<bool>,
+    rounds: usize,
+}
+
+/// Void that takes up more than this share of the work of the load stands in for material that is missing.
+const MOST_IN_VOID: f64 = 0.01;
+
+/// A load on a node below this share of the largest is left over from rounding where faces are placed.
+const ROUNDING: f64 = 1e-9;
+
+pub struct Solid {
+    pub displacement: Vec<f64>,
+    pub stress: Vec<f64>,
+    /// Movement of the [output](Problem::output) of a mechanism.
+    pub output: Option<f64>,
+}
+
+pub struct Optimization {
+    parameters: Parameters,
+    state: State,
+    physical: Vec<f64>,
+    last: Option<Iteration>,
+    on: Box<dyn Discretization>,
+    /// As entered, also where the direction is uncertain.
+    load: Vec<f64>,
+    directions: Option<Directions>,
+    springs: Vec<f64>,
+    /// Until the contact is found.
+    search: Option<Search>,
+    zones: Vec<Zone>,
+    /// As from [`Symmetry::orbits`].
+    orbits: Vec<u32>,
+    /// How often the whole part has what is computed.
+    copies: f64,
+    /// Nodes inside a zone, whose physical density is 1 or 0: filter and projection would mix a zone with what lies
+    /// beside it.
+    solid: Vec<bool>,
+    void: Vec<bool>,
+    mechanism: Option<Movement>,
+    /// Derivative of the physical with respect to the filtered density.
+    slope: Vec<f64>,
+    // Start vectors of the solvers: each is the last solution of its own equation.
+    filtered: Vec<f64>,
+    displacement: Vec<f64>,
+    compliance_filtered: Vec<f64>,
+    volume_filtered: Vec<f64>,
+}
+
+/// A mechanism, with the start vectors of its own equations.
+struct Movement {
+    output: Vec<f64>,
+    most_compliance: f64,
+    /// The displacement if the output were the load.
+    adjoint: Vec<f64>,
+    filtered: Vec<f64>,
+}
+
+impl Optimization {
+    /// `from` goes on from an earlier state; without it the run starts with an even density.
+    pub fn on_grid(
+        grid: &Grid,
+        problem: Problem,
+        parameters: Parameters,
+        from: Option<State>,
+    ) -> Result<Self, JobError> {
+        Self::on_cubes(grid, None, problem, parameters, from, [false; 3])
+    }
+
+    /// [`Optimization::on_grid`] for a free mesh. Nodes without a cell have no equation and the density 0; a support on
+    /// one counts for nothing, and a load on one is refused.
+    pub fn on_mesh(
+        mesh: &Mesh,
+        mut problem: Problem,
+        parameters: Parameters,
+        from: Option<State>,
+    ) -> Result<Self, JobError> {
+        let used = mesh::used(mesh)?;
+        // Before the nodes without a cell are freed: a list of the wrong length is reported as such.
+        problem.check(mesh.kinds.len(), used.len())?;
+        release(&mut problem, &used, |node| {
+            format!("a load acts on node {node}, counted in the order of the file, which belongs to no cell")
+        })?;
+        problem.check(mesh.kinds.len(), used.len())?;
+        parameters.check()?;
+        let on = Box::new(Free::new(mesh, &problem, &parameters)?);
+        let solid = on.volume_of(|cell| problem.zones[cell] == Zone::Solid);
+        check_solid_share(solid, &parameters)?;
+        check_saved(from.as_ref(), mesh.kinds.len(), &problem)?;
+        Self::new(on, problem, parameters, from)
+    }
+
+    /// A part in a grid, cut out by its surface. `inside` has for each cell the shares of its eighths in the part, 0 to
+    /// 1; eighth `i` lies at the corner `i & 1`, `i >> 1 & 1`, `i >> 2` along x, y and z. They weigh stiffness, filter
+    /// and volume: volume fraction and solid zones refer to the part.
+    ///
+    /// The numbering stays that of the whole grid. A cell without a share keeps the design 0; a node without one around
+    /// it has the density 0 and no equation, and a load on it is refused.
+    ///
+    /// The solver converges only if loaded cells hang together through their sides with a part that is held. Loads must
+    /// be integrated with the shape functions of the cells over what lies in the part: any other load moves nodes that
+    /// only slivers hold by large amounts and spoils the compliance.
+    pub fn on_cut_grid(
+        grid: &Grid,
+        inside: &[[f32; 8]],
+        problem: Problem,
+        parameters: Parameters,
+        from: Option<State>,
+    ) -> Result<Self, JobError> {
+        Self::on_cubes(grid, Some(inside), problem, parameters, from, [false; 3])
+    }
+
+    /// Keeps the design symmetric, and computes only the half, quarter or eighth of the grid that [`Symmetry`] names.
+    /// Without `inside` the whole grid is the part; both are as in [`Optimization::on_cut_grid`]. Designs, densities
+    /// and displacements are those of the cells and nodes that are computed; compliance and volume are those of the
+    /// whole part.
+    pub fn on_symmetric_grid(
+        grid: &Grid,
+        inside: Option<Vec<[f32; 8]>>,
+        mut problem: Problem,
+        symmetry: &Symmetry,
+        parameters: Parameters,
+        from: Option<State>,
+    ) -> Result<Self, JobError> {
+        grid.check()?;
+        problem.check(grid.cell_count(), grid.node_count())?;
+        let cut = inside.is_some();
+        let mut inside = inside.unwrap_or_default();
+        if cut {
+            check_shares(&inside, grid)?;
+        }
+        let half = symmetry.reduce(grid, &mut inside, &mut problem)?;
+        let inside = cut.then_some(&inside[..]);
+        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, symmetry.halved())?;
+        job.orbits = symmetry.orbits(grid)?;
+        job.copies = symmetry.copies() as f64;
+        Ok(job)
+    }
+
+    /// The grid goes on beyond its end along the axes that are `mirrored`.
+    fn on_cubes(
+        grid: &Grid,
+        inside: Option<&[[f32; 8]]>,
+        mut problem: Problem,
+        parameters: Parameters,
+        from: Option<State>,
+        mirrored: [bool; 3],
+    ) -> Result<Self, JobError> {
+        grid.check()?;
+        problem.check(grid.cell_count(), grid.node_count())?;
+        parameters.check()?;
+        if parameters.bending_modes {
+            return Err(JobError::BadInput(
+                "bending modes are for the cells of a free mesh, not for cubes".into(),
+            ));
+        }
+        let Some(inside) = inside else {
+            check_solid(&problem.zones, |_| 1.0, &parameters)?;
+            check_saved(from.as_ref(), grid.cell_count(), &problem)?;
+            let on = Box::new(Cubes::new(grid, None, &problem, &parameters, mirrored)?);
+            return Self::new(on, problem, parameters, from);
+        };
+        check_shares(inside, grid)?;
+        let part = shares_of_cells(inside)?;
+        let nodes = nodes_of(grid, &part)?;
+        release(&mut problem, &nodes, |_| {
+            "a load lies beside the part, where nothing can carry it".into()
+        })?;
+        problem.face_springs.retain(|spring| part[spring.cell] > 0.0);
+        problem.contacts.retain(|contact| part[contact.spring.cell] > 0.0);
+        for (zone, share) in problem.zones.iter_mut().zip(&part) {
+            if *share == 0.0 {
+                *zone = Zone::Void;
+            }
+        }
+        problem.check(grid.cell_count(), grid.node_count())?;
+        check_solid(&problem.zones, |cell| part[cell], &parameters)?;
+        check_saved(from.as_ref(), grid.cell_count(), &problem)?;
+        let on = Box::new(Cubes::new(grid, Some(inside), &problem, &parameters, mirrored)?);
+        let mut job = Self::new(on, problem, parameters, from)?;
+        for (x, share) in job.state.design.iter_mut().zip(&part) {
+            *x = if *share > 0.0 { *x } else { 0.0 };
+        }
+        Ok(job)
+    }
+
+    fn new(
+        mut on: Box<dyn Discretization>,
+        problem: Problem,
+        parameters: Parameters,
+        from: Option<State>,
+    ) -> Result<Self, JobError> {
+        let Problem {
+            mut load,
+            turning,
+            springs,
+            contacts,
+            zones,
+            output,
+            ..
+        } = problem;
+        let state = match from {
+            Some(state) => state,
+            None => {
+                let mut design = try_vec(parameters.volume_fraction, on.cells())?;
+                for (x, zone) in design.iter_mut().zip(&zones) {
+                    match zone {
+                        Zone::Free => {}
+                        // Not 1 and 0, so that the update can still move them.
+                        Zone::Solid => *x = 0.995,
+                        Zone::Void => *x = 0.005,
+                    }
+                }
+                State {
+                    design,
+                    iterations: 0,
+                    beta: 1.0,
+                    contact: vec![],
+                    asymptotes: vec![],
+                }
+            }
+        };
+        let search = if state.contact.len() == contacts.len() {
+            on.set_contact(&state.contact);
+            None
+        } else {
+            let holds = try_vec(true, contacts.len())?;
+            Some(Search { holds, rounds: 0 })
+        };
+        let nodes = on.nodes();
+        let mechanism = match (output.is_empty(), parameters.most_compliance) {
+            (true, None) => None,
+            (true, Some(_)) => {
+                return Err(JobError::BadInput(
+                    "only a mechanism has a limit of its compliance".into(),
+                ));
+            }
+            (false, None) => return Err(JobError::BadInput("a mechanism needs a limit of its compliance".into())),
+            (false, Some(most_compliance)) => Some(Movement {
+                output,
+                most_compliance,
+                adjoint: try_vec(0.0, 3 * nodes)?,
+                filtered: try_vec(0.0, nodes)?,
+            }),
+        };
+        let directions = match (turning.is_empty(), parameters.conservatism) {
+            (true, _) => None,
+            (false, None) => {
+                return Err(JobError::BadInput("an uncertain direction needs a conservatism".into()));
+            }
+            (false, Some(conservatism)) => {
+                let directions = Directions::new(&load, &turning, conservatism)?;
+                directions.add_entered(&mut load);
+                Some(directions)
+            }
+        };
+        Ok(Self {
+            parameters,
+            state,
+            physical: vec![],
+            last: None,
+            solid: on.nodes_inside(&|cell| zones[cell] == Zone::Solid)?,
+            void: on.nodes_inside(&|cell| zones[cell] == Zone::Void)?,
+            load,
+            directions,
+            springs,
+            search,
+            zones,
+            mechanism,
+            orbits: vec![],
+            copies: 1.0,
+            slope: try_vec(0.0, nodes)?,
+            filtered: try_vec(0.0, nodes)?,
+            displacement: try_vec(0.0, 3 * nodes)?,
+            compliance_filtered: try_vec(0.0, nodes)?,
+            volume_filtered: try_vec(0.0, nodes)?,
+            on,
+        })
+    }
+
+    pub fn last(&self) -> Option<Iteration> {
+        self.last
+    }
+
+    /// Whether the last iteration changed no cell density by more than the tolerance.
+    pub fn converged(&self) -> bool {
+        self.last.is_some_and(|i| i.change <= self.parameters.tolerance)
+    }
+
+    /// A run that ended at its limit goes on with the next step.
+    pub fn set_max_iterations(&mut self, iterations: usize) {
+        self.parameters.max_iterations = iterations;
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Filtered and projected densities per node, of the design the last iteration started with; empty before the first
+    /// step. A first step at the limit fills them from the design it has.
+    pub fn physical(&self) -> &[f64] {
+        &self.physical
+    }
+
+    /// The part as it is saved: solid where [`Optimization::physical`] exceeds `level`, void elsewhere, with the load
+    /// carried once more by the supports and contacts of the last iteration. `None` if the solid part does not carry
+    /// it. Under the load the part is solid everywhere, about half a cell deep, or the load would have nothing to act
+    /// on in a gap. A run that goes on after this gives the same as without.
+    pub fn solid(&mut self, cx: &Context<'_>, level: f64) -> Result<Option<Solid>, JobError> {
+        let mut density = try_collect(self.physical.iter().copied())?;
+        let largest = self.load.iter().fold(0.0, |most: f64, f| most.max(f.abs()));
+        for (rho, load) in density.iter_mut().zip(self.load.as_chunks::<3>().0) {
+            if *rho <= level && load.iter().any(|f| f.abs() > ROUNDING * largest) {
+                *rho = 1.0;
+            }
+        }
+        self.on.set_solid(cx, &density, level)?;
+        let mut displacement = try_collect(self.displacement.iter().copied())?;
+        match self.on.solve(cx, &self.load, &mut displacement) {
+            Err(JobError::NotConverged { .. }) => return Ok(None),
+            solved => solved?,
+        };
+        let work = dot(cx.pool, &self.load, &displacement);
+        let in_void = self.on.void_energy(cx, &displacement)?;
+        if in_void > MOST_IN_VOID * work {
+            return Ok(None);
+        }
+        let mut stress = try_vec(0.0, self.on.nodes())?;
+        self.on.von_mises(cx, &displacement, &mut stress)?;
+        let output = self.mechanism.as_ref();
+        let output = output.map(|m| self.copies * dot(cx.pool, &m.output, &displacement));
+        Ok(Some(Solid {
+            displacement,
+            stress,
+            output,
+        }))
+    }
+
+    fn find_physical(&mut self, cx: &Context<'_>, beta: f64) -> Result<(), JobError> {
+        self.on.filter(cx, &self.state.design, &mut self.filtered)?;
+        if self.physical.is_empty() {
+            self.physical = try_vec(0.0, self.filtered.len())?;
+        }
+        let (physical, slope) = (&mut self.physical, &mut self.slope);
+        project(cx.pool, beta, &self.filtered, physical, slope);
+        for (node, (solid, void)) in self.solid.iter().zip(&self.void).enumerate() {
+            if *solid || *void {
+                physical[node] = if *solid { 1.0 } else { 0.0 };
+                slope[node] = 0.0;
+            }
+        }
+        Ok(())
+    }
+
+    /// One round to find which contacts hold, for the design the run starts with: solve, then keep those that the part
+    /// pushes on. All hold at first. Returns what is left to do.
+    fn find_contact(&mut self, cx: &Context<'_>, mut search: Search) -> Result<Option<Search>, JobError> {
+        if search.rounds == 0 {
+            self.find_physical(cx, self.state.beta)?;
+        }
+        self.on.set_contact(&search.holds);
+        self.on.set_density(cx, &self.physical)?;
+        self.on.solve(cx, &self.load, &mut self.displacement)?;
+        search.rounds += 1;
+        let forces = self.on.contact_forces(&self.displacement)?;
+        // The load counts as well: pulled across its bolts, a part hardly pushes on them.
+        let load: f64 = self.load.iter().map(|f| f.abs()).sum();
+        // What the contacts that let go still carry: next to nothing, unless nothing else holds the part.
+        let mut left = 0.0;
+        let (mut wrong, mut all) = (0.0, load);
+        for (holds, force) in search.holds.iter().zip(&forces) {
+            wrong += if *holds == (*force > 0.0) { 0.0 } else { force.abs() };
+            all += if *holds { force.abs() } else { 0.0 };
+            left += if *holds { 0.0 } else { LOOSE * force.abs() };
+        }
+        let settled = wrong <= SETTLED * all;
+        if !settled {
+            for (holds, force) in search.holds.iter_mut().zip(&forces) {
+                *holds = *force > 0.0;
+            }
+        }
+        if settled && left > SETTLED * load {
+            return Err(let_go("the forces pull it off them"));
+        }
+        if settled {
+            self.state.contact = search.holds;
+            return Ok(None);
+        }
+        if search.rounds >= MOST_ROUNDS {
+            return Err(let_go(&format!(
+                "where it pushes on them still changes after {MOST_ROUNDS} rounds"
+            )));
+        }
+        Ok(Some(search))
+    }
+
+    /// One round for each iteration: the contact changes in few places there, and costs no solve of its own.
+    fn follow_contact(&mut self) -> Result<(), JobError> {
+        let forces = self.on.contact_forces(&self.displacement)?;
+        let next = try_collect(forces.iter().map(|force| *force > 0.0))?;
+        self.on.set_contact(&next);
+        self.state.contact = next;
+        Ok(())
+    }
+
+    fn analyze(&mut self, cx: &Context<'_>, beta: f64) -> Result<Analysis, JobError> {
+        self.find_physical(cx, beta)?;
+        self.on.set_density(cx, &self.physical)?;
+        let (cells, nodes) = (self.state.design.len(), self.physical.len());
+        let mut change = try_vec(0.0, nodes)?;
+        let (compliance, solver_iterations) = match &mut self.directions {
+            Some(directions) => {
+                let (loads, displacements) = directions.equations();
+                let solver_iterations = self.on.solve(cx, loads, displacements)?;
+                (directions.goal(cx, &*self.on, &mut change)?, solver_iterations)
+            }
+            None => {
+                let solver_iterations = self.on.solve(cx, &self.load, &mut self.displacement)?;
+                let u = &self.displacement;
+                let mut compliance = self.on.add_energy(cx, -1.0, u, u, &mut change)?;
+                if !self.springs.is_empty() {
+                    compliance += sum(cx.pool, u.len(), |piece| {
+                        let (u, springs) = (&u[piece.clone()], &self.springs[piece]);
+                        lanes(u.len(), |i| springs[i] * u[i] * u[i])
+                    });
+                }
+                (compliance, solver_iterations)
+            }
+        };
+        if !compliance.is_finite() {
+            return Err(JobError::NotConverged {
+                iterations: solver_iterations,
+            });
+        }
+        let volume = dot(cx.pool, self.on.volume_shares(), &self.physical);
+        let mut solver_iterations = solver_iterations;
+        let mut movement = None;
+        if let Some(Movement {
+            output,
+            adjoint,
+            filtered,
+            ..
+        }) = &mut self.mechanism
+        {
+            solver_iterations = solver_iterations.max(self.on.solve(cx, output, adjoint)?);
+            let mut change = try_vec(0.0, nodes)?;
+            self.on.add_energy(cx, -1.0, &self.displacement, adjoint, &mut change)?;
+            let mut back = try_vec(0.0, nodes)?;
+            multiply(cx, &change, &self.slope, &mut back);
+            let mut change = try_vec(0.0, cells)?;
+            self.on.filter_transposed(cx, &back, filtered, &mut change)?;
+            movement = Some((dot(cx.pool, output, &self.displacement), change));
+        }
+
+        // Back through the projection and the filter to the cells
+        let mut back = try_vec(0.0, nodes)?;
+        multiply(cx, &change, &self.slope, &mut back);
+        let mut compliance_change = try_vec(0.0, cells)?;
+        self.on
+            .filter_transposed(cx, &back, &mut self.compliance_filtered, &mut compliance_change)?;
+        multiply(cx, self.on.volume_shares(), &self.slope, &mut back);
+        let mut volume_change = try_vec(0.0, cells)?;
+        self.on
+            .filter_transposed(cx, &back, &mut self.volume_filtered, &mut volume_change)?;
+        Ok(Analysis {
+            compliance,
+            volume,
+            compliance_change,
+            volume_change,
+            movement,
+            solver_iterations,
+        })
+    }
+
+    fn update(&mut self, cx: &Context<'_>, number: usize, analysis: &mut Analysis) -> Result<f64, JobError> {
+        let Parameters {
+            volume_fraction,
+            move_limit,
+            ..
+        } = self.parameters;
+        let Analysis {
+            compliance,
+            volume,
+            compliance_change,
+            volume_change,
+            movement,
+            ..
+        } = analysis;
+        let State { design, asymptotes, .. } = &mut self.state;
+        let (Some(mechanism), Some((_, movement_change))) = (&self.mechanism, movement) else {
+            return Ok(criteria::Update {
+                compliance: compliance_change,
+                volume: volume_change,
+                zones: &self.zones,
+                excess: *volume - volume_fraction,
+                move_limit,
+            }
+            .apply(cx.pool, design));
+        };
+        // What is computed may use its share of the limit.
+        let most = mechanism.most_compliance / self.copies;
+        let scale = |values: &mut [f64], factor: f64| {
+            change(cx.pool, [values], |_, [values]| {
+                values.iter_mut().for_each(|x| *x *= factor);
+            });
+        };
+        // The update makes its goal small.
+        scale(movement_change, -1.0);
+        scale(compliance_change, 1.0 / most);
+        asymptotes::Update {
+            goal: movement_change,
+            limited: [volume_change, compliance_change],
+            excess: [*volume - volume_fraction, *compliance / most - 1.0],
+            zones: &self.zones,
+            move_limit,
+            iteration: number,
+        }
+        .apply(cx.pool, design, asymptotes)
+    }
+}
+
+/// Refuses solid zones that alone need more than the volume allowed. `share` is the volume of a cell.
+fn check_solid(zones: &[Zone], share: impl Fn(usize) -> f64, parameters: &Parameters) -> Result<(), JobError> {
+    let volume = |of: &dyn Fn(Zone) -> bool| (0..zones.len()).filter(|c| of(zones[*c])).map(&share).sum::<f64>();
+    check_solid_share(volume(&|zone| zone == Zone::Solid) / volume(&|_| true), parameters)
+}
+
+/// `solid` is the share of the volume in solid zones.
+fn check_solid_share(solid: f64, parameters: &Parameters) -> Result<(), JobError> {
+    // The margin is for rounding only.
+    if solid > parameters.volume_fraction * (1.0 + 1e-9) {
+        return Err(JobError::BadInput(format!(
+            "the solid zones alone fill {:.2} % of the volume, but only {:.2} % may be filled: allow more material or make the solid zones smaller",
+            100.0 * solid,
+            100.0 * parameters.volume_fraction
+        )));
+    }
+    Ok(())
+}
+
+fn check_shares(inside: &[[f32; 8]], grid: &Grid) -> Result<(), JobError> {
+    if inside.len() != grid.cell_count() {
+        return Err(JobError::BadInput("the shares of the cells do not fit the grid".into()));
+    }
+    if !inside.iter().flatten().all(|share| (0.0..=1.0).contains(share)) {
+        return Err(JobError::BadInput("the share of a cell must be between 0 and 1".into()));
+    }
+    Ok(())
+}
+
+fn let_go(why: &str) -> JobError {
+    JobError::BadInput(format!(
+        "the bolts do not hold the part, because head and nut only push: {why}. Add a support or another bolt"
+    ))
+}
+
+fn check_saved(from: Option<&State>, cells: usize, problem: &Problem) -> Result<(), JobError> {
+    let contacts = problem.contacts.len();
+    // Of a mechanism after its first iteration
+    let kept = |iterations| {
+        if !problem.output.is_empty() && iterations > 0 {
+            asymptotes::KEPT_ARRAYS * cells
+        } else {
+            0
+        }
+    };
+    if let Some(State {
+        design,
+        iterations,
+        beta,
+        contact,
+        asymptotes,
+    }) = from
+        && (design.len() != cells
+            || asymptotes.len() != kept(*iterations)
+            || !asymptotes.iter().all(|x| x.is_finite())
+            || !(contact.len() == contacts || contact.is_empty())
+            || !design.iter().all(|x| (0.0..=1.0).contains(x))
+            || !(beta.is_finite() && *beta >= 1.0))
+    {
+        return Err(JobError::BadInput("the saved design does not fit this problem".into()));
+    }
+    Ok(())
+}
+
+struct Analysis {
+    compliance: f64,
+    volume: f64,
+    compliance_change: Vec<f64>,
+    volume_change: Vec<f64>,
+    /// Of the output of a mechanism, with its derivatives.
+    movement: Option<(f64, Vec<f64>)>,
+    solver_iterations: usize,
+}
+
+fn multiply(cx: &Context<'_>, a: &[f64], b: &[f64], to: &mut [f64]) {
+    change(cx.pool, [to], |piece, [to]| {
+        for ((to, a), b) in to.iter_mut().zip(&a[piece.clone()]).zip(&b[piece]) {
+            *to = a * b;
+        }
+    });
+}
+
+impl Job for Optimization {
+    /// One iteration, or with contacts first a few steps that find which of them hold; [`Status::Done`] once the run
+    /// has converged or reached its limit, where a step does no iteration. After an error, a cancel included, the run
+    /// cannot go on, but [`Optimization::state`] still holds the last finished iteration.
+    fn step(&mut self, cx: &Context<'_>) -> Result<Status, JobError> {
+        cx.check_cancelled()?;
+        if self.state.iterations >= self.parameters.max_iterations {
+            if self.physical.is_empty() {
+                self.find_physical(cx, self.state.beta)?;
+            }
+            return Ok(Status::Done);
+        }
+        if let Some(search) = self.search.take() {
+            self.search = self.find_contact(cx, search)?;
+            return Ok(Status::Running);
+        }
+        let Parameters {
+            beta_interval,
+            beta_max,
+            ..
+        } = self.parameters;
+        let number = self.state.iterations + 1;
+        // The state changes at the end only, so that it holds after a cancel as well.
+        let mut beta = self.state.beta;
+        if number.is_multiple_of(beta_interval) && beta < beta_max {
+            beta *= 2.0;
+        }
+        let mut analysis = self.analyze(cx, beta)?;
+        if !self.orbits.is_empty() {
+            average(&self.orbits, &mut analysis.compliance_change)?;
+            average(&self.orbits, &mut analysis.volume_change)?;
+            if let Some((_, change)) = &mut analysis.movement {
+                average(&self.orbits, change)?;
+            }
+        }
+        let change = self.update(cx, number, &mut analysis)?;
+        if !self.state.contact.is_empty() {
+            self.follow_contact()?;
+        }
+        self.state.iterations = number;
+        self.state.beta = beta;
+        self.last = Some(Iteration {
+            number,
+            compliance: self.copies * analysis.compliance,
+            output: analysis.movement.map(|(output, _)| self.copies * output),
+            volume: analysis.volume,
+            change,
+            beta,
+            solver_iterations: analysis.solver_iterations,
+        });
+        Ok(if self.converged() || number >= self.parameters.max_iterations {
+            Status::Done
+        } else {
+            Status::Running
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::job::CancelWord;
+    use crate::pool::Pool;
+    use crate::problem::{Aim, Block, Condition, Contact, FaceSpring, Material, Turning, Zone};
+
+    const PARAMETERS: Parameters = Parameters {
+        volume_fraction: 0.5,
+        penalty: 3.0,
+        epsilon: 1e-6,
+        filter_radius: 1.0,
+        move_limit: 0.02,
+        beta_interval: 50,
+        beta_max: 128.0,
+        max_iterations: 10,
+        tolerance: 1e-5,
+        most_compliance: None,
+        conservatism: None,
+        bending_modes: false,
+    };
+
+    #[test]
+    fn a_saved_design_must_fit_the_problem() {
+        let grid = Grid {
+            cells: [1; 3],
+            size: [1.0; 3],
+            origin: [0.0; 3],
+        };
+        let material = Material {
+            young: 1.0,
+            poisson: 0.0,
+        };
+        let mut problem = Problem::new(material, 1, 8).unwrap();
+        problem.fixed[..3].fill(true);
+        problem.load[23] = 1.0;
+        let refusal = |design: &[f64], beta| {
+            let from = State {
+                design: design.to_vec(),
+                iterations: 5,
+                beta,
+                contact: vec![],
+                asymptotes: vec![],
+            };
+            Optimization::on_grid(&grid, problem.clone(), PARAMETERS, Some(from)).err()
+        };
+        let unfit = |design, beta| refusal(design, beta).unwrap().to_string().contains("saved design");
+        assert_eq!(refusal(&[0.5], 2.0), None);
+        assert!(unfit(&[], 2.0));
+        assert!(unfit(&[0.5, 0.5], 2.0));
+        assert!(unfit(&[1.5], 2.0));
+        assert!(unfit(&[f64::NAN], 2.0));
+        assert!(unfit(&[0.5], 0.0));
+
+        let mut mechanism = problem.clone();
+        mechanism.output = problem.load.clone();
+        let refusal = |iterations, asymptotes: &[f64], most_compliance| {
+            let from = State {
+                design: vec![0.5],
+                iterations,
+                beta: 1.0,
+                contact: vec![],
+                asymptotes: asymptotes.to_vec(),
+            };
+            let parameters = Parameters {
+                most_compliance,
+                ..PARAMETERS
+            };
+            Optimization::on_grid(&grid, mechanism.clone(), parameters, Some(from))
+                .err()
+                .map_or(String::new(), |e| e.to_string())
+        };
+        assert_eq!(refusal(5, &[0.5, 0.5, 0.0, 1.0], Some(1.0)), "");
+        assert_eq!(refusal(0, &[], Some(1.0)), "");
+        assert!(refusal(5, &[], Some(1.0)).contains("saved design"));
+        assert!(refusal(5, &[0.5, 0.5, f64::NAN, 1.0], Some(1.0)).contains("saved design"));
+        assert!(refusal(0, &[], None).contains("needs a limit"));
+    }
+
+    /// Against differences, through projection, filter and pinned zones; the references have no zones.
+    #[test]
+    fn the_derivatives_hold_beside_zones() {
+        check_derivatives(Part::Box, 3.0);
+    }
+
+    #[test]
+    fn the_derivatives_hold_with_cut_cells_and_springs() {
+        check_derivatives(Part::Cut, 3.0);
+        check_derivatives(Part::Cut, 2.5);
+    }
+
+    #[test]
+    fn the_derivatives_hold_with_uncertain_directions() {
+        check_derivatives(Part::Turning, 3.0);
+    }
+
+    /// The stiffness of these springs follows the density on the face.
+    #[test]
+    fn the_derivatives_hold_with_springs_over_faces() {
+        check_derivatives(Part::OnFace, 3.0);
+        check_derivatives(Part::OnFace, 2.5);
+    }
+
+    #[test]
+    fn the_derivatives_hold_with_contacts() {
+        check_derivatives(Part::Touched, 3.0);
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part {
+        Box,
+        /// A fixed load and two of uncertain direction.
+        Turning,
+        Cut,
+        OnFace,
+        Touched,
+    }
+
+    fn job(part: Part, penalty: f64) -> Optimization {
+        let grid = Grid {
+            cells: [8, 4, 3],
+            size: [1.0; 3],
+            origin: [0.0; 3],
+        };
+        let block = |min, max| vec![Block { min, max }];
+        let material = Material {
+            young: 100.0,
+            poisson: 0.25,
+        };
+        let zone = |blocks, zone| Condition::Zone { blocks, zone };
+        let conditions = [
+            Condition::Fixed {
+                blocks: block([0.0; 3], [0.0, 4.0, 3.0]),
+                components: [true; 3],
+            },
+            Condition::Load {
+                blocks: block([8.0, 0.0, 0.0], [8.0, 4.0, 3.0]),
+                traction: [0.0, -1.0, 0.0],
+            },
+            zone(block([6.0, 0.0, 0.0], [8.0, 4.0, 3.0]), Zone::Solid),
+            zone(block([2.0, 1.0, 0.0], [4.0, 3.0, 3.0]), Zone::Void),
+        ];
+        let mut problem = grid.problem(material, &conditions).unwrap();
+        let parameters = Parameters {
+            penalty,
+            most_compliance: Some(1.0),
+            ..PARAMETERS
+        };
+        // The edge at the top in the middle, along x and y
+        let mut output = vec![0.0; problem.load.len()];
+        for node in (0..4).map(|k| 5 + 9 * (4 + 5 * k)) {
+            output[3 * node..3 * node + 2].copy_from_slice(&[0.25, -0.1]);
+        }
+        if part == Part::Turning {
+            let spread = |nodes: std::ops::Range<usize>| {
+                let one = |node| if nodes.contains(&node) { 0.1 } else { 0.0 };
+                (0..grid.node_count()).map(one).collect()
+            };
+            let around = Aim::Around { normal: 0, angle: 60.0 };
+            problem.turning = vec![
+                Turning {
+                    spread: spread(150..170),
+                    force: [0.0, 3.0, -4.0],
+                    aim: Aim::Any,
+                },
+                Turning {
+                    spread: spread(30..45),
+                    force: [0.0, 6.0, 8.0],
+                    aim: around,
+                },
+            ];
+            let parameters = Parameters {
+                most_compliance: None,
+                conservatism: Some(0.6),
+                ..parameters
+            };
+            return Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+        }
+        problem.output = output;
+        if part != Part::Box {
+            if part == Part::Cut {
+                problem.springs = problem.fixed.iter().map(|f| if *f { 7.0 } else { 0.0 }).collect();
+            } else {
+                // One value for each pair of corners of a cell, 0.3 into the cells beside the void zone and before it
+                let pairs = (0..8).flat_map(|i| (i..8).map(move |j| (i, j)));
+                let along = |c: usize| [0.7, 0.3][c & 1];
+                let across = |same: bool| if same { 1.0 / 3.0 } else { 1.0 / 6.0 };
+                let mut shape = [0.0; 36];
+                for (entry, (i, j)) in shape.iter_mut().zip(pairs) {
+                    *entry = along(i) * along(j) * across(i & 2 == j & 2) * across(i & 4 == j & 4);
+                }
+                let cells = (0..grid.cell_count()).filter(|cell| [0, 1, 4].contains(&(cell % 8)));
+                let spring = |cell| FaceSpring {
+                    cell,
+                    shape,
+                    stiffness: [f64::INFINITY, 100.0, 2.0],
+                };
+                problem.face_springs = cells.map(spring).collect();
+                if part == Part::Touched {
+                    let push = [0.0, 1.0, 0.0];
+                    let touched = problem
+                        .face_springs
+                        .iter()
+                        .map(|spring| Contact { spring: *spring, push });
+                    problem.contacts = touched.collect();
+                    problem.face_springs.truncate(9);
+                }
+            }
+            problem.fixed.fill(false);
+            // Two rows of cells along an edge are empty, those next to them are cut.
+            let inside: Vec<[f32; 8]> = (0..grid.cell_count())
+                .map(|cell| match (cell / 8 % 4, cell / 32) {
+                    (0, 0 | 1) => [0.0; 8],
+                    (0, _) | (1, 0) => std::array::from_fn(|q| ((cell + 3 * q) % 7) as f32 / 6.0),
+                    _ => [1.0; 8],
+                })
+                .collect();
+            problem.load.iter_mut().zip(0..).for_each(|(f, i)| {
+                // Nodes of the empty rows alone
+                let (j, k) = (i / 27 % 5, i / 135);
+                *f = if j == 0 && k <= 1 { 0.0 } else { *f };
+            });
+            Optimization::on_cut_grid(&grid, &inside, problem, parameters, None).unwrap()
+        } else {
+            Optimization::on_grid(&grid, problem, parameters, None).unwrap()
+        }
+    }
+
+    /// Without spread and without conservatism an uncertain direction changes nothing.
+    #[test]
+    fn a_direction_that_does_not_turn_is_a_fixed_load() {
+        let (pool, cancel) = (Pool::new(), CancelWord::new());
+        let cx = Context {
+            pool: &pool,
+            cancel: &cancel,
+            id: 1,
+        };
+        let grid = Grid {
+            cells: [6, 3, 2],
+            size: [1.0; 3],
+            origin: [0.0; 3],
+        };
+        let material = Material {
+            young: 100.0,
+            poisson: 0.25,
+        };
+        let held = Condition::Fixed {
+            blocks: vec![Block {
+                min: [0.0; 3],
+                max: [0.0, 3.0, 2.0],
+            }],
+            components: [true; 3],
+        };
+        let mut problem = grid.problem(material, &[held]).unwrap();
+        let force = [3.0, -4.0, 0.0];
+        let spread: Vec<f64> = (0..grid.node_count())
+            .map(|n| if n % 7 == 6 { 0.1 } else { 0.0 })
+            .collect();
+        problem.load[3 * 5 + 2] = 2.0;
+        let mut load: Vec<f64> = spread.iter().flat_map(|s| force.map(|f| f * s)).collect();
+        load.iter_mut().zip(&problem.load).for_each(|(to, f)| *to += f);
+        let compliance = |problem: Problem, conservatism| {
+            let parameters = Parameters {
+                conservatism,
+                ..PARAMETERS
+            };
+            let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+            job.step(&cx).unwrap();
+            assert!(job.load.iter().zip(&load).all(|(a, b)| (a - b).abs() < 1e-15));
+            job.last().unwrap().compliance
+        };
+        let mut fixed = problem.clone();
+        fixed.load = load.clone();
+        let expected = compliance(fixed, None);
+        for conservatism in [0.0, 1.0] {
+            problem.turning = vec![Turning {
+                spread: spread.clone(),
+                force,
+                aim: Aim::Around { normal: 2, angle: 0.0 },
+            }];
+            let found = compliance(problem.clone(), Some(conservatism));
+            assert!((found / expected - 1.0).abs() < 1e-9, "{found} {expected}");
+        }
+    }
+
+    #[test]
+    fn a_contact_that_never_settles_is_refused() {
+        let mut job = job(Part::Touched, 3.0);
+        let (pool, cancel) = (Pool::new(), CancelWord::new());
+        let cx = Context {
+            pool: &pool,
+            cancel: &cancel,
+            id: 1,
+        };
+        job.find_physical(&cx, 1.0).unwrap();
+        job.search.as_mut().unwrap().rounds = MOST_ROUNDS - 1;
+        let message = job.step(&cx).unwrap_err().to_string();
+        assert!(message.contains("still changes after 20 rounds"), "{message}");
+    }
+
+    fn check_derivatives(part: Part, penalty: f64) {
+        let mut job = job(part, penalty);
+        let (pool, cancel) = (Pool::new(), CancelWord::new());
+        let cx = Context {
+            pool: &pool,
+            cancel: &cancel,
+            id: 1,
+        };
+        if matches!(part, Part::OnFace | Part::Touched) {
+            for (cell, x) in job.state.design.iter_mut().enumerate().filter(|(_, x)| **x == 0.5) {
+                *x = 0.3 + 0.4 * (cell * 31 % 17) as f64 / 16.0;
+            }
+        }
+        let some: Vec<bool> = (0..job.search.as_ref().map_or(0, |s| s.holds.len()))
+            .map(|i| i % 3 == 0)
+            .collect();
+        job.on.set_contact(&some);
+        let start = job.state.design.clone();
+        let direction: Vec<f64> = (0..start.len()).map(|i| (i * 7919 % 101) as f64 / 101.0).collect();
+        let slope = |change: &[f64]| change.iter().zip(&direction).map(|(a, b)| a * b).sum::<f64>();
+        let at = job.analyze(&cx, 4.0).unwrap();
+        let mut moved = |step: f64| {
+            job.state.design = start.iter().zip(&direction).map(|(x, d)| x + step * d).collect();
+            let result = job.analyze(&cx, 4.0).unwrap();
+            (result.compliance, result.volume, result.movement.map(|m| m.0))
+        };
+        let (more, less) = (moved(1e-4), moved(-1e-4));
+        let mut all = vec![
+            (slope(&at.compliance_change), more.0, less.0),
+            (slope(&at.volume_change), more.1, less.1),
+        ];
+        if let (Some((_, change)), Some(more), Some(less)) = (at.movement, more.2, less.2) {
+            all.push((slope(&change), more, less));
+        }
+        for (slope, more, less) in all {
+            let difference = (more - less) / 2e-4;
+            assert!((slope / difference - 1.0).abs() < 1e-5, "{slope} {difference}");
+        }
+    }
+
+    #[test]
+    fn bending_modes_are_refused_for_cubes() {
+        let grid = Grid {
+            cells: [2, 1, 1],
+            size: [1.0; 3],
+            origin: [0.0; 3],
+        };
+        let material = Material {
+            young: 1.0,
+            poisson: 0.3,
+        };
+        let refusal = |bending_modes| {
+            let mut problem = Problem::new(material, 2, grid.node_count()).unwrap();
+            problem.fixed[..3].fill(true);
+            problem.load[5] = 1.0;
+            let parameters = Parameters {
+                bending_modes,
+                ..PARAMETERS
+            };
+            Optimization::on_grid(&grid, problem, parameters, None)
+                .err()
+                .map(|e| e.to_string())
+        };
+        assert_eq!(refusal(false), None);
+        assert!(refusal(true).unwrap().contains("not for cubes"));
+    }
+
+    #[test]
+    fn solid_zones_above_the_target_volume_are_refused() {
+        // 3 of 10 cells are solid; a target one rounding error below 0.3 counts as equal.
+        let start = |size: f64, volume_fraction: f64| {
+            let grid = Grid {
+                cells: [10, 1, 1],
+                size: [size; 3],
+                origin: [0.0; 3],
+            };
+            let material = Material {
+                young: 1.0,
+                poisson: 0.0,
+            };
+            let mut problem = Problem::new(material, 10, grid.node_count()).unwrap();
+            problem.fixed[..3].fill(true);
+            problem.load[5] = 1.0;
+            problem.zones[7..].fill(Zone::Solid);
+            problem.zones[0] = Zone::Void;
+            let parameters = Parameters {
+                volume_fraction,
+                ..PARAMETERS
+            };
+            Optimization::on_grid(&grid, problem, parameters, None)
+                .err()
+                .map(|e| e.to_string())
+        };
+        for size in [1e-3, 1.0, 1e3] {
+            assert_eq!(
+                (start(size, 0.3), start(size, 0.3 * (1.0 - 1e-15)), start(size, 0.31)),
+                (None, None, None)
+            );
+            let refusal = start(size, 0.299).unwrap();
+            assert!(refusal.contains("30.00 %") && refusal.contains("29.90 %"), "{refusal}");
+        }
+    }
+}

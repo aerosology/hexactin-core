@@ -1,0 +1,67 @@
+{
+    "id": "disk_2d",
+    "name": "Disk 2D",
+    "description": "2D Disk optimization (XDMF Import).",
+    "mesh": {
+        "type": "file",
+        "path": "../../external/fenitop/meshes/disk_2d.xdmf",
+        "dim": 2,
+        "resolutions": {
+            "normal": [
+                0,
+                0
+            ]
+        }
+    },
+    "material": {
+        "E": 100.0,
+        "nu": 0.25
+    },
+    "solver": {
+        "petsc": {
+            "ksp_type": "cg",
+            "pc_type": "gamg",
+            "ksp_rtol": 1e-8
+        }
+    },
+    "optimization": {
+        "opt_tol": 1e-5,
+        "epsilon": 1e-6,
+        "vol_frac": 0.5,
+        "filter_radius": 0.32,
+        "move_limit": 0.02,
+        "beta_interval": 30,
+        "beta_max": 128.0,
+        "objective_function": "Minimize Compliance",
+        "use_oc": true,
+        "opt_compliance": true
+    },
+    "boundary_conditions": {
+        "regions": {
+            "center_support": "less_equal(x[0]**2 + x[1]**2, (0.8 + 1e-4)**2)",
+            "load_points": "(greater_equal(x[0]**2 + x[1]**2, (4.0 - 1e-4)**2) & (greater(x[0], 3.5) | less(x[0], -3.5) | greater(x[1], 3.5) | less(x[1], -3.5)))"
+        },
+        "disp_bc": [
+            {
+                "region": "center_support",
+                "value": [
+                    0,
+                    0
+                ]
+            }
+        ],
+        "traction_bcs": [
+            {
+                "region": "load_points",
+                "value": [
+                    0,
+                    -1.0
+                ]
+            }
+        ],
+        "body_force": [
+            0.0,
+            0.0
+        ]
+    }
+}

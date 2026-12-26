@@ -1,0 +1,347 @@
+//! An optimization of a part from its surface and conditions to the densities of its grid, in short steps.
+
+mod refined;
+
+use crate::place::{FaceCondition, Placed, Sampling, coarser, place, place_on_mesh, symmetry};
+use crate::scan::bad;
+use crate::{Surface, Volume};
+use std::borrow::Cow;
+use topo_core::discretization::Grid;
+use topo_core::job::{Context, Job, JobError, Status, try_vec};
+use topo_core::opt::{Optimization, State};
+use topo_core::problem::{Material, Parameters, Problem};
+use topo_core::symmetry::{Symmetry, Turn};
+
+/// What [`place`] takes, or with a mesh [`place_on_mesh`].
+pub struct PartInGrid {
+    pub surface: Surface,
+    /// Its own mesh, to compute on instead of the grid, which then only shows the density.
+    pub volume: Option<Volume>,
+    pub grid: Grid,
+    pub material: Material,
+    pub conditions: Vec<FaceCondition>,
+    /// Only for a grid.
+    pub chosen: Vec<Turn>,
+}
+
+pub struct Start {
+    pub parameters: Parameters,
+    pub from: Option<State>,
+    /// So many iterations are done with cubes twice as large, fewer if they converge there. If the part, its conditions
+    /// or the solver do not get along with these, the run goes on with the cubes of the grid. Needs a grid from
+    /// [`plan`](crate::place::plan) for it.
+    pub coarse: Option<usize>,
+}
+
+/// A part takes two steps before its first iteration, so that a cancel works in between. Each stage frees the one
+/// before.
+pub enum Stage {
+    Part(PartInGrid, Start),
+    Placed(Grid, Placed, Symmetry, Start),
+    PlacedOnMesh(Box<OnMesh>, Start),
+    Running(Box<Run>),
+    /// A step to the next stage ended with an error.
+    Failed,
+}
+
+pub struct OnMesh {
+    surface: Surface,
+    volume: Volume,
+    grid: Grid,
+    problem: Problem,
+}
+
+/// Where the values of the nodes are shown.
+enum View {
+    Nodes,
+    /// On a grid for a free mesh
+    Sampled(Box<Sampling>),
+    /// On the whole grid, of which only a share is computed
+    Unfolded(Grid, Symmetry),
+    /// On the grid with cubes half as large as those of the `coarse` one
+    Refined {
+        coarse: Grid,
+        view: Box<View>,
+    },
+}
+
+impl View {
+    fn of(grid: &Grid, symmetry: &Symmetry) -> Self {
+        if symmetry.is_halved() {
+            Self::Unfolded(*grid, symmetry.clone())
+        } else {
+            Self::Nodes
+        }
+    }
+
+    /// One value per node, or three of a vector.
+    fn read<const N: usize>(&self, values: &[[f64; N]], shown: &mut [[f32; N]]) -> Result<(), JobError> {
+        match self {
+            Self::Nodes => single(values.as_flattened(), shown.as_flattened_mut()),
+            Self::Sampled(sampling) => sampling.read(values, shown),
+            Self::Unfolded(grid, symmetry) => {
+                let mirrored = |mut value: [f64; N], axis: usize| {
+                    if N == 3 {
+                        value[axis] = -value[axis];
+                    }
+                    value
+                };
+                for (to, value) in shown.iter_mut().zip(symmetry.unfold(grid, values, mirrored)) {
+                    *to = value.map(|x| x as f32);
+                }
+            }
+            Self::Refined { coarse, view } => {
+                let mut there = try_vec([0.0; N], coarse.node_count())?;
+                view.read(values, &mut there)?;
+                refined::nodes(coarse.cells, &there, shown);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn single(from: &[f64], to: &mut [f32]) {
+    to.iter_mut().zip(from).for_each(|(to, x)| *to = *x as f32);
+}
+
+impl Stage {
+    /// For a problem without a part.
+    pub fn of(job: Optimization) -> Self {
+        Self::running(job, View::Nodes)
+    }
+
+    fn running(job: Optimization, view: View) -> Self {
+        Self::Running(Box::new(Run { job, view, finer: None }))
+    }
+
+    pub fn next(self, cx: &Context<'_>) -> Result<Self, JobError> {
+        cx.check_cancelled()?;
+        match self {
+            Self::Part(part, mut start) => {
+                let part = match start.coarse.take() {
+                    Some(iterations) => match Run::coarse(part, &start, iterations, cx)? {
+                        Ok(run) => return Ok(Self::Running(Box::new(run))),
+                        Err(part) => part,
+                    },
+                    None => part,
+                };
+                let PartInGrid {
+                    surface,
+                    volume,
+                    grid,
+                    material,
+                    conditions,
+                    chosen,
+                } = part;
+                if let Some(volume) = volume {
+                    let problem = place_on_mesh(&surface, &volume, material, &conditions, cx)?;
+                    let on_mesh = OnMesh {
+                        surface,
+                        volume,
+                        grid,
+                        problem,
+                    };
+                    return Ok(Self::PlacedOnMesh(Box::new(on_mesh), start));
+                }
+                let placed = place(&surface, &grid, material, &conditions, cx)?;
+                let symmetry = symmetry(&surface, &conditions, &chosen, cx)?;
+                Ok(Self::Placed(grid, placed, symmetry, start))
+            }
+            Self::Placed(grid, Placed { inside, problem }, symmetry, Start { parameters, from, .. }) => {
+                let job = Optimization::on_symmetric_grid(&grid, Some(inside), problem, &symmetry, parameters, from)?;
+                Ok(Self::running(job, View::of(&grid, &symmetry)))
+            }
+            Self::PlacedOnMesh(on_mesh, Start { parameters, from, .. }) => {
+                let OnMesh {
+                    surface,
+                    volume,
+                    grid,
+                    problem,
+                } = *on_mesh;
+                let job = Optimization::on_mesh(&volume.mesh, problem, parameters, from)?;
+                cx.check_cancelled()?;
+                let sampling = Sampling::new(&surface, volume, &grid, cx)?;
+                Ok(Self::running(job, View::Sampled(Box::new(sampling))))
+            }
+            Self::Running(..) => Ok(self),
+            Self::Failed => Err(JobError::BadInput("this run has failed before".into())),
+        }
+    }
+}
+
+/// A run from its first iteration on, seen as one on the cells and nodes that the page knows.
+pub struct Run {
+    job: Optimization,
+    view: View,
+    /// While the cubes are twice as large
+    finer: Option<Finer>,
+}
+
+struct Finer {
+    part: PartInGrid,
+    symmetry: Symmetry,
+    /// Of the whole run
+    parameters: Parameters,
+    /// With the large cubes
+    iterations: usize,
+    /// The large cubes that are computed, along x, y and z
+    computed: [usize; 3],
+}
+
+impl Run {
+    /// Gives the part back if the run has to begin with the cubes of its grid.
+    fn coarse(
+        part: PartInGrid,
+        start: &Start,
+        iterations: usize,
+        cx: &Context<'_>,
+    ) -> Result<Result<Self, PartInGrid>, JobError> {
+        let Start { parameters, from, .. } = start;
+        if part.volume.is_some() {
+            return bad("only a part in a grid of cubes can start with larger ones");
+        }
+        if !(1..parameters.max_iterations).contains(&iterations) {
+            return bad(format!(
+                "the start with larger cubes must take at least one iteration and leave at least one of the {}, not take {iterations}",
+                parameters.max_iterations
+            ));
+        }
+        let Some(coarse) = coarser(&part.grid, &part.chosen) else {
+            return bad("the grid cannot be divided into cubes twice as large: it has to be planned for it");
+        };
+        let symmetry = symmetry(&part.surface, &part.conditions, &part.chosen, cx)?;
+        let computed = symmetry.computed(coarse.cells);
+        let from = match from {
+            Some(state) if state.iterations >= iterations => return Ok(Err(part)),
+            Some(state) => match coarser_state(computed, state)? {
+                Some(state) => Some(state),
+                None => return Ok(Err(part)),
+            },
+            None => None,
+        };
+        let job = place(&part.surface, &coarse, part.material, &part.conditions, cx).and_then(|placed| {
+            Optimization::on_symmetric_grid(
+                &coarse,
+                Some(placed.inside),
+                placed.problem,
+                &symmetry,
+                *parameters,
+                from,
+            )
+        });
+        let job = match job {
+            Err(JobError::BadInput(_)) => return Ok(Err(part)),
+            job => job?,
+        };
+        let view = Box::new(View::of(&coarse, &symmetry));
+        Ok(Ok(Self {
+            job,
+            view: View::Refined { coarse, view },
+            finer: Some(Finer {
+                part,
+                symmetry,
+                parameters: *parameters,
+                iterations,
+                computed,
+            }),
+        }))
+    }
+
+    /// As [`Optimization::step`]. The first iteration with the small cubes is in one step with the change to them.
+    pub fn step(&mut self, cx: &Context<'_>) -> Result<Status, JobError> {
+        let Some(finer) = &self.finer else {
+            return self.job.step(cx);
+        };
+        let ended = |job: &Optimization| job.state().iterations >= finer.parameters.max_iterations;
+        let done = self.job.converged() || self.job.state().iterations >= finer.iterations;
+        if !done || ended(&self.job) {
+            match self.job.step(cx) {
+                Ok(Status::Done) if !ended(&self.job) => return Ok(Status::Running),
+                Err(JobError::BadInput(_) | JobError::NotConverged { .. }) => {}
+                status => return status,
+            }
+        }
+        let Finer { part, symmetry, .. } = finer;
+        let State { iterations, beta, .. } = *self.job.state();
+        let state = State {
+            design: self.per_cell(&self.job.state().design)?.into_owned(),
+            iterations,
+            beta,
+            contact: vec![],
+            asymptotes: self.per_cell(&self.job.state().asymptotes)?.into_owned(),
+        };
+        let Placed { inside, problem } = place(&part.surface, &part.grid, part.material, &part.conditions, cx)?;
+        let (inside, parameters) = (Some(inside), finer.parameters);
+        let job = Optimization::on_symmetric_grid(&part.grid, inside, problem, symmetry, parameters, Some(state))?;
+        self.view = View::of(&part.grid, symmetry);
+        self.job = job;
+        self.finer = None;
+        self.job.step(cx)
+    }
+
+    /// With the numbering of the cubes that are computed now.
+    pub fn job(&self) -> &Optimization {
+        &self.job
+    }
+
+    /// With the numbering of the cubes that are computed now.
+    pub fn job_mut(&mut self) -> &mut Optimization {
+        &mut self.job
+    }
+
+    /// A run that ended at its limit goes on with the next step.
+    pub fn set_max_iterations(&mut self, iterations: usize) {
+        if let Some(finer) = &mut self.finer {
+            finer.parameters.max_iterations = iterations;
+        }
+        self.job.set_max_iterations(iterations);
+    }
+
+    pub fn converged(&self) -> bool {
+        self.finer.is_none() && self.job.converged()
+    }
+
+    /// An array of the [`State`] with a value per cell, for the cells of the grid that the run ends with.
+    pub fn per_cell<'a>(&self, values: &'a [f64]) -> Result<Cow<'a, [f64]>, JobError> {
+        Ok(match &self.finer {
+            Some(finer) => Cow::Owned(refined::cells(finer.computed, values)?),
+            None => Cow::Borrowed(values),
+        })
+    }
+
+    /// Of the [`State`]. Empty for large cubes: which contacts hold has to be found again for the small ones.
+    pub fn contact(&self) -> &[bool] {
+        match &self.finer {
+            Some(_) => &[],
+            None => &self.job.state().contact,
+        }
+    }
+
+    /// Where the values are shown.
+    pub fn nodes(&self) -> usize {
+        match &self.view {
+            View::Nodes => self.job.physical().len(),
+            View::Sampled(sampling) => sampling.len(),
+            View::Unfolded(grid, _) => grid.node_count(),
+            View::Refined { coarse, .. } => refined::node_count(coarse.cells),
+        }
+    }
+
+    /// Of the nodes that are computed, one value each or three of a vector.
+    pub fn read<const N: usize>(&self, values: &[[f64; N]], shown: &mut [[f32; N]]) -> Result<(), JobError> {
+        self.view.read(values, shown)
+    }
+}
+
+/// For cubes twice as large, of which so many are computed. `None` if the design comes from the small ones.
+fn coarser_state(computed: [usize; 3], state: &State) -> Result<Option<State>, JobError> {
+    let design = refined::cells_back(computed, &state.design)?;
+    let asymptotes = refined::cells_back(computed, &state.asymptotes)?;
+    Ok(design.zip(asymptotes).map(|(design, asymptotes)| State {
+        design,
+        iterations: state.iterations,
+        beta: state.beta,
+        contact: vec![],
+        asymptotes,
+    }))
+}

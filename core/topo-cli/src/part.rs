@@ -1,0 +1,442 @@
+//! Own parts: the faces of a file, and a job file computed to an STL file. `docs/command-line.md` describes both.
+
+use serde::Deserialize;
+use std::error::Error;
+use std::path::Path;
+use topo_core::check::checksum;
+use topo_core::job::{Context, Job, Status};
+use topo_core::opt::Iteration;
+use topo_core::problem::{Aim, Material, Parameters, Zone};
+use topo_core::symmetry::Turn;
+use topo_geom::place::{FaceCondition, Per, plan, sampling_grid, turns};
+use topo_geom::run::{PartInGrid, Run, Stage, Start};
+use topo_geom::{Fitted, OpenFile, Part, Surface, body_fitted, iso_surface};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// The names are those of `OptimizePartSpec` in `interface/protocol.ts`, with faces instead of triangles.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JobFile {
+    /// Relative to the job file.
+    file: String,
+    /// Between the triangles of two faces, in degrees.
+    angle: f64,
+    /// Edge of the cubes. A mesh file has its own cells and none of these.
+    cell: Option<f64>,
+    material: MaterialEntry,
+    conditions: Vec<Entry>,
+    #[serde(default)]
+    symmetry: Vec<String>,
+    continuation: Option<ContinuationEntry>,
+    parameters: ParametersEntry,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaterialEntry {
+    young: f64,
+    poisson: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ContinuationEntry {
+    coarse_iterations: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ParametersEntry {
+    volume_fraction: f64,
+    penalty: f64,
+    epsilon: f64,
+    filter_radius: f64,
+    move_limit: f64,
+    beta_interval: usize,
+    beta_max: f64,
+    max_iterations: usize,
+    tolerance: f64,
+    most_compliance: Option<f64>,
+    conservatism: Option<f64>,
+    #[serde(default)]
+    bending_modes: bool,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PerEntry {
+    Total,
+    Area,
+}
+
+impl From<PerEntry> for Per {
+    fn from(per: PerEntry) -> Self {
+        match per {
+            PerEntry::Total => Self::Total,
+            PerEntry::Area => Self::Area,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AimEntry {
+    Any,
+    #[serde(untagged)]
+    Around {
+        normal: usize,
+        angle: f64,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum Entry {
+    Fixed {
+        faces: Vec<u32>,
+        components: [bool; 3],
+    },
+    Force {
+        faces: Vec<u32>,
+        force: [f64; 3],
+        per: PerEntry,
+        aim: Option<AimEntry>,
+    },
+    Output {
+        faces: Vec<u32>,
+        direction: [f64; 3],
+    },
+    Spring {
+        faces: Vec<u32>,
+        stiffness: [f64; 3],
+        per: PerEntry,
+    },
+    Bolt {
+        faces: Vec<u32>,
+        head: Option<f64>,
+        ends: [bool; 2],
+    },
+    Solid {
+        faces: Vec<u32>,
+        depth: f64,
+    },
+    Void {
+        faces: Vec<u32>,
+        depth: f64,
+    },
+}
+
+/// In the order of [`turns`].
+const SYMMETRIES: [&str; 12] = [
+    "x", "y", "z", "x=y", "x=-y", "y=z", "y=-z", "z=x", "z=-x", "turn-x", "turn-y", "turn-z",
+];
+
+fn read(path: &Path, cx: &Context<'_>) -> Result<Part> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut open = OpenFile::new(&path.to_string_lossy(), bytes)?;
+    while open.step(cx)? == Status::Running {}
+    open.take().ok_or_else(|| "the file has no part".into())
+}
+
+fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
+    let on = |faces: Vec<u32>| -> Result<Vec<u32>> {
+        if let Some(missing) = faces.iter().find(|f| !of_triangle.contains(f)) {
+            return Err(format!("the part has no face {missing} at this angle; `hexactine faces` lists them").into());
+        }
+        let all = (0..).zip(of_triangle);
+        Ok(all.filter(|(_, face)| faces.contains(face)).map(|(t, _)| t).collect())
+    };
+    let zone = |faces, depth, zone| -> Result<FaceCondition> {
+        Ok(FaceCondition::Zone {
+            triangles: on(faces)?,
+            depth,
+            zone,
+        })
+    };
+    Ok(match entry {
+        Entry::Fixed { faces, components } => FaceCondition::Fixed {
+            triangles: on(faces)?,
+            components,
+        },
+        Entry::Force { faces, force, per, aim } => FaceCondition::Force {
+            triangles: on(faces)?,
+            force,
+            per: per.into(),
+            aim: aim.map(|aim| match aim {
+                AimEntry::Any => Aim::Any,
+                AimEntry::Around { normal, angle } => Aim::Around { normal, angle },
+            }),
+        },
+        Entry::Output { faces, direction } => FaceCondition::Output {
+            triangles: on(faces)?,
+            direction,
+        },
+        Entry::Spring { faces, stiffness, per } => FaceCondition::Spring {
+            triangles: on(faces)?,
+            stiffness,
+            per: per.into(),
+        },
+        Entry::Bolt { faces, head, ends } => FaceCondition::Bolt {
+            triangles: on(faces)?,
+            head,
+            ends,
+        },
+        Entry::Solid { faces, depth } => zone(faces, depth, Zone::Solid)?,
+        Entry::Void { faces, depth } => zone(faces, depth, Zone::Void)?,
+    })
+}
+
+/// Hexahedra along the surface of a part, and the text of a file with them (Gmsh 2.2).
+pub fn mesh(path: &Path, size: f64, angle: f64, cx: &Context<'_>) -> Result<(String, Fitted)> {
+    let fitted = body_fitted(&read(path, cx)?, angle, size, cx)?;
+    let mesh = &fitted.part.volume.as_ref().ok_or("the part has no mesh")?.mesh;
+    let mut text = format!("$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n{}\n", mesh.points.len());
+    for (i, [x, y, z]) in (1..).zip(&mesh.points) {
+        text += &format!("{i} {x} {y} {z}\n");
+    }
+    text += &format!("$EndNodes\n$Elements\n{}\n", mesh.kinds.len());
+    for (i, cell) in (1..).zip(mesh.nodes.chunks(8)) {
+        let nodes: Vec<String> = cell.iter().map(|n| (n + 1).to_string()).collect();
+        text += &format!("{i} 5 2 1 1 {}\n", nodes.join(" "));
+    }
+    Ok((text + "$EndElements\n", fitted))
+}
+
+/// One line per face: its number, area, number of triangles and bounding box.
+pub fn faces(path: &Path, angle: f64, cx: &Context<'_>) -> Result<String> {
+    let part = read(path, cx)?;
+    let faces = part.faces(angle)?;
+    let mut boxes = vec![(0, [f64::MAX; 3], [f64::MIN; 3]); faces.areas.len()];
+    for (triangle, face) in part.surface.triangles.iter().zip(&faces.of_triangle) {
+        let (count, min, max) = &mut boxes[*face as usize];
+        *count += 1;
+        for p in triangle.map(|p| part.surface.points[p as usize]) {
+            *min = std::array::from_fn(|d| min[d].min(p[d]));
+            *max = std::array::from_fn(|d| max[d].max(p[d]));
+        }
+    }
+    let place = |p: &[f64; 3]| p.map(|x| format!("{x:10.3}")).join(" ");
+    let mut text = format!(
+        "face         area  triangles {:>32}   {:>32}\n",
+        "from x, y, z", "to x, y, z"
+    );
+    for (face, ((count, min, max), area)) in boxes.iter().zip(&faces.areas).enumerate() {
+        text += &format!("{face:4} {area:12.3} {count:10} {}   {}\n", place(min), place(max));
+    }
+    Ok(text)
+}
+
+pub struct Outcome {
+    /// Around everything from half density on, not yet cut where the part ends.
+    pub surface: Surface,
+    pub run: Box<Run>,
+}
+
+impl Outcome {
+    pub fn checksum(&self) -> u64 {
+        checksum(&self.run.job().state().design)
+    }
+}
+
+pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration)) -> Result<Outcome> {
+    let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file: JobFile = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let part = read(&path.parent().unwrap_or(Path::new("")).join(&file.file), cx)?;
+    let of_triangle = part.faces(file.angle)?.of_triangle;
+    let conditions = file.conditions.into_iter().map(|entry| condition(entry, &of_triangle));
+    let conditions = conditions.collect::<Result<Vec<_>>>()?;
+    let turn = |name: &String| {
+        let number = SYMMETRIES.iter().position(|s| s == name);
+        number
+            .map(|n| turns()[n])
+            .ok_or(format!("there is no symmetry {name:?}"))
+    };
+    let chosen = file
+        .symmetry
+        .iter()
+        .map(turn)
+        .collect::<std::result::Result<Vec<Turn>, _>>()?;
+    let coarse_start = file.continuation.is_some();
+    let grid = match (&part.volume, file.cell) {
+        (Some(volume), None) if chosen.is_empty() => sampling_grid(&part.surface, volume)?,
+        (None, Some(cell)) => plan(&part.surface, cell, &chosen, coarse_start, cx)?.grid,
+        (Some(_), _) => {
+            return Err("a mesh file is computed on its own cells: leave out \"cell\" and \"symmetry\"".into());
+        }
+        (None, None) => return Err("\"cell\", the edge of the cubes, is missing".into()),
+    };
+    let ParametersEntry {
+        volume_fraction,
+        penalty,
+        epsilon,
+        filter_radius,
+        move_limit,
+        beta_interval,
+        beta_max,
+        max_iterations,
+        tolerance,
+        most_compliance,
+        conservatism,
+        bending_modes,
+    } = file.parameters;
+    let start = Start {
+        parameters: Parameters {
+            volume_fraction,
+            penalty,
+            epsilon,
+            filter_radius,
+            move_limit,
+            beta_interval,
+            beta_max,
+            max_iterations,
+            tolerance,
+            most_compliance,
+            conservatism,
+            bending_modes,
+        },
+        from: None,
+        coarse: file.continuation.map(|c| c.coarse_iterations),
+    };
+    let part = PartInGrid {
+        surface: part.surface,
+        volume: part.volume,
+        grid,
+        material: Material {
+            young: file.material.young,
+            poisson: file.material.poisson,
+        },
+        conditions,
+        chosen,
+    };
+    let mut stage = Stage::Part(part, start);
+    let mut run = loop {
+        stage = match stage.next(cx)? {
+            Stage::Running(run) => break run,
+            next => next,
+        };
+    };
+    let mut shown = 0;
+    loop {
+        let status = run.step(cx)?;
+        // Bolts take some steps without an iteration.
+        if let Some(last) = run.job().last().filter(|i| i.number > shown) {
+            shown = last.number;
+            each(&last);
+        }
+        if status == Status::Done {
+            break;
+        }
+    }
+    let mut density = vec![0.0; grid.node_count()];
+    run.read(run.job().physical().as_chunks::<1>().0, density.as_chunks_mut::<1>().0)?;
+    // As `shownFrom` in `interface/protocol.ts`
+    let largest = density.iter().fold(0.0, |most: f32, x| most.max(*x));
+    let level = f64::from(largest / 2.0).min(0.5);
+    Ok(Outcome {
+        surface: iso_surface(&grid, &density, level, cx)?,
+        run,
+    })
+}
+
+/// Binary.
+pub fn stl(surface: &Surface) -> Vec<u8> {
+    let mut bytes = vec![0; 80];
+    bytes.extend((surface.triangles.len() as u32).to_le_bytes());
+    for triangle in &surface.triangles {
+        // Readers work out the normal themselves when it is zero.
+        bytes.extend([0; 12]);
+        for x in triangle.iter().flat_map(|p| surface.points[*p as usize]) {
+            bytes.extend((x as f32).to_le_bytes());
+        }
+        bytes.extend([0; 2]);
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use topo_core::job::CancelWord;
+    use topo_core::pool::NativePool;
+
+    fn with<T>(threads: usize, run: impl FnOnce(&Context<'_>) -> T) -> T {
+        let (pool, cancel) = (NativePool::new(threads).unwrap(), CancelWord::new());
+        run(&Context {
+            pool: &pool,
+            cancel: &cancel,
+            id: 1,
+        })
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(name)
+    }
+
+    /// Writes the job next to the others, so that its file is found, and says why it is refused.
+    fn refusal(name: &str, change: impl FnOnce(&mut serde_json::Value)) -> String {
+        let mut job = serde_json::from_slice(&std::fs::read(fixture("jobs/bracket.json")).unwrap()).unwrap();
+        change(&mut job);
+        job["file"] = fixture("geometry/bracket.stl").to_str().unwrap().into();
+        let path = std::env::temp_dir().join(format!("topo-{}-{name}.json", std::process::id()));
+        std::fs::write(&path, job.to_string()).unwrap();
+        let result = with(2, |cx| optimize(&path, cx, |_| ()));
+        std::fs::remove_file(&path).unwrap();
+        result.err().map_or(String::new(), |e| e.to_string())
+    }
+
+    #[test]
+    fn the_faces_of_the_bracket_are_listed() {
+        let text = with(2, |cx| faces(&fixture("geometry/bracket.stl"), 30.0, cx)).unwrap();
+        assert_eq!(text.lines().count(), 14, "{text}");
+    }
+
+    /// The browser tests compare the same jobs with the browser.
+    #[test]
+    fn a_job_ends_with_a_closed_surface_and_the_same_on_any_number_of_threads() {
+        let run = |threads| {
+            with(threads, |cx| {
+                let mut iterations = vec![];
+                let out = optimize(&fixture("jobs/bracket-symmetric.json"), cx, |i| iterations.push(*i)).unwrap();
+                (out.checksum(), stl(&out.surface), iterations)
+            })
+        };
+        let (checksum, file, iterations) = run(4);
+        assert_eq!(
+            iterations.iter().map(|i| i.number).collect::<Vec<_>>(),
+            (1..=20).collect::<Vec<_>>()
+        );
+        assert!(iterations[19].compliance < iterations[0].compliance);
+        let part = with(2, |cx| {
+            let mut open = OpenFile::new("result.stl", file.clone()).unwrap();
+            while open.step(cx).unwrap() == Status::Running {}
+            open.take().unwrap()
+        });
+        let volume = part.report.volume.expect("a closed surface");
+        // 40 % of the bracket, at most a cell more around it
+        assert!(volume > 0.3 * 64_905.75 && volume < 0.7 * 64_905.75, "{volume}");
+        assert_eq!(run(1), (checksum, file, iterations));
+    }
+
+    #[test]
+    fn a_job_that_cannot_be_meant_is_refused_by_name() {
+        let face = refusal("face", |job| job["conditions"][0]["faces"][0] = 99.into());
+        assert!(face.contains("no face 99"), "{face}");
+        let typo = refusal("typo", |job| job["parameters"]["moveLimits"] = 1.into());
+        assert!(typo.contains("moveLimits"), "{typo}");
+        let cell = refusal("cell", |job| job["cell"] = serde_json::Value::Null);
+        assert!(cell.contains("\"cell\""), "{cell}");
+        let symmetry = refusal("symmetry", |job| job["symmetry"] = serde_json::json!(["w"]));
+        assert!(symmetry.contains("\"w\""), "{symmetry}");
+    }
+
+    #[test]
+    fn a_force_may_point_anywhere_or_turn_in_a_plane() {
+        let aim = |text: &str| serde_json::from_str::<AimEntry>(text).unwrap();
+        assert!(matches!(aim("\"any\""), AimEntry::Any));
+        assert!(matches!(
+            aim("{\"normal\": 2, \"angle\": 15}"),
+            AimEntry::Around { normal: 2, .. }
+        ));
+    }
+}

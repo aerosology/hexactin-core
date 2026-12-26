@@ -1,0 +1,310 @@
+//! The method of moving asymptotes for the design of a mechanism, `mma_optimizer` in FEniTop's `optimize.py` (Svanberg,
+//! <https://doi.org/10.1002/nme.1620240207>).
+//!
+//! Each update minimizes a convex approximation of the goal under approximations of two limits, where every density has
+//! terms p / (high - x) + q / (x - low) of its own. For given multipliers of the limits the best density follows from a
+//! formula, so only the two multipliers are searched.
+
+use super::criteria::bounds;
+use crate::job::{JobError, try_vec};
+use crate::pool::Pool;
+use crate::problem::Zone;
+use crate::vector::{change, largest, sum, sums};
+
+/// The asymptotes start this far from a density, by the range of its bounds…
+const START: f64 = 0.5;
+/// …move away while it keeps its direction, come closer when it turns…
+const AWAY: f64 = 1.2;
+const CLOSER: f64 = 0.7;
+/// …and stay within these distances.
+const NEAREST: f64 = 0.002;
+const FARTHEST: f64 = 1.0;
+/// A density keeps this share of its distance to an asymptote.
+const KEPT: f64 = 0.1;
+/// Keeps the approximation of a goal that does not depend on a density convex.
+const CONVEX: f64 = 1e-6;
+/// The largest multiplier, for a goal with the mean derivative 1: from there on a limit is missed, as it must be when
+/// no design within the move limit meets it.
+const DEAREST: f64 = 1000.0;
+
+/// The arrays an update keeps for the next one: the design before, the one before that, and both asymptotes.
+pub const KEPT_ARRAYS: usize = 4;
+
+/// One value per cell in each slice.
+pub struct Update<'a> {
+    pub goal: &'a [f64],
+    /// Of the limited quantities, by their limits.
+    pub limited: [&'a [f64]; 2],
+    /// How far each is above its limit, by the limit.
+    pub excess: [f64; 2],
+    pub zones: &'a [Zone],
+    pub move_limit: f64,
+    /// From 1. The first two start new asymptotes.
+    pub iteration: usize,
+}
+
+struct Term {
+    x: f64,
+    low: f64,
+    high: f64,
+    from: f64,
+    to: f64,
+    /// Factors of 1 / (high - x) and 1 / (x - low), by the squares of these distances now: of the goal, then of the
+    /// limits.
+    p: [f64; 3],
+    q: [f64; 3],
+}
+
+impl Term {
+    fn best(&self, [a, b]: [f64; 2]) -> f64 {
+        let all = |[goal, first, second]: [f64; 3]| goal + a * first + b * second;
+        let up = (self.high - self.x) * all(self.p).sqrt();
+        let down = (self.x - self.low) * all(self.q).sqrt();
+        let best = (up * self.low + down * self.high) / (up + down);
+        let best = if best > self.from { best } else { self.from };
+        if best < self.to { best } else { self.to }
+    }
+
+    /// What the best density adds to both limited quantities, and its derivatives with respect to the multipliers: of
+    /// the first by the first, of the first by the second, and of the second by the second.
+    fn added(&self, multipliers: [f64; 2]) -> [f64; 5] {
+        let best = self.best(multipliers);
+        let (step, above, below) = (best - self.x, self.high - best, best - self.low);
+        let (up, down) = ((self.high - self.x) / above, (self.x - self.low) / below);
+        let [first, second] = [1, 2].map(|i| (self.p[i] * up - self.q[i] * down) * step);
+        if best <= self.from || best >= self.to {
+            return [first, second, 0.0, 0.0, 0.0];
+        }
+        let slope = |i: usize| self.p[i] * up * up - self.q[i] * down * down;
+        let bend = |i: usize| 2.0 * (self.p[i] * up * up / above + self.q[i] * down * down / below);
+        let bend = bend(0) + multipliers[0] * bend(1) + multipliers[1] * bend(2);
+        let [a, b] = [slope(1), slope(2)];
+        [first, second, -a * a / bend, -a * b / bend, -b * b / bend]
+    }
+}
+
+impl Update<'_> {
+    /// Returns the largest change. `kept` is empty before the first update.
+    pub fn apply(self, pool: &Pool, design: &mut [f64], kept: &mut Vec<f64>) -> Result<f64, JobError> {
+        let len = design.len();
+        if kept.is_empty() {
+            *kept = try_vec(0.0, KEPT_ARRAYS * len)?;
+        }
+        let (designs, asymptotes) = kept.split_at_mut(2 * len);
+        let (before, earlier) = designs.split_at_mut(len);
+        let (low, high) = asymptotes.split_at_mut(len);
+        self.move_asymptotes(pool, design, [before, earlier], [&mut *low, &mut *high]);
+
+        // The approximation compares the derivatives with plain numbers. With a mean derivative of 1 for the goal, and
+        // the same factor for the limits as the cells become more, neither units nor mesh matter.
+        let total = sum(pool, len, |piece| self.goal[piece].iter().map(|g| g.abs()).sum());
+        let count = len as f64;
+        let scale = if total > 0.0 && total < f64::INFINITY {
+            count / total
+        } else {
+            1.0
+        };
+        let term = |cell: usize| {
+            let (x, low, high) = (design[cell], low[cell], high[cell]);
+            let (least, most) = bounds(self.zones[cell]);
+            let step = self.move_limit * (most - least);
+            let larger = |a: f64, b: f64| if a > b { a } else { b };
+            let smaller = |a: f64, b: f64| if a < b { a } else { b };
+            let goal = scale * self.goal[cell];
+            let convex = 0.001 * goal.abs() + CONVEX / (high - low);
+            let [first, second] = self.limited.map(|d| count * d[cell]);
+            Term {
+                x,
+                low,
+                high,
+                from: larger(least, larger(low + KEPT * (x - low), x - step)),
+                to: smaller(most, smaller(high - KEPT * (high - x), x + step)),
+                p: [larger(goal, 0.0) + convex, larger(first, 0.0), larger(second, 0.0)],
+                q: [larger(-goal, 0.0) + convex, larger(-first, 0.0), larger(-second, 0.0)],
+            }
+        };
+        let multipliers = search(self.excess.map(|e| count * e), |multipliers| {
+            sums(pool, len, |piece| {
+                piece.fold([0.0; 5], |mut all, cell| {
+                    let added = term(cell).added(multipliers);
+                    all.iter_mut().zip(added).for_each(|(all, x)| *all += x);
+                    all
+                })
+            })
+        });
+        // The oldest design makes room for the new one.
+        change(pool, [&mut *earlier], |piece, [new]| {
+            for (cell, new) in piece.zip(new) {
+                *new = term(cell).best(multipliers);
+            }
+        });
+        Ok(largest(change(
+            pool,
+            [design, before, earlier],
+            |_, [x, before, earlier]| {
+                let mut most = 0.0;
+                for ((x, before), earlier) in x.iter_mut().zip(before).zip(earlier) {
+                    let new = *earlier;
+                    (*earlier, *before, *x) = (*before, *x, new);
+                    let step = (new - *before).abs();
+                    most = if step > most || step.is_nan() { step } else { most };
+                }
+                most
+            },
+        )))
+    }
+
+    fn move_asymptotes(&self, pool: &Pool, design: &[f64], [before, earlier]: [&[f64]; 2], both: [&mut [f64]; 2]) {
+        change(pool, both, |piece, [low, high]| {
+            for ((cell, low), high) in piece.zip(low).zip(high) {
+                let (least, most) = bounds(self.zones[cell]);
+                let (x, range) = (design[cell], most - least);
+                let away = |distance: f64| distance.clamp(NEAREST * range, FARTHEST * range);
+                let (below, above) = if self.iteration < 3 {
+                    (START * range, START * range)
+                } else {
+                    let turned = (x - before[cell]) * (before[cell] - earlier[cell]);
+                    let factor = match turned {
+                        t if t > 0.0 => AWAY,
+                        t if t < 0.0 => CLOSER,
+                        _ => 1.0,
+                    };
+                    let distance = |d: f64| away(factor * d);
+                    (distance(before[cell] - *low), distance(*high - before[cell]))
+                };
+                (*low, *high) = (x - below, x + above);
+            }
+        });
+    }
+}
+
+/// The multipliers at which both limits are met, or 0 where a limit does not matter, or [`DEAREST`] where it cannot be
+/// met. `added` gives the sums of [`Term::added`]. The more a multiplier, the less of its quantity there is, also when
+/// the first multiplier follows the second. So one search in the other finds them.
+fn search(excess: [f64; 2], added: impl Fn([f64; 2]) -> [f64; 5]) -> [f64; 2] {
+    let mut first = 1.0;
+    let second = root(1.0, |second| {
+        let mut at = [0.0; 5];
+        first = root(first, |first| {
+            at = added([first, second]);
+            (excess[0] + at[0], at[2])
+        });
+        let [_, more, by_first, by_both, by_second] = at;
+        let follows = first > 0.0 && first < DEAREST && by_first < 0.0;
+        let slope = by_second - if follows { by_both * by_both / by_first } else { 0.0 };
+        (excess[1] + more, slope)
+    });
+    [first, second]
+}
+
+/// Where a falling function gets 0, between 0 and [`DEAREST`], or the end where it comes closest. `at` gives value and
+/// slope and is called last for the place that is returned.
+fn root(start: f64, mut at: impl FnMut(f64) -> (f64, f64)) -> f64 {
+    // Beyond the ends until these have been tried.
+    let (mut low, mut high) = (-1.0, 2.0 * DEAREST);
+    let mut x = start;
+    let mut last = f64::INFINITY;
+    // Each step either is Newton's and at most half as long as the one before, or shrinks the interval.
+    for _ in 0..MOST_STEPS {
+        let (value, slope) = at(x);
+        if value > 0.0 {
+            low = x;
+        } else {
+            high = x;
+        }
+        if value == 0.0 || low == DEAREST || high == 0.0 || value.is_nan() {
+            break;
+        }
+        // Where nothing gives way, the slope is 0 and this ends at 0 or DEAREST.
+        let newton = (x + value / slope.abs()).clamp(0.0, DEAREST);
+        let next = if newton > low && newton < high && (newton - x).abs() <= 0.5 * last {
+            newton
+        } else {
+            0.5 * (low.max(0.0) + high.min(DEAREST))
+        };
+        last = (next - x).abs();
+        if last <= PRECISION * x || high - low <= PRECISION * high {
+            break;
+        }
+        x = next;
+    }
+    x
+}
+const MOST_STEPS: usize = 200;
+const PRECISION: f64 = 1e-12;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The best design for Σ weight / x with limits of Σ x and Σ cost · x follows from their multipliers 1 and 2.
+    const WEIGHTS: [f64; 5] = [0.2, 0.3, 0.45, 0.6, 0.9];
+    const COSTS: [f64; 5] = [1.0, 0.2, 0.7, 0.1, 0.5];
+
+    fn best() -> [f64; 5] {
+        std::array::from_fn(|i| (WEIGHTS[i] / (1.0 + 2.0 * COSTS[i])).sqrt())
+    }
+
+    fn optimized(scale: f64) -> Vec<f64> {
+        let total = |x: &[f64], cost: &[f64]| x.iter().zip(cost).map(|(x, c)| x * c).sum::<f64>();
+        let most = [total(&best(), &[1.0; 5]), total(&best(), &COSTS)];
+        let (mut design, mut kept) = (vec![0.5; 5], vec![]);
+        for iteration in 1..=60 {
+            let goal: Vec<f64> = design.iter().zip(WEIGHTS).map(|(x, w)| -scale * w / (x * x)).collect();
+            Update {
+                goal: &goal,
+                limited: [&[1.0 / most[0]; 5], &COSTS.map(|c| c / most[1])],
+                excess: [
+                    total(&design, &[1.0; 5]) / most[0] - 1.0,
+                    total(&design, &COSTS) / most[1] - 1.0,
+                ],
+                zones: &[Zone::Free; 5],
+                move_limit: 0.1,
+                iteration,
+            }
+            .apply(&Pool::new(), &mut design, &mut kept)
+            .unwrap();
+        }
+        design
+    }
+
+    #[test]
+    fn updates_run_to_the_best_design_whatever_the_size_of_the_goal() {
+        for scale in [1e-12, 1.0, 1e12] {
+            for (x, best) in optimized(scale).iter().zip(best()) {
+                assert!((x - best).abs() < 1e-6, "{scale}: {x} {best}");
+            }
+        }
+    }
+
+    fn update(start: f64, zone: Zone, excess: [f64; 2]) -> f64 {
+        let mut design = vec![start; 3];
+        let change = Update {
+            goal: &[-1.0; 3],
+            limited: [&[0.4; 3], &[0.4; 3]],
+            excess,
+            zones: &[zone; 3],
+            move_limit: 0.1,
+            iteration: 1,
+        }
+        .apply(&Pool::new(), &mut design, &mut vec![])
+        .unwrap();
+        assert!(change <= 0.1 && design.iter().all(|x| *x == design[0]), "{design:?}");
+        design[0]
+    }
+
+    #[test]
+    fn limits_and_zones_hold() {
+        let close = |x: f64, to: f64| assert!((x - to).abs() < 1e-12, "{x} instead of {to}");
+        // No limit matters, or one or both cannot be met.
+        close(update(0.5, Zone::Free, [-1.0, -1.0]), 0.6);
+        close(update(0.5, Zone::Free, [1.0, -1.0]), 0.4);
+        close(update(0.5, Zone::Free, [-1.0, 1.0]), 0.4);
+        close(update(0.5, Zone::Free, [1.0, 1.0]), 0.4);
+        // Zones have a smaller range, and the move limit is a share of it.
+        close(update(0.995, Zone::Solid, [1.0, 1.0]), 0.994);
+        close(update(0.005, Zone::Void, [-1.0, -1.0]), 0.006);
+        close(update(0.99, Zone::Solid, [1.0, 1.0]), 0.99);
+        close(update(0.0, Zone::Void, [1.0, 1.0]), 0.0);
+    }
+}

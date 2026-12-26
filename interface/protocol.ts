@@ -1,0 +1,540 @@
+/**
+ * The interface between a page and a compute core that runs in a worker: the messages, and what the jobs take and return. Nothing
+ * else passes between them. Arrays are moved, not copied, wherever the sender does not need them any more; no memory is shared.
+ * README.md describes the order of the messages.
+ */
+
+/** Rises with every change that a page or a core written for the number before would not understand. */
+export const INTERFACE = 1;
+
+export interface SystemCheckSpec {
+  readonly kind: 'system-check';
+  /** Grid cells along each edge of the cube: even, 4 to 256. */
+  readonly cells: number;
+  /** Tests only: a pool thread crashes in this iteration. */
+  readonly faultAt?: number;
+}
+
+export interface SystemCheckResult {
+  readonly kind: 'system-check';
+  readonly iterations: number;
+  readonly residual: number;
+  readonly center: number;
+  /** Of the whole solution: equal on every machine. */
+  readonly checksum: string;
+  readonly helped: number;
+}
+
+export interface SystemCheckProgress {
+  readonly fraction: number;
+  readonly iterations: number;
+}
+
+export type Vec3 = readonly [number, number, number];
+
+/** Triangles with shared points, counterclockwise seen from outside. */
+export interface Surface {
+  readonly points: Float64Array;
+  readonly triangles: Uint32Array;
+}
+
+/** The numbers of the faces change with the angle, so selections and loads refer to triangles. */
+export interface Faces {
+  readonly ofTriangle: Uint32Array;
+  readonly areas: Float64Array;
+  /** Two points per edge between two faces, and per open edge. */
+  readonly edges: Uint32Array;
+}
+
+export type LengthUnit = 'mm' | 'cm' | 'm' | 'in';
+
+/** Lists of edges have two points per edge. */
+export interface SurfaceReport {
+  readonly min: Vec3;
+  readonly max: Vec3;
+  readonly area: number;
+  /** Null unless the surface is closed and consistently oriented. */
+  readonly volume: number | null;
+  readonly bodies: number;
+  /** Always mm for STEP files, which are converted; otherwise a guess from the size. */
+  readonly unit: LengthUnit;
+  /** Triangles without an area, left out. */
+  readonly dropped: number;
+  /** Triangles turned to fit their neighbors. */
+  readonly turned: number;
+  /** With one triangle only. */
+  readonly openEdges: Uint32Array;
+  /** With more than two triangles. */
+  readonly crowdedEdges: Uint32Array;
+  /** With triangles facing opposite ways. */
+  readonly twistedEdges: Uint32Array;
+}
+
+/**
+ * The engine keeps the part until the next file is read. Run this and `group-faces` on an engine of their own, so that they never
+ * wait for a computation.
+ */
+export interface OpenFileSpec {
+  readonly kind: 'open-file';
+  readonly name: string;
+  /** Moved to the engine: empty afterwards. */
+  readonly bytes: ArrayBuffer;
+  /** As in `group-faces`; without effect on STEP files, which bring their faces. */
+  readonly angle: number;
+}
+
+export interface FreeMesh {
+  readonly points: Float64Array;
+  /** Nodes per cell: 4 a tetrahedron, 5 a pyramid, 6 a prism, 8 a hexahedron. */
+  readonly cellSizes: Uint32Array;
+  /** Cell after cell, each in the order of VTK. */
+  readonly nodes: Uint32Array;
+  readonly nodeOfPoint: Uint32Array;
+  readonly cellOfTriangle: Uint32Array;
+}
+
+export interface PartMesh {
+  readonly cells: FreeMesh;
+  readonly nodes: number;
+  /** Of all cells, also when the report has none. */
+  readonly volume: number;
+  /** About how many bytes an optimization on it takes. */
+  readonly memory: number;
+  /** Shows a density of the mesh in the whole part. */
+  readonly grid: GridSpec;
+}
+
+export interface OpenFileResult {
+  readonly kind: 'open-file';
+  readonly format: 'stl' | 'msh' | 'vtu' | 'vtk' | 'inp' | 'bdf' | 'step';
+  readonly surface: Surface;
+  readonly faces: Faces;
+  readonly report: SurfaceReport;
+  /** Bodies in a STEP file that could not be read. */
+  readonly lostBodies: number;
+  readonly mesh: PartMesh | null;
+}
+
+export interface OpenFileProgress {
+  readonly fraction: number;
+}
+
+/** Like `plan-grid` and `fit-mesh` it needs an open part, which a crash or cancel that replaced the engine loses; `bad-input` without one. */
+export interface GroupFacesSpec {
+  readonly kind: 'group-faces';
+  /** Neighbors belong together when their normals differ by less: degrees, above 0, at most 180. */
+  readonly angle: number;
+}
+
+export interface GroupFacesResult {
+  readonly kind: 'group-faces';
+  readonly faces: Faces;
+}
+
+/** Cells and nodes are numbered x first, then y, then z. A plane problem has one layer along z. */
+export interface GridSpec {
+  readonly cells: Vec3;
+  /** Of one cell. */
+  readonly size: Vec3;
+  /** The corner with the smallest coordinates. */
+  readonly origin: Vec3;
+}
+
+/** Includes its surface. */
+export interface Block {
+  readonly min: Vec3;
+  readonly max: Vec3;
+}
+
+/** Refused when it reaches nothing. */
+export type Condition =
+  /** Holds the chosen components. A plane problem fixes z everywhere. */
+  | { readonly type: 'fixed'; readonly blocks: readonly Block[]; readonly components: readonly [boolean, boolean, boolean] }
+  /** Force per area on the outer cell sides wholly in one of the blocks. */
+  | { readonly type: 'load'; readonly blocks: readonly Block[]; readonly traction: Vec3 }
+  /** Springs along x, y and z on such cell sides; the stiffness is that of all together. */
+  | { readonly type: 'spring'; readonly blocks: readonly Block[]; readonly stiffness: Vec3 }
+  /** Makes it a mechanism: the mean movement of such cell sides along `direction` is to become large. */
+  | { readonly type: 'output'; readonly blocks: readonly Block[]; readonly direction: Vec3 }
+  /** Cells with their center in the blocks. */
+  | { readonly type: 'solid' | 'void'; readonly blocks: readonly Block[] };
+
+export interface OptimizeParameters {
+  readonly volumeFraction: number;
+  readonly penalty: number;
+  /** Stiffness of the void relative to the material. */
+  readonly epsilon: number;
+  /** A length. */
+  readonly filterRadius: number;
+  readonly moveLimit: number;
+  /** β starts at 1 and doubles every so many iterations below `betaMax`. */
+  readonly betaInterval: number;
+  readonly betaMax: number;
+  /** Counted from the very first iteration, also after going on. */
+  readonly maxIterations: number;
+  /** Largest change of a cell density at which it counts as converged. */
+  readonly tolerance: number;
+  /** For mechanisms only: the most compliance, forces times their movement. */
+  readonly mostCompliance?: number;
+  /** With forces of uncertain direction and only there, 0 to 1: weight of the scatter of the compliance beside its mean. */
+  readonly conservatism?: number;
+  /**
+   * Off when left out. Needs `mesh`. Its hexahedra get displacements of their own to bend with (incompatible modes): one or two of them
+   * through a thin wall are then more accurate than eight without. Other kinds of cells stay as they are.
+   */
+  readonly bendingModes?: boolean;
+}
+
+/** Mesh refinement continuation: the design found with large cells is the start for the small ones. */
+export interface MeshContinuation {
+  /**
+   * So many iterations, at least 1 and fewer than `maxIterations`, are computed with cells twice as large, or until they converge
+   * there. Densities, design and deformation are those of the whole fine grid at any time. Where the part, its conditions or the
+   * solver do not get along with the large cells, the run goes on with the small ones.
+   */
+  readonly coarseIterations: number;
+}
+
+/** What a later run needs to go on from here. */
+export interface DesignState {
+  /** One per computed cell: a symmetric part may need only a share of its grid. */
+  readonly design: Float64Array;
+  readonly iterations: number;
+  readonly beta: number;
+  /** Whether the part pushes on heads and nuts of bolts, 1 or 0 for each piece. Found anew when empty. */
+  readonly contact?: Uint8Array;
+  /** What the optimizer of a mechanism remembers, four values per cell. */
+  readonly asymptotes?: Float64Array;
+}
+
+/**
+ * In the order of the core: mirror planes normal to an axis, mirror planes between two axes, turns by 90°; all through the middle
+ * of the part.
+ */
+export const SYMMETRIES = ['x', 'y', 'z', 'x=y', 'x=-y', 'y=z', 'y=-z', 'z=x', 'z=-x', 'turn-x', 'turn-y', 'turn-z'] as const;
+export type Symmetry = (typeof SYMMETRIES)[number];
+
+/** Lays a grid of cubes around the open part, which must be closed. */
+export interface PlanGridSpec {
+  readonly kind: 'plan-grid';
+  /** In the length of the file. */
+  readonly cellSize: number;
+  /** The grid falls onto itself under these. */
+  readonly symmetry: readonly Symmetry[];
+  /** For a run with `continuation`: the grid can then be divided into cells twice as large. */
+  readonly continuation?: boolean;
+}
+
+export interface PlanGridResult {
+  readonly kind: 'plan-grid';
+  readonly grid: GridSpec;
+  readonly cells: number;
+  /** Triangles behind which the part is thinner than three cells, and the nearly as thin ones connected to them. */
+  readonly thin: Uint32Array;
+}
+
+/**
+ * Makes hexahedra that follow the faces of the open part. Not every part has such a mesh; `bad-input` says why. It is meant to be
+ * computed with `bendingModes`.
+ */
+export interface FitMeshSpec {
+  readonly kind: 'fit-mesh';
+  /** In the length of the file. */
+  readonly cellSize: number;
+  /** As in `group-faces`. */
+  readonly angle: number;
+}
+
+export interface FitMeshResult {
+  readonly kind: 'fit-mesh';
+  /**
+   * That of the mesh, for `optimize-part`: two triangles after one another for each side of a cell. Its flat sides differ a little from
+   * the round faces of the part.
+   */
+  readonly surface: Surface;
+  readonly mesh: PartMesh;
+  /** For each triangle of `surface` the one of the part that it lies on: conditions refer to the triangles of `surface`. */
+  readonly liesOn: Uint32Array;
+  /** The smallest scaled Jacobian: 1 is a right angle in every corner, 0 a flat one. */
+  readonly worst: number;
+  /** Share of the surface of the part in faces narrower than a cell, which the mesh leaves out. */
+  readonly leftOut: number;
+}
+
+/**
+ * Where a force of uncertain direction points; its size stays. Around an axis, 0 to 2 for x to z, its angle to `force` is normally
+ * distributed, and ± `angle` degrees, at most 90, are two standard deviations.
+ */
+export type Aim = 'any' | { readonly normal: number; readonly angle: number };
+
+/**
+ * Refers to triangles, which outlast a new angle between faces; refused without any. `per`: the value is for all of them together
+ * or per area.
+ */
+export type FaceCondition =
+  | { readonly type: 'fixed'; readonly triangles: Uint32Array; readonly components: readonly [boolean, boolean, boolean] }
+  | { readonly type: 'force'; readonly triangles: Uint32Array; readonly force: Vec3; readonly per: 'total' | 'area'; readonly aim?: Aim }
+  /** Makes the part a mechanism: the mean movement along `direction`, a unit vector, is to become large. */
+  | { readonly type: 'output'; readonly triangles: Uint32Array; readonly direction: Vec3 }
+  /** Springs against the ground along x, y and z, zero or more: force per length, or that per area. */
+  | { readonly type: 'spring'; readonly triangles: Uint32Array; readonly stiffness: Vec3; readonly per: 'total' | 'area' }
+  /**
+   * Loose bolts through round holes along x, y or z, whose walls the triangles are: head and nut only push, on the flat face
+   * around the end or in its countersink. `head` is their diameter; null: twice that of the hole or the width of its countersink.
+   * `ends`: whether something pushes at the end with the smaller coordinate and at the other.
+   */
+  | { readonly type: 'bolt'; readonly triangles: Uint32Array; readonly head: number | null; readonly ends: readonly [boolean, boolean] }
+  /** What lies at most `depth` away from the triangles stays solid or void. */
+  | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number };
+
+/**
+ * Like `optimize`. The volume fraction refers to the part; densities and design cover the whole grid, 0 outside of the part. With
+ * `mesh` the design has a value per cell of that mesh, and the densities are read off at the nodes of the grid.
+ *
+ * No unit is assumed: force, material and stiffness have to fit the length of the surface.
+ */
+export interface OptimizePartSpec {
+  readonly kind: 'optimize-part';
+  /** This job may run on another engine than the one with the open part. */
+  readonly surface: Surface;
+  /** From `plan-grid` with the same `symmetry`, or with `mesh` from `open-file` or `fit-mesh`. */
+  readonly grid: GridSpec;
+  readonly mesh?: FreeMesh;
+  readonly material: OptimizeSpec['material'];
+  readonly conditions: readonly FaceCondition[];
+  /** Needs a grid. Mirror planes that loads and supports share halve what is computed. */
+  readonly symmetry?: readonly Symmetry[];
+  /** Needs a grid planned for it. Changes the result a little; the compliance jumps where the cells change. */
+  readonly continuation?: MeshContinuation;
+  readonly parameters: OptimizeParameters;
+  readonly from?: DesignState;
+}
+
+/** The engine keeps it for `resume` until the next one, a cancel, an error or a crash. */
+export interface OptimizeSpec {
+  readonly kind: 'optimize';
+  readonly grid: GridSpec;
+  readonly material: { readonly young: number; readonly poisson: number };
+  readonly conditions: readonly Condition[];
+  readonly parameters: OptimizeParameters;
+  /** Equal to the uninterrupted run up to the tolerance of the solver. */
+  readonly from?: DesignState;
+}
+
+/**
+ * Goes on with the run the engine still has, bit for bit like the uninterrupted one; `bad-input` without one. At a limit already
+ * reached it ends without iterations.
+ */
+export interface ResumeSpec {
+  readonly kind: 'resume';
+  readonly maxIterations: number;
+}
+
+/** Compliance and volume are those of the design the iteration started with, `change` is at its end. */
+export interface Iteration {
+  readonly number: number;
+  readonly compliance: number;
+  /** How far the output of a mechanism moves; several outputs add up. */
+  readonly output?: number;
+  readonly volume: number;
+  readonly change: number;
+  readonly beta: number;
+  readonly solverIterations: number;
+}
+
+export interface OptimizeProgress {
+  /** Since the last report; none while a part is still being placed. */
+  readonly iterations: readonly Iteration[];
+  /**
+   * Physical densities, one per node, of the last of these iterations; null without one, and while the page still reads the ones
+   * before.
+   */
+  readonly density: Float32Array | null;
+}
+
+/**
+ * The density from which on material is shown, saved and solid. At the start nothing is dense yet: then half of the largest
+ * value.
+ */
+export function shownFrom(density: Float32Array): number {
+  let largest = 0;
+  for (const value of density) if (value > largest) largest = value;
+  return Math.min(0.5, largest / 2);
+}
+
+/** Of the part as it is saved, solid from `shownFrom` on, at the nodes of the densities, in the units of the problem. */
+export interface Deformation {
+  /** Von Mises. */
+  readonly stress: Float32Array;
+  /** x, y, z of each node. */
+  readonly displacement: Float32Array;
+  /** Of a mechanism: the movement of its output. Older projects lack it. */
+  readonly output?: number;
+}
+
+export interface OptimizeResult {
+  /** Also after a `resume`. */
+  readonly kind: 'optimize';
+  readonly ended: 'converged' | 'max-iterations' | 'stopped';
+  readonly iterations: readonly Iteration[];
+  /** Physical densities, one per node, of the last iteration. */
+  readonly density: Float32Array;
+  /** `not-carried`: the solid part is in pieces, or a load acts beside it. */
+  readonly deformation: Deformation | 'not-carried' | 'no-memory';
+  readonly state: DesignState;
+}
+
+/**
+ * Makes a file of the surface around the dense parts, cut where the part ends, in millimeters. Bodies that join no force with a
+ * support, or of a mechanism also with what it moves, are left out.
+ */
+export interface SaveResultSpec {
+  readonly kind: 'save-result';
+  readonly format: 'stl' | 'step';
+  /** Closed. For an example the sides of its box. */
+  readonly surface: Surface;
+  readonly grid: GridSpec;
+  readonly density: Float32Array;
+  readonly level: number;
+  /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */
+  readonly deviation: number;
+  /** Triangles with a support, and with a force. Without any of either kind no body is left out. */
+  readonly held: Uint32Array;
+  readonly loaded: Uint32Array;
+  /** The triangles of each effector. A body has to reach one of them as well, and each has to be reached. */
+  readonly moved: readonly Uint32Array[];
+  /** For the format `step`, the original STEP file: what is left of its faces is then exact. Moved to the engine. */
+  readonly bytes?: ArrayBuffer;
+}
+
+export interface SaveResultResult {
+  readonly kind: 'save-result';
+  readonly bytes: Uint8Array;
+  /** Flat faces left of the surface of the result, and triangles of the part. */
+  readonly faces: { readonly ofResult: number; readonly ofPart: number };
+  readonly volume: number;
+  readonly bodies: number;
+  readonly loose: number;
+  /** False: the bodies do not join all that they have to, and none was left out. */
+  readonly joined: boolean;
+}
+
+export interface SaveResultProgress {
+  readonly fraction: number;
+}
+
+/** `bad-input` with the reason when a hole is not round, along x, y or z, or cannot hold a bolt. */
+export interface FindHolesSpec {
+  readonly kind: 'find-holes';
+  readonly surface: Surface;
+  readonly triangles: Uint32Array;
+}
+
+/** Where a hole that widens at its end is widest. */
+export interface Rim {
+  readonly radius: number;
+  readonly at: number;
+}
+
+/** In the length of the file. */
+export interface Hole {
+  readonly axis: 0 | 1 | 2;
+  readonly center: Vec3;
+  readonly radius: number;
+  /** Along the axis, the smaller coordinate first. */
+  readonly ends: readonly [number, number];
+  /** Where an end does not widen, the end of the wall. */
+  readonly rims: readonly [Rim, Rim];
+  /** Whether a flat face for a head or a nut lies around each rim. */
+  readonly flat: readonly [boolean, boolean];
+  readonly cones: readonly [boolean, boolean];
+}
+
+export interface FindHolesResult {
+  readonly kind: 'find-holes';
+  readonly holes: readonly Hole[];
+}
+
+/** `bad-input` as for `optimize-part`. */
+export interface FindSymmetrySpec {
+  readonly kind: 'find-symmetry';
+  readonly surface: Surface;
+  readonly conditions: readonly FaceCondition[];
+}
+
+export interface FindSymmetryResult {
+  readonly kind: 'find-symmetry';
+  /** Of the shape; `loaded`: the loads and supports have it as well. Zones do not count. */
+  readonly found: readonly { readonly symmetry: Symmetry; readonly loaded: boolean }[];
+}
+
+/** A new kind of job needs a line here and a case in `jobs.ts`. */
+export interface Jobs {
+  readonly 'system-check': { readonly spec: SystemCheckSpec; readonly progress: SystemCheckProgress; readonly result: SystemCheckResult };
+  readonly 'open-file': { readonly spec: OpenFileSpec; readonly progress: OpenFileProgress; readonly result: OpenFileResult };
+  readonly 'group-faces': { readonly spec: GroupFacesSpec; readonly progress: never; readonly result: GroupFacesResult };
+  readonly 'plan-grid': { readonly spec: PlanGridSpec; readonly progress: never; readonly result: PlanGridResult };
+  readonly 'fit-mesh': { readonly spec: FitMeshSpec; readonly progress: never; readonly result: FitMeshResult };
+  readonly 'find-holes': { readonly spec: FindHolesSpec; readonly progress: never; readonly result: FindHolesResult };
+  readonly 'find-symmetry': { readonly spec: FindSymmetrySpec; readonly progress: never; readonly result: FindSymmetryResult };
+  readonly optimize: { readonly spec: OptimizeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
+  readonly 'optimize-part': { readonly spec: OptimizePartSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
+  readonly 'save-result': { readonly spec: SaveResultSpec; readonly progress: SaveResultProgress; readonly result: SaveResultResult };
+  readonly resume: { readonly spec: ResumeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
+}
+export type JobKind = keyof Jobs;
+export type JobSpec<K extends JobKind = JobKind> = Jobs[K]['spec'];
+export type JobProgress<K extends JobKind = JobKind> = Jobs[K]['progress'];
+export type JobResult<K extends JobKind = JobKind> = Jobs[K]['result'];
+
+export type IssueCode =
+  | 'cancelled'
+  | 'bad-input'
+  | 'out-of-memory'
+  | 'not-converged'
+  | 'busy'
+  | 'crashed'
+  /** The engine or a library it needs could not be loaded. */
+  | 'unavailable';
+
+export interface Issue {
+  readonly code: IssueCode;
+  readonly message: string;
+}
+
+export interface Capabilities {
+  /** Of the core. */
+  readonly name: string;
+  readonly version: string;
+  readonly license: string;
+  /** Where the source code of this version is. */
+  readonly source: string;
+  readonly build: 'threaded' | 'single';
+  readonly threads: number;
+  /** Logical processors of the computer. */
+  readonly cores: number;
+  readonly note?: string;
+}
+
+export type JobId = number;
+
+export type ToEngine =
+  /** First and once. `single`: one thread, also where more are possible. */
+  | { readonly type: 'init'; readonly build?: 'single'; readonly threads?: number }
+  | { readonly type: 'start'; readonly id: JobId; readonly spec: JobSpec }
+  | { readonly type: 'cancel'; readonly id: JobId }
+  /**
+   * Ends an optimization after the running iteration with a `done`, at the earliest after its first one. Other jobs ignore it.
+   */
+  | { readonly type: 'stop'; readonly id: JobId }
+  /** The page took the last density of the job. Until then the core sends null instead of the next one, so none pile up. */
+  | { readonly type: 'density-read'; readonly id: JobId };
+
+/** Each job ends with exactly one `done` or `failed`, or with a `fatal` of the whole engine. */
+export type FromEngine =
+  | { readonly type: 'ready'; readonly interface: number; readonly capabilities: Capabilities }
+  | { readonly type: 'progress'; readonly id: JobId; readonly progress: JobProgress }
+  | { readonly type: 'done'; readonly id: JobId; readonly result: JobResult; readonly ms: number }
+  | { readonly type: 'failed'; readonly id: JobId; readonly issue: Issue }
+  /** The page replaces the engine. */
+  | { readonly type: 'fatal'; readonly message: string };

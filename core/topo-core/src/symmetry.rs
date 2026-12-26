@@ -1,0 +1,353 @@
+//! Designs that look the same after a mirroring or a quarter turn about the middle of their grid. Where the loads and
+//! supports do as well, only half of the grid needs to be computed.
+
+use crate::discretization::{Grid, number, place};
+use crate::job::{JobError, room_for, try_vec};
+use crate::problem::{Contact, FaceSpring, Problem, Zone};
+
+/// A map of space that lays a box of cubes over itself and leaves its middle where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Turn {
+    /// Which coordinate of a place becomes x, y and z of its image…
+    from: [usize; 3],
+    /// …and whether it is mirrored on the way.
+    flip: [bool; 3],
+}
+
+impl Turn {
+    const SAME: Self = Self {
+        from: [0, 1, 2],
+        flip: [false; 3],
+    };
+
+    pub fn mirror(axis: usize) -> Self {
+        let mut turn = Self::SAME;
+        turn.flip[axis] = true;
+        turn
+    }
+
+    /// Across the plane in which the coordinates along the two axes are equal, or with `opposite` in which one is minus
+    /// the other.
+    pub fn diagonal([a, b]: [usize; 2], opposite: bool) -> Self {
+        let mut turn = Self::SAME;
+        turn.from.swap(a, b);
+        (turn.flip[a], turn.flip[b]) = (opposite, opposite);
+        turn
+    }
+
+    pub fn quarter(axis: usize) -> Self {
+        let [a, b] = [(axis + 1) % 3, (axis + 2) % 3];
+        let mut turn = Self::diagonal([a, b], false);
+        turn.flip[a] = true;
+        turn
+    }
+
+    fn then(self, next: Self) -> Self {
+        Self {
+            from: next.from.map(|d| self.from[d]),
+            flip: std::array::from_fn(|d| next.flip[d] != self.flip[next.from[d]]),
+        }
+    }
+
+    /// The image of a vector, or of a place seen from the middle.
+    pub fn vector(self, v: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|d| {
+            if self.flip[d] {
+                -v[self.from[d]]
+            } else {
+                v[self.from[d]]
+            }
+        })
+    }
+
+    /// The image of a value per axis, whichever way that points.
+    pub fn along_axes<T: Copy>(self, values: [T; 3]) -> [T; 3] {
+        self.from.map(|d| values[d])
+    }
+
+    /// The axis onto which `axis` falls, and whether it then points the other way.
+    pub fn axis(self, axis: usize) -> (usize, bool) {
+        let to = (0..3).find(|d| self.from[*d] == axis).unwrap_or(axis);
+        (to, self.flip[to])
+    }
+
+    /// Of a cell or node among `count` of them along x, y and z.
+    fn place(self, count: [usize; 3], at: [usize; 3]) -> [usize; 3] {
+        std::array::from_fn(|d| {
+            let i = at[self.from[d]];
+            if self.flip[d] { count[d] - 1 - i } else { i }
+        })
+    }
+
+    pub fn keeps_box(self, equal: impl Fn(usize, usize) -> bool) -> bool {
+        (0..3).all(|d| self.from[d] == d || equal(d, self.from[d]))
+    }
+}
+
+/// What a design shall look the same after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Symmetry {
+    /// All that the chosen turns make when they follow one another.
+    turns: Vec<Turn>,
+    /// The axes along which only the half with the smaller coordinates is computed.
+    halved: [bool; 3],
+}
+
+impl Symmetry {
+    /// `halved` may hold only for a chosen mirroring that loads and supports share.
+    pub fn new(chosen: &[Turn], halved: [bool; 3]) -> Self {
+        let mut turns = vec![Turn::SAME];
+        let mut next = 0;
+        while next < turns.len() {
+            for turn in chosen {
+                let more = turns[next].then(*turn);
+                if !turns.contains(&more) {
+                    turns.push(more);
+                }
+            }
+            next += 1;
+        }
+        let halved = [0, 1, 2].map(|d| halved[d] && chosen.contains(&Turn::mirror(d)));
+        Self { turns, halved }
+    }
+
+    /// How often the whole has what is computed.
+    pub(crate) fn copies(&self) -> usize {
+        1 << self.halved.iter().filter(|h| **h).count()
+    }
+
+    pub(crate) fn halved(&self) -> [bool; 3] {
+        self.halved
+    }
+
+    pub fn is_halved(&self) -> bool {
+        self.copies() > 1
+    }
+
+    fn check(&self, grid: &Grid) -> Result<(), JobError> {
+        let equal = |a: usize, b: usize| grid.cells[a] == grid.cells[b] && grid.size[a] == grid.size[b];
+        if !self.turns.iter().all(|turn| turn.keeps_box(equal)) {
+            return Err(JobError::BadInput(
+                "a design with this symmetry needs as many cells in one direction as in the other".into(),
+            ));
+        }
+        if (0..3).any(|d| self.halved[d] && !grid.cells[d].is_multiple_of(2)) {
+            return Err(JobError::BadInput(
+                "a grid that is computed by half needs an even number of cells".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The half, quarter or eighth of the problem that is computed. What two halves have in common only nearly, because
+    /// the triangles of a surface differ, becomes their mean.
+    pub(crate) fn reduce(
+        &self,
+        grid: &Grid,
+        inside: &mut Vec<[f32; 8]>,
+        problem: &mut Problem,
+    ) -> Result<Grid, JobError> {
+        self.check(grid)?;
+        // A zone counts for all its images, solid before void.
+        let orbits = orbits(&self.turns, grid.cells, grid.cells)?;
+        let mut zones = try_vec(Zone::Free, orbits.len())?;
+        for (first, zone) in orbits.iter().zip(&problem.zones) {
+            let all = &mut zones[*first as usize];
+            if *all != Zone::Solid && *zone != Zone::Free {
+                *all = *zone;
+            }
+        }
+        for (first, zone) in orbits.iter().zip(&mut problem.zones) {
+            *zone = zones[*first as usize];
+        }
+        let mut half = *grid;
+        if self.halved.contains(&true) && !problem.turning.is_empty() {
+            return Err(JobError::BadInput(
+                "forces of uncertain direction need the whole grid".into(),
+            ));
+        }
+        for axis in (0..3).filter(|d| self.halved[*d]) {
+            half = halve(&half, axis, inside, problem)?;
+        }
+        Ok(half)
+    }
+
+    /// For each computed cell, the first one that must have the same density; empty if no two of them must.
+    pub(crate) fn orbits(&self, grid: &Grid) -> Result<Vec<u32>, JobError> {
+        if self.turns.len() == self.copies() {
+            return Ok(vec![]);
+        }
+        orbits(&self.turns, grid.cells, self.computed(grid.cells))
+    }
+
+    /// How many of the cells of a grid are computed, along x, y and z.
+    pub fn computed(&self, cells: [usize; 3]) -> [usize; 3] {
+        std::array::from_fn(|d| if self.halved[d] { cells[d] / 2 } else { cells[d] })
+    }
+
+    /// From the computed nodes to all nodes of the whole grid. `mirrored` gives the value on the other side of a plane
+    /// normal to an axis.
+    pub fn unfold<'a, T: Copy>(
+        &self,
+        grid: &Grid,
+        values: &'a [T],
+        mirrored: impl Fn(T, usize) -> T + 'a,
+    ) -> impl Iterator<Item = T> + 'a {
+        let halved = self.halved;
+        let count = grid.cells.map(|c| c + 1);
+        let computed = self.computed(grid.cells).map(|c| c + 1);
+        (0..grid.node_count()).map(move |node| {
+            let mut at = place(count, node);
+            let mut beyond = [false; 3];
+            for d in 0..3 {
+                beyond[d] = halved[d] && at[d] >= computed[d];
+                at[d] = if beyond[d] { count[d] - 1 - at[d] } else { at[d] };
+            }
+            let value = values[number(computed, at)];
+            (0..3).filter(|d| beyond[*d]).fold(value, &mirrored)
+        })
+    }
+}
+
+/// For each of the `computed` cells at the low end of `cells`, the first one onto which one of the turns lays it.
+fn orbits(turns: &[Turn], cells: [usize; 3], computed: [usize; 3]) -> Result<Vec<u32>, JobError> {
+    let mut first = try_vec(0, computed.iter().product())?;
+    for (cell, first) in first.iter_mut().enumerate() {
+        let images = turns.iter().map(|turn| {
+            let mut at = turn.place(cells, place(computed, cell));
+            for d in 0..3 {
+                if at[d] >= computed[d] {
+                    at[d] = cells[d] - 1 - at[d];
+                }
+            }
+            number(computed, at) as u32
+        });
+        *first = images.fold(cell as u32, u32::min);
+    }
+    Ok(first)
+}
+
+/// Gives all cells with the same first one their mean value.
+pub(crate) fn average(orbits: &[u32], values: &mut [f64]) -> Result<(), JobError> {
+    let mut sums = try_vec((0.0, 0u32), values.len())?;
+    for (first, value) in orbits.iter().zip(&*values) {
+        let (sum, count) = &mut sums[*first as usize];
+        *sum += value;
+        *count += 1;
+    }
+    for (first, value) in orbits.iter().zip(values) {
+        let (sum, count) = sums[*first as usize];
+        *value = sum / f64::from(count);
+    }
+    Ok(())
+}
+
+/// Leaves the half with the smaller coordinates along `axis`. On the plane between both, a node carries half of its load
+/// and cannot leave the plane.
+fn halve(grid: &Grid, axis: usize, inside: &mut Vec<[f32; 8]>, problem: &mut Problem) -> Result<Grid, JobError> {
+    let mut half = *grid;
+    half.cells[axis] /= 2;
+    let cells = half.cells;
+    let mirror = Turn::mirror(axis);
+    let whole = |at: [usize; 3]| (number(grid.cells, at), number(grid.cells, mirror.place(grid.cells, at)));
+
+    if !inside.is_empty() {
+        let mut shares = room_for(half.cell_count())?;
+        shares.extend((0..half.cell_count()).map(|cell| {
+            let (own, other) = whole(place(cells, cell));
+            std::array::from_fn(|eighth| 0.5 * (inside[own][eighth] + inside[other][eighth ^ 1 << axis]))
+        }));
+        *inside = shares;
+    }
+    let mut zones = room_for(half.cell_count())?;
+    zones.extend((0..half.cell_count()).map(|cell| problem.zones[whole(place(cells, cell)).0]));
+    problem.zones = zones;
+
+    let (count, all) = (cells.map(|c| c + 1), grid.cells.map(|c| c + 1));
+    let nodes = half.node_count();
+    // A load, or the weights of an output
+    let halved = |values: &[f64]| -> Result<Vec<f64>, JobError> {
+        let values = values.as_chunks::<3>().0;
+        let mut half = try_vec([0.0; 3], if values.is_empty() { 0 } else { nodes })?;
+        for (node, half) in half.iter_mut().enumerate() {
+            let at = place(count, node);
+            let (own, other) = (number(all, at), number(all, mirror.place(all, at)));
+            let images = mirror.vector(values[other]);
+            // On the plane both are the same node, of which this half has one half.
+            let share = if at[axis] == cells[axis] { 0.25 } else { 0.5 };
+            *half = std::array::from_fn(|c| share * (values[own][c] + images[c]));
+        }
+        Ok(half.into_flattened())
+    };
+    problem.load = halved(&problem.load)?;
+    problem.output = halved(&problem.output)?;
+    let mut fixed = try_vec([false; 3], nodes)?;
+    let mut springs = try_vec([0.0; 3], if problem.springs.is_empty() { 0 } else { nodes })?;
+    for (node, fixed) in fixed.iter_mut().enumerate() {
+        let at = place(count, node);
+        let on_plane = at[axis] == cells[axis];
+        let own = number(all, at);
+        *fixed = problem.fixed.as_chunks::<3>().0[own];
+        fixed[axis] |= on_plane;
+        if let Some(spring) = springs.get_mut(node) {
+            let share = if on_plane { 0.5 } else { 1.0 };
+            *spring = problem.springs.as_chunks::<3>().0[own].map(|k| share * k);
+        }
+    }
+    problem.fixed = fixed.into_flattened();
+    problem.springs = springs.into_flattened();
+
+    let keep = |spring: &mut FaceSpring| {
+        let at = place(grid.cells, spring.cell);
+        let kept = at[axis] < cells[axis];
+        if kept {
+            spring.cell = number(cells, at);
+        }
+        kept
+    };
+    problem.face_springs.retain_mut(keep);
+    problem.contacts.retain_mut(|Contact { spring, .. }| keep(spring));
+    Ok(half)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turns_make_the_groups_they_should() {
+        let count = |chosen: &[Turn]| Symmetry::new(chosen, [false; 3]).turns.len();
+        assert_eq!(count(&[]), 1);
+        assert_eq!(count(&[Turn::mirror(0)]), 2);
+        assert_eq!(count(&[Turn::mirror(0), Turn::mirror(2)]), 4);
+        assert_eq!(count(&[Turn::quarter(1)]), 4);
+        assert_eq!(count(&[Turn::quarter(2), Turn::mirror(0)]), 8);
+        assert_eq!(count(&[Turn::diagonal([0, 1], true)]), 2);
+        assert_eq!(count(&[Turn::quarter(0), Turn::quarter(1), Turn::mirror(0)]), 48);
+    }
+
+    #[test]
+    fn a_turn_moves_places_as_it_moves_vectors() {
+        let turn = Turn::quarter(2).then(Turn::mirror(0));
+        // x becomes y and y becomes -x; then x is mirrored.
+        assert_eq!(turn.vector([1.0, 2.0, 3.0]), [2.0, 1.0, 3.0]);
+        assert_eq!(turn, Turn::diagonal([0, 1], false));
+        assert_eq!(Turn::quarter(2).place([4, 4, 2], [0, 1, 1]), [2, 0, 1]);
+        assert_eq!(Turn::quarter(2).axis(0), (1, false));
+        assert_eq!(Turn::quarter(2).axis(1), (0, true));
+    }
+
+    #[test]
+    fn a_grid_that_does_not_fall_onto_itself_is_refused() {
+        let grid = |cells| Grid {
+            cells,
+            size: [1.0; 3],
+            origin: [0.0; 3],
+        };
+        let refused = |turn, halved, cells| Symmetry::new(&[turn], halved).check(&grid(cells)).is_err();
+        assert!(!refused(Turn::mirror(0), [false; 3], [3, 2, 2]));
+        assert!(refused(Turn::mirror(0), [true, false, false], [3, 2, 2]));
+        assert!(refused(Turn::quarter(2), [false; 3], [4, 6, 2]));
+        assert!(!refused(Turn::quarter(2), [false; 3], [5, 5, 2]));
+    }
+}

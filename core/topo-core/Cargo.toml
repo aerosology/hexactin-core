@@ -1,0 +1,10 @@
+[package]
+name = "topo-core"
+description = "Topology optimization: pure Rust, no browser, no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

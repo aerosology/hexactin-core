@@ -1,0 +1,92 @@
+{
+    "id": "beam_3d",
+    "name": "Beam 3D",
+    "description": "3D Cantilever beam optimization.",
+    "mesh": {
+        "type": "box",
+        "domain": [
+            [
+                0,
+                0,
+                0
+            ],
+            [
+                10,
+                30,
+                10
+            ]
+        ],
+        "resolutions": {
+            "coarse": [
+                24,
+                72,
+                24
+            ],
+            "normal": [
+                48,
+                144,
+                48
+            ],
+            "fine": [
+                72,
+                216,
+                72
+            ]
+        },
+        "default_elem_type": "hex"
+    },
+    "material": {
+        "E": 100.0,
+        "nu": 0.25
+    },
+    "solver": {
+        "petsc": {
+            "ksp_type": "cg",
+            "pc_type": "gamg",
+            "ksp_rtol": 1e-8
+        }
+    },
+    "optimization": {
+        "opt_tol": 1e-5,
+        "epsilon": 1e-6,
+        "vol_frac": 0.08,
+        "filter_radius": 0.6,
+        "move_limit": 0.02,
+        "beta_interval": 50,
+        "beta_max": 128.0,
+        "objective_function": "Minimize Compliance",
+        "use_oc": true,
+        "opt_compliance": true
+    },
+    "boundary_conditions": {
+        "regions": {
+            "support": "is_close(x[1], 0) & (less(x[0], 1.5) | greater(x[0], 8.5))",
+            "load_area": "is_close(x[1], 30) & (x[0] >= 4.5) & (x[0] <= 5.5) & (x[2] >= 4.5) & (x[2] <= 5.5)"
+        },
+        "disp_bc": [
+            {
+                "region": "support",
+                "value": [
+                    0,
+                    0,
+                    0
+                ]
+            }
+        ],
+        "traction_bcs": [
+            {
+                "region": "load_area",
+                "value": [
+                    0,
+                    0,
+                    -2.0
+                ]
+            }
+        ],
+        "body_force": [
+            0.0,
+            0.0,
+            0.0
+        ]
+    }
+}

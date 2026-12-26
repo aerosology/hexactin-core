@@ -1,0 +1,286 @@
+use super::bolt::holes;
+use super::shape::Shape;
+use super::tree::Tree;
+use super::zone::distance;
+use super::{Checked, FaceCondition};
+use crate::Surface;
+use crate::memory::room_for;
+use crate::scan::bad;
+use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
+use topo_core::job::{Context, JobError};
+use topo_core::symmetry::{Symmetry, Turn};
+
+/// Mirrored across the planes normal to x, y and z, across those between two axes (x = y, x = -y, then the same for y
+/// and z, and for z and x), and turned by 90° about x, y and z.
+pub fn turns() -> [Turn; 12] {
+    std::array::from_fn(|n| match n {
+        0..3 => Turn::mirror(n),
+        3..9 => {
+            let first = (n - 3) / 2;
+            Turn::diagonal([first, (first + 1) % 3], n % 2 == 0)
+        }
+        _ => Turn::quarter(n - 9),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allowed {
+    No,
+    /// The part falls onto itself, but its loads or supports do not.
+    ByPart,
+    /// Loads and supports do as well. Zones do not count: the solver mirrors them.
+    ByAll,
+}
+
+/// Two places closer than this share of the diagonal of the part are the same. The flats that stand for a round face
+/// lie differently on both sides of a plane; this is a sixth of a cell when the part is 100,000 cubes.
+const SAME: f64 = 2e-3;
+
+/// Triangles lower than this share of the diagonal have no reliable normal and are left out.
+const SLIM: f64 = 1e-6;
+
+/// Faces with areas closer than this are the same, for the same reason.
+const SAME_AREA: f64 = 0.01;
+
+/// For forces, stiffnesses and lengths: the page rounds directions to four digits.
+const SAME_VALUE: f64 = 1e-6;
+
+/// Whether each of the [`turns`] is allowed. Refuses the same conditions as [`place`](super::place).
+pub fn symmetries(
+    surface: &Surface,
+    conditions: &[FaceCondition],
+    cx: &Context<'_>,
+) -> Result<[Allowed; 12], JobError> {
+    let shape = Shape::new(surface, cx)?;
+    let loads = Loads::new(surface, &shape, conditions, cx)?;
+    let part = Pieces::new(&shape, None, cx)?;
+    let mut all = [Allowed::No; 12];
+    for (turn, allowed) in turns().into_iter().zip(&mut all) {
+        if part.falls_onto(&part, turn, cx)? {
+            *allowed = if loads.fall_onto_themselves(turn, cx)? {
+                Allowed::ByAll
+            } else {
+                Allowed::ByPart
+            };
+        }
+    }
+    Ok(all)
+}
+
+/// What the solver may make of the chosen turns: mirrorings that loads and supports share halve the grid.
+pub fn symmetry(
+    surface: &Surface,
+    conditions: &[FaceCondition],
+    chosen: &[Turn],
+    cx: &Context<'_>,
+) -> Result<Symmetry, JobError> {
+    let shape = Shape::new(surface, cx)?;
+    let loads = Loads::new(surface, &shape, conditions, cx)?;
+    let part = Pieces::new(&shape, None, cx)?;
+    let mut halved = [false; 3];
+    for turn in chosen {
+        if !part.falls_onto(&part, *turn, cx)? {
+            return bad("the part does not have the symmetry that was chosen for its design");
+        }
+        if let Some(axis) = (0..3).find(|axis| *turn == Turn::mirror(*axis)) {
+            halved[axis] = loads.fall_onto_themselves(*turn, cx)?;
+        }
+    }
+    Ok(Symmetry::new(chosen, halved))
+}
+
+/// The cells along each axis that a grid needs so that it falls onto itself, with a border between cells in the middle
+/// of what is mirrored along an axis.
+pub fn counts(mut count: [f64; 3], chosen: &[Turn]) -> [f64; 3] {
+    // One change can ask for another, at most twice over three axes.
+    for _ in 0..3 {
+        for turn in chosen {
+            for d in 0..3 {
+                let (to, _) = turn.axis(d);
+                let most = count[d].max(count[to]);
+                (count[d], count[to]) = (most, most);
+                if *turn == Turn::mirror(d) {
+                    count[d] = 2.0 * (0.5 * count[d]).ceil();
+                }
+            }
+        }
+    }
+    count
+}
+
+struct Pieces<'a> {
+    shape: &'a Shape,
+    triangles: Vec<u32>,
+    area: f64,
+    tree: Tree,
+}
+
+impl<'a> Pieces<'a> {
+    fn new(shape: &'a Shape, triangles: Option<&[u32]>, cx: &Context<'_>) -> Result<Self, JobError> {
+        let count = triangles.map_or(shape.triangles.len(), <[u32]>::len);
+        let mut own = room_for(count)?;
+        own.extend((0..count as u32).map(|n| triangles.map_or(n, |t| t[n as usize])));
+        let tree = Tree::new(count, &|n| shape.triangles[own[n as usize] as usize], cx)?;
+        Ok(Self {
+            shape,
+            area: shape.area(&own),
+            triangles: own,
+            tree,
+        })
+    }
+
+    /// Whether the image of these triangles lies on the others and is as large. Places on triangles count, not corners:
+    /// the image may be divided differently. They must face the same way, or a hole through a thin sheet would seem to
+    /// lie on the sheet.
+    fn falls_onto(&self, others: &Self, turn: Turn, cx: &Context<'_>) -> Result<bool, JobError> {
+        let Shape { min, max, .. } = self.shape;
+        let extent = sub(*max, *min);
+        let diagonal = length(extent);
+        let near = SAME * diagonal;
+        if !turn.keeps_box(|a, b| (extent[a] - extent[b]).abs() <= 2.0 * near)
+            || (self.area - others.area).abs() > SAME_AREA * others.area
+        {
+            return Ok(false);
+        }
+        let middle = scale(add(*min, *max), 0.5);
+        let corners = |n: u32| others.shape.triangles[others.triangles[n as usize] as usize];
+        for (n, t) in self.triangles.iter().enumerate() {
+            if n.is_multiple_of(256) {
+                cx.check_cancelled()?;
+            }
+            let own = self.shape.triangles[*t as usize];
+            let [a, b, c] = own.map(|p| turn.vector(sub(p, middle)));
+            let Some(normal) = normal(own, SLIM * diagonal) else {
+                continue;
+            };
+            let normal = turn.vector(normal);
+            let half = |a: Vec3, b: Vec3| scale(add(a, b), 0.5);
+            let third = scale(add(add(a, b), c), 1.0 / 3.0);
+            for p in [third, half(a, b), half(b, c), half(c, a)] {
+                let p = add(p, middle);
+                let far = |n: u32| {
+                    let there = corners(n);
+                    let across = cross(sub(there[1], there[0]), sub(there[2], there[0]));
+                    // Within 60°
+                    if dot(across, normal) > 0.5 * length(across) {
+                        distance(p, there)
+                    } else {
+                        f64::INFINITY
+                    }
+                };
+                if !others.tree.any_within(p, near, &far) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Of length 1; `None` for a triangle that is lower than `slim`.
+fn normal([a, b, c]: [Vec3; 3], slim: f64) -> Option<Vec3> {
+    let across = cross(sub(b, a), sub(c, a));
+    let longest = [sub(b, a), sub(c, b), sub(a, c)]
+        .map(length)
+        .into_iter()
+        .fold(0.0, f64::max);
+    let twice = length(across);
+    (twice > slim * longest).then(|| scale(across, 1.0 / twice))
+}
+
+struct Loads<'a>(Vec<(FaceCondition, Pieces<'a>, Vec<usize>)>);
+
+impl<'a> Loads<'a> {
+    fn new(
+        surface: &Surface,
+        shape: &'a Shape,
+        conditions: &[FaceCondition],
+        cx: &Context<'_>,
+    ) -> Result<Self, JobError> {
+        let mut loads = vec![];
+        for Checked {
+            condition, triangles, ..
+        } in Checked::new(conditions, shape, cx)?
+        {
+            let axes = match condition {
+                FaceCondition::Zone { .. } => continue,
+                FaceCondition::Bolt { triangles, .. } => {
+                    holes(surface, triangles, cx)?.iter().map(|hole| hole.axis).collect()
+                }
+                _ => vec![],
+            };
+            loads.push((condition.clone(), Pieces::new(shape, Some(&triangles), cx)?, axes));
+        }
+        Ok(Self(loads))
+    }
+
+    /// Whether the image of each is another of them. Two that are the same count twice.
+    fn fall_onto_themselves(&self, turn: Turn, cx: &Context<'_>) -> Result<bool, JobError> {
+        let mut left: Vec<_> = self.0.iter().collect();
+        for (condition, pieces, axes) in &self.0 {
+            let mut image = None;
+            for (n, (other, there, _)) in left.iter().enumerate() {
+                if same_values(condition, other, turn, axes) && pieces.falls_onto(there, turn, cx)? {
+                    image = Some(n);
+                    break;
+                }
+            }
+            let Some(image) = image else {
+                return Ok(false);
+            };
+            left.swap_remove(image);
+        }
+        Ok(true)
+    }
+}
+
+/// Whether `other` does what the image of `one` would do. `axes` are those of the holes of a bolt.
+fn same_values(one: &FaceCondition, other: &FaceCondition, turn: Turn, axes: &[usize]) -> bool {
+    use FaceCondition::{Bolt, Fixed, Force, Output, Spring};
+    match (one, other) {
+        (Fixed { components: a, .. }, Fixed { components: b, .. }) => turn.along_axes(*a) == *b,
+        // Most directions are not symmetric, so half of the part is not enough.
+        (
+            Force {
+                force: a,
+                per,
+                aim: None,
+                ..
+            },
+            Force {
+                force: b,
+                per: p,
+                aim: None,
+                ..
+            },
+        ) => per == p && close(turn.vector(*a), *b),
+        (Output { direction: a, .. }, Output { direction: b, .. }) => close(turn.vector(*a), *b),
+        (
+            Spring { stiffness: a, per, .. },
+            Spring {
+                stiffness: b, per: p, ..
+            },
+        ) => per == p && close(turn.along_axes(*a), *b),
+        (
+            Bolt { head, ends, .. },
+            Bolt {
+                head: h, ends: there, ..
+            },
+        ) => {
+            let image = |axis: &usize| {
+                let [low, high] = *ends;
+                if turn.axis(*axis).1 { [high, low] } else { [low, high] }
+            };
+            let same_head = match (head, h) {
+                (Some(a), Some(b)) => (a - b).abs() <= SAME_VALUE * b,
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            same_head && axes.iter().all(|axis| image(axis) == *there)
+        }
+        _ => false,
+    }
+}
+
+fn close(a: Vec3, b: Vec3) -> bool {
+    length(sub(a, b)) <= SAME_VALUE * length(b)
+}

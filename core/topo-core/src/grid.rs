@@ -1,0 +1,459 @@
+//! A box of equal cells: the operator needs no matrix, and the coarser grids come from halving the cells.
+
+mod coarsen;
+mod elasticity;
+mod filter;
+mod layout;
+mod multigrid;
+#[cfg(test)]
+mod tests;
+
+use crate::discretization::{Discretization, Grid, VOID, number, place, stiffness_above};
+use crate::faces::{Face, Layers, Place};
+use crate::gradients::Gradients;
+use crate::job::{Context, JobError, try_vec};
+use crate::math;
+use crate::pool::Pool;
+use crate::problem::{Parameters, Problem};
+use crate::stress::Fit;
+use crate::vector::{change, change_by, convert, slices, slices_mut, to_single};
+use elasticity::{Density, Elasticity, FAR, NEAR, arrange, slopes, stored_row};
+use filter::Filter;
+use layout::{Field, Layout};
+use multigrid::{Estimate, Held, Multigrid, field};
+use std::simd::f64x4;
+use std::sync::Arc;
+
+pub struct Cubes {
+    layout: Layout,
+    /// K is this times the operator, which has no unit.
+    stiffness: f64,
+    /// By the unit of length.
+    shear: f64,
+    /// By the longest edge.
+    size: [f64; 3],
+    penalty: f64,
+    epsilon: f64,
+    elasticity: Elasticity<f64x4>,
+    density: Density<f64>,
+    density32: Density<f32>,
+    multigrid: Multigrid,
+    /// Those of the multigrid method for the design, while it has the solid part.
+    estimates: Option<Vec<Estimate>>,
+    held: Held<f64>,
+    layers: Layers,
+    filter: Filter,
+    filtered: Vec<f64>,
+    shares: Vec<f64>,
+    /// The axes at whose end the grid is mirrored: only half of the whole is computed.
+    mirrored: [bool; 3],
+    gradients: Gradients<3>,
+    r32: Field<f32>,
+}
+
+fn nodes(layout: &Layout) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let count = layout.cells.map(|c| c + 1);
+    (0..count.iter().product()).map(move |n| {
+        let [i, j, k] = place(count, n);
+        (n, layout.node(i, j, k))
+    })
+}
+
+fn corners(cells: [usize; 3], cell: usize) -> [usize; 8] {
+    let [i, j, k] = place(cells, cell);
+    std::array::from_fn(|c| number(cells.map(|n| n + 1), [i + (c & 1), j + (c >> 1 & 1), k + (c >> 2)]))
+}
+
+/// Which nodes belong to a cell of the part.
+pub fn nodes_of(grid: &Grid, part: &[f64]) -> Result<Vec<bool>, JobError> {
+    let mut nodes = try_vec(false, grid.node_count())?;
+    for cell in (0..part.len()).filter(|c| part[*c] > 0.0) {
+        for node in corners(grid.cells, cell) {
+            nodes[node] = true;
+        }
+    }
+    Ok(nodes)
+}
+
+pub fn shares_of_cells(inside: &[[f32; 8]]) -> Result<Vec<f64>, JobError> {
+    let mut shares = try_vec(0.0, inside.len())?;
+    for (share, eighths) in shares.iter_mut().zip(inside) {
+        *share = eighths.iter().map(|x| f64::from(*x)).sum::<f64>() / 8.0;
+    }
+    Ok(shares)
+}
+
+impl Cubes {
+    /// `inside`: the shares of the eighths of each cell that lie in the part; `None` for a full box.
+    pub fn new(
+        grid: &Grid,
+        inside: Option<&[[f32; 8]]>,
+        problem: &Problem,
+        parameters: &Parameters,
+        mirrored: [bool; 3],
+    ) -> Result<Self, JobError> {
+        let layout = Layout::new(grid.cells);
+        let edge = grid.size.into_iter().fold(0.0, |a, b| if b > a { b } else { a });
+        let size = grid.size.map(|h| h / edge);
+        let poisson = problem.material.poisson;
+
+        let stiffness = problem.material.young * edge;
+        let part = inside.map(shares_of_cells).transpose()?.unwrap_or_default();
+        // Each cell gives an eighth of its volume to each corner.
+        let mut shares = try_vec(0.0, grid.node_count())?;
+        let volume = |cell: usize| part.get(cell).copied().unwrap_or(1.0);
+        for cell in 0..grid.cell_count() {
+            for node in corners(grid.cells, cell) {
+                shares[node] += volume(cell);
+            }
+        }
+        let total = 8.0 * (0..grid.cell_count()).map(volume).sum::<f64>();
+        shares.iter_mut().for_each(|share| *share /= total);
+
+        let is_fixed = |node: usize, c: usize| problem.fixed[3 * node + c] || shares[node] == 0.0;
+        let mut fixed: [Vec<u32>; 3] = Default::default();
+        for (c, fixed) in fixed.iter_mut().enumerate() {
+            // Beside a part these are most nodes of the grid.
+            *fixed = try_vec(0, (0..shares.len()).filter(|n| is_fixed(*n, c)).count())?;
+            let places = nodes(&layout).filter(|(node, _)| is_fixed(*node, c));
+            fixed
+                .iter_mut()
+                .zip(places)
+                .for_each(|(to, (_, place))| *to = place as u32);
+        }
+        let mut springs: [Vec<(u32, f64)>; 3] = Default::default();
+        for (node, place) in nodes(&layout) {
+            for (c, springs) in springs.iter_mut().enumerate() {
+                let spring = problem.springs.get(3 * node + c).map_or(0.0, |k| k / stiffness);
+                if spring > 0.0 && !is_fixed(node, c) {
+                    springs.push((place as u32, spring));
+                }
+            }
+        }
+        let on = |cell: usize| {
+            let cell = place(layout.cells, cell);
+            let around = layout.around(cell[1], cell[2]);
+            let nodes = std::array::from_fn(|c| (around[c >> 1] + cell[0] + (c & 1)) as u32);
+            Place { cell, nodes, edge }
+        };
+        let (layers, faces) = Layers::new(problem, parameters, edge, on)?;
+        let held = Held {
+            fixed: Arc::new(fixed),
+            springs,
+            faces,
+        };
+        let inside = Arc::new(match inside {
+            Some(inside) => arrange(&layout, inside)?,
+            None => vec![],
+        });
+        Ok(Self {
+            layout,
+            stiffness,
+            shear: problem.material.shear() / edge,
+            size,
+            penalty: parameters.penalty,
+            epsilon: parameters.epsilon,
+            elasticity: Elasticity::new(size, poisson, parameters.epsilon),
+            density: Density {
+                nodal: try_vec(0.0, layout.len)?,
+                stored: vec![],
+                inside: inside.clone(),
+            },
+            density32: Density {
+                nodal: try_vec(0.0, layout.len)?,
+                stored: vec![],
+                inside: inside.clone(),
+            },
+            multigrid: Multigrid::new(layout, size, poisson, parameters.epsilon, &held, &inside)?,
+            estimates: None,
+            held,
+            layers,
+            filter: Filter::new(
+                layout,
+                size,
+                parameters.filter_radius / edge,
+                Some(&part[..]).filter(|p| !p.is_empty()),
+            )?,
+            filtered: try_vec(0.0, layout.len)?,
+            shares,
+            mirrored,
+            gradients: Gradients::new(layout.len)?,
+            r32: field(0.0, layout.len)?,
+        })
+    }
+
+    /// `stiffness` is as in [`Elasticity::store_stiffness`]; without it, it comes from the third power.
+    fn update(
+        &mut self,
+        cx: &Context<'_>,
+        physical: &[f64],
+        stiffness: Option<&(dyn Fn(f64, f64) -> f64 + Sync)>,
+    ) -> Result<(), JobError> {
+        let (pool, layout) = (cx.pool, &self.layout);
+        layout.gather(pool, 1, 0, 1.0, physical, &mut self.density.nodal);
+        convert(pool, [&self.density.nodal], [&mut self.density32.nodal], |x| x as f32);
+        let stored = stiffness.map_or(0, |_| 8 * stored_row(layout) * layout.cells[1] * layout.cells[2]);
+        if self.density.stored.len() != stored {
+            (self.density.stored, self.density32.stored) = (vec![], vec![]);
+            self.density.stored = try_vec(0.0, stored)?;
+            self.density32.stored = try_vec(0.0, stored)?;
+        }
+        if let Some(stiffness) = stiffness {
+            self.elasticity
+                .store_stiffness(pool, layout, &mut self.density, &stiffness);
+            convert(pool, [&self.density.stored], [&mut self.density32.stored], |x| x as f32);
+        }
+        self.layers.update(&mut self.held.faces, &self.density.nodal);
+        self.multigrid.update(cx, &self.density32, &self.held.faces)
+    }
+
+    fn padded(&self, pool: &Pool, u: &[f64]) -> Result<Field<f64>, JobError> {
+        let mut to = field(0.0, self.layout.len)?;
+        for (c, to) in to.iter_mut().enumerate() {
+            self.layout.gather(pool, 3, c, 1.0, u, to);
+        }
+        Ok(to)
+    }
+
+    /// Solves for `gradients.b` from the start vector in `gradients.x`. Returns the number of iterations.
+    fn solve_padded(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
+        let pool = cx.pool;
+        let multiply = |u: &Field<f64>, f: &mut Field<f64>| {
+            self.elasticity.apply(pool, &self.layout, &self.density, u, f);
+            self.held.apply(u, f);
+        };
+        let Gradients { b, x, r, .. } = &mut self.gradients;
+        self.held.clear(x);
+        self.held.clear(b);
+        multiply(x, r);
+        change(pool, slices_mut(r), |piece, r| {
+            for (r, b) in r.into_iter().zip(&*b) {
+                r.iter_mut().zip(&b[piece.clone()]).for_each(|(r, b)| *r = b - *r);
+            }
+        });
+        self.gradients.solve(cx, multiply, |r, z| {
+            let size = to_single(pool, slices(r), slices_mut(&mut self.r32));
+            let solution = self.multigrid.solve(pool, &self.density32, &self.r32);
+            convert(pool, slices(solution), slices_mut(z), |z| f64::from(z) * size);
+        })
+    }
+
+    fn solve_filter(&mut self, cx: &Context<'_>, x: &mut [f64]) -> Result<(), JobError> {
+        self.layout.gather(cx.pool, 1, 0, 1.0, x, &mut self.filtered);
+        self.filter.solve(cx, &mut self.filtered)?;
+        self.layout.scatter(cx.pool, 1, 0, 1.0, &self.filtered, x, false);
+        Ok(())
+    }
+}
+
+impl Discretization for Cubes {
+    fn cells(&self) -> usize {
+        self.layout.cell_count()
+    }
+
+    fn nodes(&self) -> usize {
+        self.shares.len()
+    }
+
+    fn nodes_inside(&self, inside: &dyn Fn(usize) -> bool) -> Result<Vec<bool>, JobError> {
+        let mut all = try_vec(true, self.nodes())?;
+        for (all, share) in all.iter_mut().zip(&self.shares) {
+            *all = *share > 0.0;
+        }
+        for cell in (0..self.cells()).filter(|c| !inside(*c) && self.filter.weight(*c) > 0.0) {
+            for node in corners(self.layout.cells, cell) {
+                all[node] = false;
+            }
+        }
+        Ok(all)
+    }
+
+    fn filter(&mut self, cx: &Context<'_>, cell: &[f64], node: &mut [f64]) -> Result<(), JobError> {
+        self.filter.collect(cx.pool, cell);
+        self.solve_filter(cx, node)
+    }
+
+    fn filter_transposed(
+        &mut self,
+        cx: &Context<'_>,
+        node: &[f64],
+        between: &mut [f64],
+        cell: &mut [f64],
+    ) -> Result<(), JobError> {
+        self.layout
+            .gather(cx.pool, 1, 0, 1.0, node, self.filter.right_hand_side());
+        self.solve_filter(cx, between)?;
+        self.filter.spread(cx.pool, &self.filtered, cell);
+        Ok(())
+    }
+
+    fn set_density(&mut self, cx: &Context<'_>, physical: &[f64]) -> Result<(), JobError> {
+        let (penalty, epsilon) = (self.penalty, self.epsilon);
+        self.layers.solid_above = None;
+        if let Some(mut estimates) = self.estimates.take() {
+            self.multigrid.swap(&mut estimates);
+        }
+        if penalty == 3.0 {
+            self.update(cx, physical, None)
+        } else {
+            self.update(
+                cx,
+                physical,
+                Some(&|rho, _| epsilon + (1.0 - epsilon) * math::pow(rho, penalty)),
+            )
+        }
+    }
+
+    fn set_solid(&mut self, cx: &Context<'_>, physical: &[f64], level: f64) -> Result<(), JobError> {
+        self.layers.solid_above = Some(level);
+        if self.estimates.is_none() {
+            self.estimates = Some(self.multigrid.forget()?);
+        }
+        // A Gauss point stands for an eighth of its cell.
+        self.update(
+            cx,
+            physical,
+            Some(&|rho, range| stiffness_above(level, rho, 0.5 * range)),
+        )
+    }
+
+    fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError> {
+        let len = self.layout.len;
+        let void = Density {
+            nodal: try_vec(0.0, len)?,
+            stored: vec![],
+            inside: self.density.inside.clone(),
+        };
+        let (u, mut change) = (self.padded(cx.pool, u)?, try_vec(0.0, len)?);
+        let energy =
+            self.elasticity
+                .with_void(VOID)
+                .energy(cx.pool, &self.layout, &void, 3.0, 0.0, &u, None, &mut change);
+        Ok(self.stiffness * energy)
+    }
+
+    fn set_contact(&mut self, holds: &[bool]) {
+        self.layers.set_contact(holds);
+    }
+
+    fn contact_forces(&self, u: &[f64]) -> Result<Vec<f64>, JobError> {
+        let displacement = |face: &Face<f64>, c: usize, corner: usize| {
+            let cells = self.layout.cells;
+            u[3 * corners(cells, number(cells, face.cell))[corner] + c]
+        };
+        self.layers
+            .contact_forces(&self.held.faces, &self.density.nodal, self.stiffness, displacement)
+    }
+
+    fn solve(&mut self, cx: &Context<'_>, f: &[f64], u: &mut [f64]) -> Result<usize, JobError> {
+        let (pool, layout, size) = (cx.pool, self.layout, 3 * self.nodes());
+        assert!(f.len() == u.len() && f.len().is_multiple_of(size));
+        let mut most = 0;
+        for (f, u) in f.chunks_exact(size).zip(u.chunks_exact_mut(size)) {
+            // The operator has no unit: K u = f becomes K/s (s u) = f.
+            for c in 0..3 {
+                layout.gather(pool, 3, c, 1.0, f, &mut self.gradients.b[c]);
+                layout.gather(pool, 3, c, self.stiffness, u, &mut self.gradients.x[c]);
+            }
+            most = most.max(self.solve_padded(cx)?);
+            for (c, x) in self.gradients.x.iter().enumerate() {
+                layout.scatter(pool, 3, c, 1.0 / self.stiffness, x, u, false);
+            }
+        }
+        Ok(most)
+    }
+
+    fn add_energy(
+        &self,
+        cx: &Context<'_>,
+        weight: f64,
+        u: &[f64],
+        v: &[f64],
+        derivative: &mut [f64],
+    ) -> Result<f64, JobError> {
+        let (pool, layout) = (cx.pool, &self.layout);
+        let first = self.padded(pool, u)?;
+        let second = if std::ptr::eq(u, v) {
+            None
+        } else {
+            Some(self.padded(pool, v)?)
+        };
+        let mut change = try_vec(0.0, layout.len)?;
+        let mut energy = self.elasticity.energy(
+            pool,
+            layout,
+            &self.density,
+            self.penalty,
+            weight * self.stiffness,
+            &first,
+            second.as_ref(),
+            &mut change,
+        );
+        let second = second.as_ref().unwrap_or(&first);
+        self.layers.add_energy(
+            &self.held.faces,
+            &self.density.nodal,
+            weight * self.stiffness,
+            [&|c, n| first[c][n], &|c, n| second[c][n]],
+            &mut energy,
+            |node, part| change[node] += part,
+        );
+        layout.scatter(pool, 1, 0, 1.0, &change, derivative, true);
+        Ok(self.stiffness * energy)
+    }
+
+    fn von_mises(&self, cx: &Context<'_>, u: &[f64], to: &mut [f64]) -> Result<(), JobError> {
+        assert!(u.len() == 3 * self.nodes() && to.len() == self.nodes());
+        let (layout, size) = (&self.layout, self.size);
+        let slopes: [_; 8] = std::array::from_fn(|q| slopes(size, q));
+        let count = layout.cells.map(|c| c + 1);
+        change_by(cx.pool, 256, 1, [to], |piece, [to]| {
+            if cx.check_cancelled().is_err() {
+                return;
+            }
+            for (node, to) in piece.zip(to) {
+                let at = place(count, node);
+                let mut fit = Fit::default();
+                // The node is the opposite corner of each cell beside it.
+                for side in 0..8 {
+                    let mut cell: [usize; 3] = std::array::from_fn(|d| (at[d] + (side >> d & 1)).wrapping_sub(1));
+                    // Beyond a mirror lies the image of the cell before it.
+                    let image: [bool; 3] = std::array::from_fn(|d| self.mirrored[d] && cell[d] == layout.cells[d]);
+                    (0..3).filter(|d| image[*d]).for_each(|d| cell[d] -= 1);
+                    if (0..3).any(|d| cell[d] >= layout.cells[d]) {
+                        continue;
+                    }
+                    let [i, j, k] = cell;
+                    let lane = i % 4;
+                    let stiffness = self.elasticity.stiffness(layout, &self.density, j, k, i - lane);
+                    let nodes = corners(layout.cells, number(layout.cells, cell));
+                    for (q, slopes) in slopes.iter().enumerate() {
+                        let mut slope = [[0.0; 3]; 3];
+                        for (node, along) in nodes.iter().zip(slopes) {
+                            for (slope, u) in slope.iter_mut().zip(&u[3 * node..]) {
+                                slope.iter_mut().zip(along).for_each(|(s, a)| *s += u * a);
+                            }
+                        }
+                        let from = std::array::from_fn(|d| {
+                            let along = if q >> d & 1 == 0 { FAR } else { NEAR };
+                            let from = size[d] * (along - if side >> d & 1 == 0 || image[d] { 1.0 } else { 0.0 });
+                            if image[d] { -from } else { from }
+                        });
+                        for (a, slope) in slope.iter_mut().enumerate() {
+                            for (b, slope) in slope.iter_mut().enumerate() {
+                                *slope = if image[a] == image[b] { *slope } else { -*slope };
+                            }
+                        }
+                        fit.add(stiffness[q][lane], from, slope);
+                    }
+                }
+                *to = self.shear * fit.von_mises();
+            }
+        });
+        cx.check_cancelled()
+    }
+
+    fn volume_shares(&self) -> &[f64] {
+        &self.shares
+    }
+}
