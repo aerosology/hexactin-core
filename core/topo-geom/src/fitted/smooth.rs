@@ -13,7 +13,7 @@ use topo_core::pool::Parts;
 const TURNS: usize = 10;
 /// Turns more in which bad cells may leave their faces a little.
 const EXTRA: usize = 6;
-const STEPS: usize = 60;
+const STEPS: usize = 30;
 /// Below it a corner counts as bad: 1 is a right angle, 0 is flat.
 const BAD: f64 = 0.2;
 const GOOD_ENOUGH: f64 = 0.12;
@@ -105,7 +105,7 @@ impl Energy<'_> {
 
     /// Goes downhill (L-BFGS).
     fn lower(&self, points: &mut Vec<Vec3>, cx: &Context<'_>) -> Result<(), JobError> {
-        const KEPT: usize = 10;
+        const KEPT: usize = 5;
         let mut forces = vec![[[0.0; 3]; 8]; self.cells.len()];
         let mut gradient = vec![[0.0; 3]; points.len()];
         let mut energy = self.at(points, &mut gradient, &mut forces, cx);
@@ -166,7 +166,7 @@ impl Energy<'_> {
             }
             *points = next;
             std::mem::swap(&mut gradient, &mut next_gradient);
-            if gain < 1e-7 * energy {
+            if gain < 1e-5 * energy {
                 break;
             }
         }
