@@ -1,10 +1,13 @@
 # Notices
 
+Copyright (C) 2026 Jan-David Förster and the contributors to Hexactine Core. Contributors keep the copyright in their contributions; the
+history of the repository names them. The works listed below belong to their own authors.
+
 Hexactine Core is licensed under GPL-3.0-or-later ([LICENSE](LICENSE)). The interface between a page and the core, `interface/`, is licensed
 under the MIT license ([interface/LICENSE](interface/LICENSE)), so that any page and any other core may use it.
 
-- **FEniTop** ([missionlab/fenitop](https://github.com/missionlab/fenitop), GPL-3.0): the formulation of the optimization and the
-  reference results. The fork used here is [Grumium/fenitop](https://github.com/Grumium/fenitop).
+- **FEniTop** ([missionlab/fenitop](https://github.com/missionlab/fenitop), GPL-3.0) by Yingqi Jia, Chao Wang and Xiaojia Shelly Zhang: the
+  formulation of the optimization and the reference results. The fork used here is [Grumium/fenitop](https://github.com/Grumium/fenitop).
 - **TopoloGUI** ([Grumium/topologui](https://github.com/Grumium/topologui), GPL-3.0): the Python version this core follows; `fixtures/examples/` and
   `reference/python-tests/` come from it.
 - **FEniCSx** (LGPL-3.0) computed the reference results. It is not part of the core.
