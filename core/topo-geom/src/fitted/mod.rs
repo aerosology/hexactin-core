@@ -1,20 +1,24 @@
 //! Hexahedra that follow the faces of a part: rows along flat faces, rings around holes and round faces.
 //!
-//! There is no such mesh for every part. Two kinds are recognized, in any position: walls of round tubes with holes
-//! across them (`tube.rs`), and parts of flat faces and cylinders along three directions at right angles (`blocks.rs`).
-//! Everything else is refused with the reason, and so is a mesh that does not fill the part.
+//! Two kinds of parts get rows throughout, in any position: walls of round tubes with holes across them (`tube.rs`), and
+//! parts of flat faces and cylinders along three directions at right angles (`blocks.rs`). All others get cubes inside
+//! and a layer along the surface (`overlay.rs`). A mesh that does not fill the part is refused with the reason.
 
 mod blocks;
+mod overlay;
 mod rows;
 mod shapes;
+mod skin;
+mod smooth;
 mod tube;
+mod voxels;
 
 use crate::mesh::{Element, Raw};
 use crate::place::tree::Tree;
 use crate::place::zone::distance;
 use crate::scan::bad;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
-use crate::{Part, Surface, surface};
+use crate::{Faces, Part, Surface, surface};
 use shapes::shapes;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -25,6 +29,8 @@ use topo_core::job::{Context, JobError};
 const MOST_CELLS: f64 = 1e6;
 /// How far the volume may be off, as a share: round faces have flat sides, and narrow faces are left out.
 const VOLUME: f64 = 0.03;
+/// Share of the sides that may be off by more than half a cell.
+const AWAY: f64 = 0.01;
 /// Of the worst corner of a cell; 1 is a right angle, 0 is flat.
 const WORST: f64 = 0.1;
 
@@ -46,6 +52,12 @@ pub struct Fitted {
 struct Cells {
     points: Vec<Vec3>,
     cells: Vec<[u32; 8]>,
+}
+
+/// The outer sides of [`Cells`], each with the face of the part it lies on.
+struct Sides {
+    corners: Vec<[u32; 4]>,
+    faces: Vec<u32>,
 }
 
 /// A mesh for the part with cells of about `size`. `angle` separates its faces, as in [`Part::faces`].
@@ -83,92 +95,190 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
         triangles: part.surface.triangles.clone(),
     };
     let size = size / unit;
-    let no = |why: String| JobError::BadInput(format!("no mesh along the surface of this part: {why}"));
-    let found = shapes(&scaled, &faces, size).map_err(no)?;
-    let made = match tube::Tube::find(&found) {
-        Some(tube) => tube.and_then(|tube| tube.mesh(&scaled, size)),
-        None => blocks::mesh(&scaled, &found, size, cx),
+    let found = shapes(&scaled, &faces, size);
+    let origin = Origin {
+        part,
+        faces: &faces,
+        scaled: &scaled,
+        min,
+        unit,
+        size,
     };
-    let made = made.map_err(no)?;
-    cx.check_cancelled()?;
-
-    // No side lies on what is left out: beside a chamfer the whole end belongs to its face.
-    let narrow = |t: &u32| found.narrow[faces.of_triangle[*t as usize] as usize];
-    let kept: Vec<u32> = (0..scaled.triangles.len() as u32).filter(|t| !narrow(t)).collect();
-    let tree = Tree::new(kept.len(), &|i| corners(&scaled, kept[i as usize]), cx)?;
-    let worst = made.cells.iter().map(|c| quality(&made.points, c)).fold(1.0, f64::min);
-    let mut raw = Raw::default();
-    raw.points = made.points.iter().map(|p| add(scale(*p, unit), min)).collect();
-    if worst < WORST {
-        return Err(no(format!("a cell would be too distorted ({worst:.2})")));
-    }
-    for cell in &made.cells {
-        raw.add(Element::Cell(CellKind::Hexahedron), cell)?;
-    }
-    drop(made);
-    let (mut own, volumes) = raw.finish(cx)?;
-    let (report, links) = surface::examine(&mut own, 0, Some(&volumes.side_of_triangle), cx)?;
-    let share = report.volume.unwrap_or(0.0) / volume;
-    if (share - 1.0).abs() > VOLUME {
-        return Err(no(format!(
-            "a mesh of this size would have {:.0} % of its volume",
-            100.0 * share
-        )));
-    }
-
-    // Each side belongs to the face of the part it lies on.
-    let mut lies_on = vec![];
-    for sides in (0..own.triangles.len())
-        .collect::<Vec<_>>()
-        .chunk_by(|a, b| volumes.side_of_triangle[*a] == volumes.side_of_triangle[*b])
-    {
-        let points = sides
-            .iter()
-            .flat_map(|t| own.triangles[*t])
-            .map(|p| own.points[p as usize]);
-        let middle = scale(points.fold([0.0; 3], add), 1.0 / (3 * sides.len()) as f64);
-        let middle = scale(sub(middle, min), 1.0 / unit);
-        let nearest = Cell::new((f64::INFINITY, 0));
-        let off = tree.nearest(middle, &|i| {
-            let t = kept[i as usize];
-            let off = distance(middle, corners(&scaled, t));
-            if (off, t) < nearest.get() {
-                nearest.set((off, t));
+    if found.other.is_none() {
+        let made = match tube::Tube::find(&found) {
+            Some(tube) => tube.and_then(|tube| tube.mesh(&scaled, size)),
+            None => blocks::mesh(&scaled, &found, size, cx),
+        };
+        cx.check_cancelled()?;
+        if let Ok(made) = made {
+            match origin.fitted(made, None, &found.narrow, cx) {
+                Err(JobError::BadInput(_)) => {}
+                done => return done,
             }
-            off
-        });
-        if off > 0.5 * size {
-            return Err(no("the mesh would leave its surface".into()));
         }
-        lies_on.extend(sides.iter().map(|_| nearest.get().1));
     }
-    let names: Vec<u32> = lies_on.iter().map(|t| faces.of_triangle[*t as usize]).collect();
-    if let Some(lost) = (0..faces.areas.len()).find(|f| !found.narrow[*f] && !names.contains(&(*f as u32))) {
-        return Err(no(format!(
-            "the mesh would miss a face with {:.1} % of the surface",
-            100.0 * faces.areas[lost] / part.report.area
-        )));
-    }
-    let narrow = faces.areas.iter().zip(&found.narrow).filter(|(_, narrow)| **narrow);
-    let left_out = narrow.map(|(area, _)| area).fold(0.0, |sum, area| sum + area) / part.report.area;
-    Ok(Fitted {
-        part: Part {
-            format: part.format,
-            surface: own,
-            report: crate::Report {
-                unit: part.report.unit,
-                ..report
+    let areas = faces.areas.iter().zip(&found.widths);
+    let narrow: Vec<bool> = areas.map(|(area, width)| *area == 0.0 || *width < 0.6 * size).collect();
+    let (made, sides) = overlay::mesh(&scaled, &faces, &found, &narrow, size, cx)?;
+    origin.fitted(made, Some(&sides), &narrow, cx)
+}
+
+/// What a mesh was made from. `scaled` and `size` are in hundredths of the part, each `unit` long, from `min` on.
+struct Origin<'a> {
+    part: &'a Part,
+    faces: &'a Faces,
+    scaled: &'a Surface,
+    min: Vec3,
+    unit: f64,
+    size: f64,
+}
+
+impl Origin<'_> {
+    /// Checks the mesh and finds the triangle under each side: on the face in `sides`, or on the nearest one.
+    fn fitted(
+        &self,
+        made: Cells,
+        sides: Option<&Sides>,
+        narrow: &[bool],
+        cx: &Context<'_>,
+    ) -> Result<Fitted, JobError> {
+        let Self {
+            part,
+            faces,
+            scaled,
+            min,
+            unit,
+            size,
+        } = *self;
+        let no = |why: String| JobError::BadInput(format!("no mesh along the surface of this part: {why}"));
+        let volume = part.report.volume.unwrap_or(0.0);
+        // No side lies on what is left out: beside a chamfer the whole end belongs to its face.
+        let face_of = |t: u32| faces.of_triangle[t as usize];
+        let kept: Vec<u32> = (0..scaled.triangles.len() as u32)
+            .filter(|t| !narrow[face_of(*t) as usize])
+            .collect();
+        let tree = Tree::new(kept.len(), &|i| corners(scaled, kept[i as usize]), cx)?;
+        let worst = match sides {
+            Some(_) => upright_quality,
+            None => quality,
+        };
+        let worst = made.cells.iter().map(|c| worst(&made.points, c)).fold(1.0, f64::min);
+        let mut raw = Raw::default();
+        raw.points = made.points.iter().map(|p| add(scale(*p, unit), min)).collect();
+        if worst < WORST {
+            return Err(no(format!(
+                "a cell would be too distorted ({worst:.2}); another size may help"
+            )));
+        }
+        for cell in &made.cells {
+            raw.add(Element::Cell(CellKind::Hexahedron), cell)?;
+        }
+        drop(made);
+        let (mut own, volumes) = raw.finish(cx)?;
+        let (report, links) = surface::examine(&mut own, 0, Some(&volumes.side_of_triangle), cx)?;
+        let share = report.volume.unwrap_or(0.0) / volume;
+        if (share - 1.0).abs() > VOLUME {
+            return Err(no(format!(
+                "with cells of this size the mesh would have {:.0} % of its volume; smaller ones may help",
+                100.0 * share
+            )));
+        }
+
+        // Each side belongs to the face of the part it lies on.
+        let known: BTreeMap<[u32; 4], u32> = sides
+            .iter()
+            .flat_map(|s| s.corners.iter().zip(&s.faces))
+            .map(|(corners, face)| (sorted(*corners), *face))
+            .collect();
+        let mut away = 0;
+        let mut lies_on = vec![];
+        for sides in (0..own.triangles.len())
+            .collect::<Vec<_>>()
+            .chunk_by(|a, b| volumes.side_of_triangle[*a] == volumes.side_of_triangle[*b])
+        {
+            let points = sides
+                .iter()
+                .flat_map(|t| own.triangles[*t])
+                .map(|p| own.points[p as usize]);
+            let middle = scale(points.fold([0.0; 3], add), 1.0 / (3 * sides.len()) as f64);
+            let middle = scale(sub(middle, min), 1.0 / unit);
+            let mut nodes: Vec<u32> = sides
+                .iter()
+                .flat_map(|t| own.triangles[*t])
+                .map(|p| volumes.node_of_point[p as usize])
+                .collect();
+            nodes.sort_unstable();
+            nodes.dedup();
+            let face = <[u32; 4]>::try_from(nodes).ok().and_then(|n| known.get(&n));
+            let nearest = Cell::new((f64::INFINITY, 0));
+            let off = tree.nearest(middle, &|i| {
+                let t = kept[i as usize];
+                if face.is_some_and(|f| *f != face_of(t)) {
+                    return f64::INFINITY;
+                }
+                let off = distance(middle, corners(scaled, t));
+                if (off, t) < nearest.get() {
+                    nearest.set((off, t));
+                }
+                off
+            });
+            away += usize::from(off > 0.5 * size);
+            lies_on.extend(sides.iter().map(|_| nearest.get().1));
+        }
+        // A layer may leave its faces in a few places where the part is finer than a cell.
+        let most_away = if sides.is_some() {
+            AWAY * lies_on.len() as f64 / 2.0
+        } else {
+            0.0
+        };
+        if away as f64 > most_away {
+            return Err(no("the mesh would leave its surface; smaller cells may help".into()));
+        }
+        let names: Vec<u32> = lies_on.iter().map(|t| faces.of_triangle[*t as usize]).collect();
+        if let Some(lost) = (0..faces.areas.len()).find(|f| !narrow[*f] && !names.contains(&(*f as u32))) {
+            return Err(no(format!(
+                "with cells of this size the mesh would miss a face with {:.1} % of the surface",
+                100.0 * faces.areas[lost] / part.report.area
+            )));
+        }
+        let narrow = faces.areas.iter().zip(narrow).filter(|(_, narrow)| **narrow);
+        let left_out = narrow.map(|(area, _)| area).fold(0.0, |sum, area| sum + area) / part.report.area;
+        Ok(Fitted {
+            part: Part {
+                format: part.format,
+                surface: own,
+                report: crate::Report {
+                    unit: part.report.unit,
+                    ..report
+                },
+                volume: Some(volumes),
+                repair: None,
+                links,
+                cad_faces: Some(names),
             },
-            volume: Some(volumes),
-            repair: None,
-            links,
-            cad_faces: Some(names),
-        },
-        lies_on,
-        worst,
-        volume: share,
-        left_out,
-    })
+            lies_on,
+            worst,
+            volume: share,
+            left_out,
+        })
+    }
+}
+
+/// The three neighbors of each corner of a hexahedron, counterclockwise as seen from inside.
+const EDGES: [[usize; 3]; 8] = [
+    [1, 3, 4],
+    [2, 0, 5],
+    [3, 1, 6],
+    [0, 2, 7],
+    [7, 5, 0],
+    [4, 6, 1],
+    [5, 7, 2],
+    [6, 4, 3],
+];
+
+fn sorted(mut side: [u32; 4]) -> [u32; 4] {
+    side.sort_unstable();
+    side
 }
 
 fn corners(surface: &Surface, t: u32) -> [Vec3; 3] {
@@ -181,19 +291,20 @@ fn normalized(a: Vec3) -> Vec3 {
 
 /// The smallest volume that the edges of a corner span, as a share of a box from edges as long. Below 0 where a corner
 /// is turned inside out.
+fn upright_quality(points: &[Vec3], cell: &[u32; 8]) -> f64 {
+    corner_shapes(points, cell).into_iter().fold(1.0, f64::min)
+}
+
+/// The same for a cell whose corners may be listed the other way around.
 fn quality(points: &[Vec3], cell: &[u32; 8]) -> f64 {
-    const EDGES: [[usize; 3]; 8] = [
-        [1, 3, 4],
-        [2, 0, 5],
-        [3, 1, 6],
-        [0, 2, 7],
-        [7, 5, 0],
-        [4, 6, 1],
-        [5, 7, 2],
-        [6, 4, 3],
-    ];
+    let corners = corner_shapes(points, cell);
+    let turned = if corners.iter().sum::<f64>() < 0.0 { -1.0 } else { 1.0 };
+    corners.iter().map(|c| turned * c).fold(1.0, f64::min)
+}
+
+fn corner_shapes(points: &[Vec3], cell: &[u32; 8]) -> [f64; 8] {
     let at = |i: usize| points[cell[i] as usize];
-    let corners: [f64; 8] = std::array::from_fn(|i| {
+    std::array::from_fn(|i| {
         let [a, b, c] = EDGES[i].map(|j| sub(at(j), at(i)));
         let box_of = length(a) * length(b) * length(c);
         if box_of > 0.0 {
@@ -201,9 +312,7 @@ fn quality(points: &[Vec3], cell: &[u32; 8]) -> f64 {
         } else {
             0.0
         }
-    });
-    let turned = if corners.iter().sum::<f64>() < 0.0 { -1.0 } else { 1.0 };
-    corners.iter().map(|c| turned * c).fold(1.0, f64::min)
+    })
 }
 
 /// Numbers for points; those closer than rounding are one.
@@ -259,6 +368,14 @@ fn even_out(
                 *point = add(*point, allow(i, scale(sum, 0.5 / count)));
             }
         }
+    }
+}
+
+/// A direction along x, y or z stays free of rounding.
+fn tidy(a: Vec3) -> Vec3 {
+    match (0..3).find(|d| a[*d].abs() > 1.0 - 1e-9) {
+        Some(d) => std::array::from_fn(|i| if i == d { a[d].signum() } else { 0.0 }),
+        None => a,
     }
 }
 

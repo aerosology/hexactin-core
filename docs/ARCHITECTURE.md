@@ -198,22 +198,33 @@ of the cut cells, conditions on faces, thin walls; and the surface of a result (
 A mesh file is computed on its own cells: `place/on_mesh.rs` puts the same conditions on the outer sides of these. For the view and for saving,
 `place/sampling.rs` reads its density off on a grid, so nothing after the solver has to know free meshes.
 
-**Hexahedra along the surface** (`fitted/`, `body_fitted`). From a closed surface alone, without anything to choose but the size of the cells. No method
-does this for every part, so two kinds are recognized, in any position and unit, and all else is refused with the reason:
+**Hexahedra along the surface** (`fitted/`, `body_fitted`). From a closed surface alone, without anything to choose but the size of the cells. Two kinds
+of parts get rows throughout, in any position and unit:
 
 - *Round tubes with holes across the wall* (`tube.rs`): meshed unrolled, then rolled up in layers. Lines through the wall follow the bore close to a hole.
 - *Flat faces and cylinders along three directions at right angles* (`blocks.rs`): bricks between lines through the faces, and around each cylinder a block with
   even rings.
 
-Shared by both: `shapes.rs` finds planes and cylinders, `rows.rs` finds the numbers of cells closest to the wanted size that match around every block, exactly
-the same for mirrored rows; then the points in between are evened out. Faces narrower than a cell, such as chamfers, are left out if they are at most 5 % of the
-surface together. A mesh whose volume is off by more than 3 %, that misses a face, or with a corner far from a right angle is refused as well.
+`shapes.rs` finds planes and cylinders, `rows.rs` finds the numbers of cells closest to the wanted size that match around every block, exactly
+the same for mirrored rows; then the points in between are evened out.
+
+*All other parts* (`overlay.rs`), and those that the first two cannot mesh:
+
+1. `voxels.rs`: cubes along the largest flat faces, with lines through them; those at least half inside stay. Cubes that touch only in an edge or a corner are
+   joined or parted. Around a hole cubes come out, as far as nothing breaks.
+2. Each outer side gets the face of the part it lies on. Faces where the cubes make stairs get a layer of cells, holes two rows.
+3. `smooth.rs`: the points are moved until the sides lie on their faces and the cells are close to cubes. Cells turned inside out are turned back. Where a
+   cell stays bad, its points may leave the face a little.
+
+Faces narrower than a cell, such as chamfers, are left out. A mesh whose volume is off by more than 3 %, that misses a face, leaves the surface in more than 1 %
+of its sides, or with a corner far from a right angle is refused with the reason. For a layer that means: the cells are too large for the thin walls.
 Each side of the mesh knows the triangle of the part it lies on (`liesOn` of the job `fit-mesh`): conditions and faces are carried over by it, while the
 page goes on showing and cutting the part itself. Choices ignore a thousandth of a cell,
-because the last digits of a file differ with its unit and place.
+because the last digits of a file differ with its unit and place. The layer goes further: it is the same for a turned or mirrored part up to a few percent of
+a cell, and bit for bit the same for any number of threads.
 
-Walls that bend need [bending modes](#the-solver) to gain from such a mesh. Not possible yet: cylinders that cross or lie in each other's blocks (a flange with
-bolt holes in its ring), rounded edges wider than a cell, slanted faces, free-form surfaces.
+Walls that bend need [bending modes](#the-solver) to gain from such a mesh. Compared at the same error of a solid part, a layer gains for thin curved walls
+(two parts were 2 and 3.5 times faster per iteration) and nothing for thick parts, where cubes with cut borders are as good.
 
 **Mending a surface** (`repair.rs`, `repair` of the job `open-file`) happens only when the page asks for it, and says what it changed. It works on triangles
 and their edges alone, in this order:

@@ -4,7 +4,7 @@
 use super::shapes::{Shapes, across};
 use super::{
     Cells, Numbers, around, between, block_width, border, count, divided, even_out, far, in_cells, quality, ringed,
-    rows, unique_edges,
+    rows, tidy, unique_edges,
 };
 use crate::Surface;
 use crate::angle::{cos, sin};
@@ -56,11 +56,6 @@ fn frame(shapes: &Shapes) -> Result<[Vec3; 3], String> {
     let second = second.map_or(across(first), |(_, d)| {
         super::normalized(sub(*d, scale(first, dot(*d, first))))
     });
-    // A part along x, y and z stays free of rounding.
-    let tidy = |a: Vec3| match (0..3).find(|d| a[*d].abs() > 1.0 - 1e-9) {
-        Some(d) => std::array::from_fn(|i| if i == d { a[d].signum() } else { 0.0 }),
-        None => a,
-    };
     let (first, second) = (tidy(first), tidy(second));
     Ok([first, second, cross(first, second)])
 }

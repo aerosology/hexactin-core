@@ -1,0 +1,311 @@
+//! Moves the points of a mesh so that its sides lie on the faces of the part and its cells are close to cubes.
+//!
+//! The measure of a cell's corner is the one of Garanzha and Kaporin, regularized so that cells turned inside out are
+//! turned back (Garanzha, Kaporin, Kudryavtseva, Protais, Ray, Sokolov: Foldover-free maps in 50 lines of code, 2021).
+
+use super::skin::{Question, Skin};
+use super::{Cells, EDGES, Sides, normalized, upright_quality};
+use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
+use topo_core::job::{Context, JobError};
+use topo_core::pool::Parts;
+
+/// Turns in which the sides are drawn to their faces more and more.
+const TURNS: usize = 10;
+/// Turns more in which bad cells may leave their faces a little.
+const EXTRA: usize = 6;
+const STEPS: usize = 60;
+/// Below it a corner counts as bad: 1 is a right angle, 0 is flat.
+const BAD: f64 = 0.2;
+const GOOD_ENOUGH: f64 = 0.12;
+/// How much the volume of a cell counts against its shape.
+const VOLUME: f64 = 0.03;
+/// Cells to one part of the work; the sums of the parts are added in order.
+const CHUNK: usize = 256;
+
+/// A point is drawn to a plane.
+struct Pull {
+    point: u32,
+    normal: Vec3,
+    at: f64,
+    weight: f64,
+}
+
+struct Energy<'a> {
+    cells: &'a [[u32; 8]],
+    /// For each point the corners of cells that lie there, as eight times the cell and the corner
+    uses: Vec<u32>,
+    first_use: Vec<u32>,
+    pulls: Vec<Pull>,
+    epsilon: f64,
+}
+
+fn all_dot(a: &[Vec3], b: &[Vec3]) -> f64 {
+    a.iter().zip(b).fold(0.0, |sum, (a, b)| sum + dot(*a, *b))
+}
+
+impl Energy<'_> {
+    /// Also writes the gradient; `forces` is room for it at every corner of the cells.
+    fn at(&self, points: &[Vec3], gradient: &mut [Vec3], forces: &mut [[Vec3; 8]], cx: &Context<'_>) -> f64 {
+        let chunks = self.cells.len().div_ceil(CHUNK);
+        let mut sums = vec![0.0; chunks];
+        {
+            let (sums, forces) = (Parts::new(&mut sums), Parts::new(forces));
+            cx.pool.run(chunks, 1, &|n| {
+                let first = n * CHUNK;
+                let cells = &self.cells[first..self.cells.len().min(first + CHUNK)];
+                // SAFETY: every item has its own cells and its own sum.
+                let (sum, forces) = unsafe { (&mut sums.part(n, 1)[0], forces.part(first, cells.len())) };
+                for (cell, force) in cells.iter().zip(forces) {
+                    *force = [[0.0; 3]; 8];
+                    let at = cell.map(|p| points[p as usize]);
+                    for i in 0..8 {
+                        *sum += self.corner(&at, i, force);
+                    }
+                }
+            });
+        }
+        let parts = Parts::new(gradient);
+        cx.pool.run(points.len(), 4 * CHUNK, &|p| {
+            let uses = &self.uses[self.first_use[p] as usize..self.first_use[p + 1] as usize];
+            let force = |u: &u32| forces[*u as usize / 8][*u as usize % 8];
+            // SAFETY: every item has its own point.
+            unsafe { parts.part(p, 1)[0] = uses.iter().fold([0.0; 3], |sum, u| add(sum, force(u))) };
+        });
+        let mut energy = sums.iter().sum::<f64>();
+        for pull in &self.pulls {
+            let p = pull.point as usize;
+            let off = dot(points[p], pull.normal) - pull.at;
+            energy += pull.weight * off * off;
+            gradient[p] = add(gradient[p], scale(pull.normal, 2.0 * pull.weight * off));
+        }
+        energy
+    }
+
+    #[inline(always)]
+    fn corner(&self, at: &[Vec3; 8], i: usize, force: &mut [Vec3; 8]) -> f64 {
+        let [a, b, c] = EDGES[i].map(|j| sub(at[j], at[i]));
+        let across = [cross(b, c), cross(c, a), cross(a, b)];
+        let volume = dot(a, across[0]);
+        let root = (self.epsilon * self.epsilon + volume * volume).sqrt();
+        let positive = (volume + root) / 2.0;
+        let slope = (1.0 + volume / root) / 2.0;
+        let square = (dot(a, a) + dot(b, b) + dot(c, c)) / 3.0;
+        let long = square.sqrt();
+        let shape = square * long / positive;
+        let size = VOLUME * (volume * volume + 1.0) / (2.0 * positive);
+        let by_edge = long / positive;
+        let by_volume = (VOLUME * volume - (shape + size) * slope) / positive;
+        for (k, edge) in [a, b, c].into_iter().enumerate() {
+            let g = add(scale(edge, by_edge), scale(across[k], by_volume));
+            force[EDGES[i][k]] = add(force[EDGES[i][k]], g);
+            force[i] = sub(force[i], g);
+        }
+        shape + size
+    }
+
+    /// Goes downhill (L-BFGS).
+    fn lower(&self, points: &mut Vec<Vec3>, cx: &Context<'_>) -> Result<(), JobError> {
+        const KEPT: usize = 10;
+        let mut forces = vec![[[0.0; 3]; 8]; self.cells.len()];
+        let mut gradient = vec![[0.0; 3]; points.len()];
+        let mut energy = self.at(points, &mut gradient, &mut forces, cx);
+        // Steps, changes of the gradient, and 1 / their product
+        let mut known: Vec<(Vec<Vec3>, Vec<Vec3>, f64)> = vec![];
+        let mut next_gradient = gradient.clone();
+        for _ in 0..STEPS {
+            cx.check_cancelled()?;
+            let mut way = gradient.clone();
+            let mut shares = vec![];
+            let onto = |way: &mut [Vec3], other: &[Vec3], by: f64| {
+                way.iter_mut().zip(other).for_each(|(w, o)| *w = add(*w, scale(*o, by)));
+            };
+            for (step, change, by) in known.iter().rev() {
+                let share = by * all_dot(step, &way);
+                onto(&mut way, change, -share);
+                shares.push(share);
+            }
+            let first = match known.last() {
+                Some((_, change, by)) => 1.0 / (by * all_dot(change, change)),
+                None => 0.1 / all_dot(&gradient, &gradient).sqrt().max(1e-300),
+            };
+            way.iter_mut().for_each(|w| *w = scale(*w, first));
+            for ((step, change, by), share) in known.iter().zip(shares.iter().rev()) {
+                let back = by * all_dot(change, &way);
+                onto(&mut way, step, share - back);
+            }
+            let slope = -all_dot(&way, &gradient);
+            if slope >= 0.0 {
+                known.clear();
+                continue;
+            }
+            let mut by = 1.0;
+            let next = loop {
+                let next: Vec<Vec3> = points.iter().zip(&way).map(|(p, w)| sub(*p, scale(*w, by))).collect();
+                let reached = self.at(&next, &mut next_gradient, &mut forces, cx);
+                if reached <= energy + 1e-4 * by * slope {
+                    let gain = energy - reached;
+                    energy = reached;
+                    break Some((next, gain));
+                }
+                by /= 2.0;
+                if by < 1e-6 {
+                    break None;
+                }
+            };
+            let Some((next, gain)) = next else {
+                break;
+            };
+            let step: Vec<Vec3> = next.iter().zip(points.iter()).map(|(a, b)| sub(*a, *b)).collect();
+            let change: Vec<Vec3> = next_gradient.iter().zip(&gradient).map(|(a, b)| sub(*a, *b)).collect();
+            let product = all_dot(&step, &change);
+            if product > 0.0 {
+                if known.len() == KEPT {
+                    known.remove(0);
+                }
+                known.push((step, change, 1.0 / product));
+            }
+            *points = next;
+            std::mem::swap(&mut gradient, &mut next_gradient);
+            if gain < 1e-7 * energy {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `size` is that of the cells that the part should get.
+pub fn smooth(made: &mut Cells, sides: &Sides, skin: &Skin<'_>, size: f64, cx: &Context<'_>) -> Result<(), JobError> {
+    let count = made.points.len();
+    let mut points: Vec<Vec3> = made.points.iter().map(|p| scale(*p, 1.0 / size)).collect();
+    let mut first_use = vec![0u32; count + 1];
+    made.cells
+        .as_flattened()
+        .iter()
+        .for_each(|p| first_use[*p as usize + 1] += 1);
+    (0..count).for_each(|p| first_use[p + 1] += first_use[p]);
+    let mut uses = vec![0; made.cells.len() * 8];
+    let mut free = first_use.clone();
+    for (u, p) in made.cells.as_flattened().iter().enumerate() {
+        uses[free[*p as usize] as usize] = u as u32;
+        free[*p as usize] += 1;
+    }
+    let mut energy = Energy {
+        cells: &made.cells,
+        uses,
+        first_use,
+        pulls: vec![],
+        epsilon: 0.0,
+    };
+    let mut share = vec![1.0; count];
+    let mut weight = 5.0;
+    for turn in 0..TURNS + EXTRA {
+        if turn >= 6 {
+            let mut worst = 1.0f64;
+            let mut bad = vec![false; count];
+            for cell in &made.cells {
+                let q = upright_quality(&points, cell);
+                worst = worst.min(q);
+                if q < BAD {
+                    cell.iter().for_each(|p| bad[*p as usize] = true);
+                }
+            }
+            if turn >= TURNS && worst > GOOD_ENOUGH {
+                break;
+            }
+            (0..count).filter(|p| bad[*p]).for_each(|p| share[p] *= 0.1);
+        }
+        energy.pulls = pulls(&points, sides, skin, size, cx);
+        energy
+            .pulls
+            .iter_mut()
+            .for_each(|p| p.weight = weight * share[p.point as usize]);
+        weight = f64::min(2.5 * weight, 5000.0);
+        let least = made.cells.iter().flat_map(|cell| {
+            let at = cell.map(|p| points[p as usize]);
+            (0..8).map(move |i| {
+                let [a, b, c] = EDGES[i].map(|j| sub(at[j], at[i]));
+                dot(a, cross(b, c))
+            })
+        });
+        let least = least.fold(f64::INFINITY, f64::min);
+        energy.epsilon = (1e-6 + 0.04 * least.min(0.0) * least.min(0.0)).sqrt();
+        energy.lower(&mut points, cx)?;
+    }
+    made.points = points.iter().map(|p| scale(*p, size)).collect();
+    Ok(())
+}
+
+/// One for each point and each face it lies on. Where a face turns sharply at the point, one for each way its sides face.
+fn pulls(points: &[Vec3], sides: &Sides, skin: &Skin<'_>, size: f64, cx: &Context<'_>) -> Vec<Pull> {
+    const SHARP: f64 = 0.88;
+    let normals: Vec<Vec3> = sides.corners.iter().map(|s| side_normal(points, s)).collect();
+    let questions: Vec<Question> = (0..normals.len())
+        .map(|s| Question {
+            place: scale(side_middle(points, &sides.corners[s]), size),
+            face: sides.faces[s],
+            normal: normals[s],
+        })
+        .collect();
+    let on_face = skin.ask(&questions, cx);
+    // Point, face, and the corner of the side
+    let mut corners: Vec<(u32, u32, u32)> = vec![];
+    for (s, side) in sides.corners.iter().enumerate() {
+        corners.extend(side.iter().map(|p| (*p, sides.faces[s], s as u32)));
+    }
+    corners.sort_unstable();
+    let mut wanted: Vec<(u32, u32, Vec3)> = vec![];
+    for group in corners.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+        let faces = |s: u32| on_face[s as usize].normal;
+        let sum = group.iter().fold([0.0; 3], |sum, c| add(sum, faces(c.2)));
+        let mean = scale(sum, 1.0 / length(sum).max(1e-30));
+        let sharp = group.iter().any(|c| dot(mean, faces(c.2)) < SHARP);
+        let way = |s: u32| {
+            if !sharp {
+                return 0;
+            }
+            let n = faces(s);
+            let d = (0..3).fold(0, |m, d| if n[d].abs() > n[m].abs() { d } else { m });
+            1 + 2 * d + usize::from(n[d] > 0.0)
+        };
+        for kind in 0..7 {
+            let mut of_kind = group.iter().filter(|c| way(c.2) == kind).peekable();
+            if of_kind.peek().is_some() {
+                let sum = of_kind.fold([0.0; 3], |sum, c| add(sum, normals[c.2 as usize]));
+                let normal = scale(sum, 1.0 / length(sum).max(1e-30));
+                wanted.push((group[0].0, group[0].1, normal));
+            }
+        }
+    }
+    let questions: Vec<Question> = wanted
+        .iter()
+        .map(|(p, face, normal)| Question {
+            place: scale(points[*p as usize], size),
+            face: *face,
+            normal: *normal,
+        })
+        .collect();
+    let answers = skin.ask(&questions, cx);
+    let pull = |((point, _, _), answer): (&(u32, u32, Vec3), &super::skin::Answer)| Pull {
+        point: *point,
+        normal: answer.normal,
+        at: dot(answer.place, answer.normal) / size,
+        weight: 0.0,
+    };
+    wanted.iter().zip(&answers).map(pull).collect()
+}
+
+pub fn side_middle(points: &[Vec3], side: &[u32; 4]) -> Vec3 {
+    scale(side.iter().fold([0.0; 3], |sum, p| add(sum, points[*p as usize])), 0.25)
+}
+
+/// Zero for a side without an area.
+pub fn side_normal(points: &[Vec3], side: &[u32; 4]) -> Vec3 {
+    let [a, b, c, d] = side.map(|p| points[p as usize]);
+    let normal = cross(sub(c, a), sub(d, b));
+    if dot(normal, normal) > 0.0 {
+        normalized(normal)
+    } else {
+        normal
+    }
+}

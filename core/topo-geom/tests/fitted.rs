@@ -6,13 +6,17 @@ mod support;
 use std::f64::consts::PI;
 use support::{Triangle, binary, fixture, open, patch, text};
 use topo_core::job::{CancelWord, Context, JobError};
-use topo_core::pool::Pool;
+use topo_core::pool::{NativePool, Pool};
 use topo_geom::{Fitted, Part, body_fitted};
 
 fn try_fit(part: &Part, size: f64) -> Result<Fitted, JobError> {
-    let (pool, cancel) = (Pool::new(), CancelWord::new());
+    fit_with(&Pool::new(), part, size)
+}
+
+fn fit_with(pool: &Pool, part: &Part, size: f64) -> Result<Fitted, JobError> {
+    let cancel = CancelWord::new();
     let cx = Context {
-        pool: &pool,
+        pool,
         cancel: &cancel,
         id: 1,
     };
@@ -77,8 +81,46 @@ fn drilled([inner, outer]: [f64; 2], long: f64, r: f64) -> Vec<Triangle> {
     all
 }
 
+/// The outline of a wall as distance from the axis and height, counterclockwise with the axis upwards, once around.
+fn turned(wall: &[[f64; 2]]) -> Vec<Triangle> {
+    let sides = (0..wall.len()).flat_map(|i| {
+        let ends = [wall[i], wall[(i + 1) % wall.len()]];
+        patch(240, 1, |a, k| {
+            let [r, z] = ends[k.round() as usize];
+            let (s, c) = (2.0 * PI * a).sin_cos();
+            [r * c, r * s, z]
+        })
+    });
+    sides.collect()
+}
+
+/// A cone with a hole along its axis.
+fn cone() -> Part {
+    let wall = [[4.0, 0.0], [16.0, 0.0], [10.0, 12.0], [4.0, 12.0]];
+    open("cone.stl", &text(&turned(&wall))).unwrap()
+}
+
+/// Without a flat face or an edge.
+fn ring() -> Part {
+    let wall: Vec<[f64; 2]> = (0..60)
+        .map(|i| (PI * f64::from(i) / 30.0).sin_cos())
+        .map(|(s, c)| [12.0 + 5.0 * c, 5.0 * s])
+        .collect();
+    open("ring.stl", &text(&turned(&wall))).unwrap()
+}
+
+fn cantilever() -> Part {
+    open("round_cantilever.stl", &fixture("geometry/round_cantilever.stl")).unwrap()
+}
+
 fn moved(triangles: &[Triangle], to: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<Triangle> {
     triangles.iter().map(|t| t.map(&to)).collect()
+}
+
+fn area([a, b, c]: &Triangle) -> f64 {
+    let [u, v] = [b, c].map(|p| [0, 1, 2].map(|d| p[d] - a[d]));
+    let n = [0, 1, 2].map(|d| u[(d + 1) % 3] * v[(d + 2) % 3] - u[(d + 2) % 3] * v[(d + 1) % 3]);
+    n.iter().map(|x| x * x).sum::<f64>().sqrt() / 2.0
 }
 
 fn triangles(part: &Part) -> Vec<Triangle> {
@@ -137,8 +179,75 @@ fn the_mesh_fills_the_part_and_keeps_its_faces() {
 }
 
 #[test]
+fn any_other_part_gets_a_layer_along_its_surface() {
+    for (name, part, size, worst) in [
+        ("cantilever", cantilever(), 1.0, 0.6),
+        ("cone", cone(), 1.5, 0.3),
+        ("ring", ring(), 1.0, 0.3),
+    ] {
+        let fitted = fit(&part, size);
+        println!("{name}: volume {}, worst {}", fitted.volume, fitted.worst);
+        assert!((fitted.volume - 1.0).abs() < 0.01, "{name}: {}", fitted.volume);
+        assert!(fitted.worst > worst, "{name}: {}", fitted.worst);
+        assert!(fitted.part.report.open_edges.is_empty() && fitted.part.report.bodies == 1);
+        let mut areas = vec![0.0; part.faces(30.0).unwrap().areas.len()];
+        let faces = part.faces(30.0).unwrap();
+        for (side, on) in triangles(&fitted.part).iter().zip(&fitted.lies_on) {
+            areas[faces.of_triangle[*on as usize] as usize] += area(side);
+        }
+        for (before, after) in faces.areas.iter().zip(&areas) {
+            assert!(
+                (after / before - 1.0).abs() < 0.03,
+                "{name}: {:?} {areas:?}",
+                faces.areas
+            );
+        }
+    }
+}
+
+/// Two rows around the hole: as many points at the same distance in both.
+#[test]
+fn a_hole_has_even_rows_around_it() {
+    let fitted = fit(&cone(), 1.5);
+    let mut off: Vec<f64> = fitted
+        .part
+        .volume
+        .as_ref()
+        .unwrap()
+        .mesh
+        .points
+        .iter()
+        .filter(|p| p[2] < 0.01)
+        .map(|p| (p[0] * p[0] + p[1] * p[1]).sqrt() - 4.0)
+        .collect();
+    off.sort_by(f64::total_cmp);
+    let count = off.iter().filter(|x| x.abs() < 0.05).count();
+    println!("{count} {off:.2?}");
+    assert!(count >= 12, "{off:?}");
+    assert!(off[2 * count - 1] - off[count] < 0.3 && off[count] > 0.6, "{off:?}");
+}
+
+#[test]
+fn threads_change_nothing() {
+    let pool = NativePool::new(4).unwrap();
+    let (one, more) = (fit(&cone(), 1.0), fit_with(&pool, &cone(), 1.0).unwrap());
+    let points = |f: &Fitted| {
+        f.part
+            .volume
+            .as_ref()
+            .unwrap()
+            .mesh
+            .points
+            .iter()
+            .map(|p| p.map(f64::to_bits))
+            .collect::<Vec<_>>()
+    };
+    assert!(points(&one) == points(&more) && one.lies_on == more.lies_on);
+}
+
+#[test]
 fn each_side_knows_the_triangle_it_lies_on() {
-    for (part, size) in [(bracket(), 2.0), (tube(), 1.0)] {
+    for (part, size) in [(bracket(), 2.0), (tube(), 1.0), (cantilever(), 1.0), (cone(), 1.5)] {
         let fitted = fit(&part, size);
         let (sides, whole) = (triangles(&fitted.part), triangles(&part));
         assert_eq!(fitted.lies_on.len(), sides.len());
@@ -170,17 +279,8 @@ fn each_side_knows_the_triangle_it_lies_on() {
 /// A support on the end of a tube must hold all of the mesh there, also where the part has a chamfer.
 #[test]
 fn an_end_beside_a_chamfer_belongs_to_its_face() {
-    // Around the wall, counterclockwise seen with the axis upwards
     let wall = [[8.0, 0.0], [9.4, 0.0], [10.0, 0.6], [10.0, 40.0], [8.0, 40.0]];
-    let sides = (0..wall.len()).flat_map(|i| {
-        let ends = [wall[i], wall[(i + 1) % wall.len()]];
-        patch(240, 1, |a, k| {
-            let [r, z] = ends[k.round() as usize];
-            let (s, c) = (2.0 * PI * a).sin_cos();
-            [r * c, r * s, z]
-        })
-    });
-    let part = open("chamfer.stl", &text(&sides.collect::<Vec<_>>())).unwrap();
+    let part = open("chamfer.stl", &text(&turned(&wall))).unwrap();
     let fitted = fit(&part, 1.0);
     assert!((0.01..0.03).contains(&fitted.left_out), "{}", fitted.left_out);
     let whole = triangles(&part);
@@ -220,7 +320,12 @@ fn outline(fitted: &Fitted) -> (usize, usize, Vec<f64>) {
 fn place_unit_and_order_change_nothing() {
     // The wall of the tube is 2.5 cells thick, where a last digit could decide.
     let plate = open("plate.stl", &fixture("geometry/plate_with_holes.stl")).unwrap();
-    for (part, size) in [(bracket(), 2.5), (plate, 2.0), (tube(), 0.8)] {
+    for (part, size, close) in [
+        (bracket(), 2.5, 0.01),
+        (plate, 2.0, 0.01),
+        (tube(), 0.8, 0.01),
+        (cantilever(), 1.3, 0.05),
+    ] {
         let own = triangles(&part);
         let one = outline(&fit(&part, size));
         let backwards: Vec<_> = own.iter().rev().copied().collect();
@@ -233,7 +338,7 @@ fn place_unit_and_order_change_nothing() {
             let other = outline(&fit(&open("other.stl", &binary(&other)).unwrap(), size * unit));
             assert_eq!((one.0, one.1), (other.0, other.1), "{name}");
             for (a, b) in one.2.iter().zip(&other.2) {
-                assert!((b / unit - a).abs() < 0.01 * size, "{name}: {a} {b}");
+                assert!((b / unit - a).abs() < close * size, "{name}: {a} {b}");
             }
         }
     }
@@ -242,15 +347,17 @@ fn place_unit_and_order_change_nothing() {
 #[test]
 fn a_symmetric_part_gets_a_symmetric_mesh() {
     // The middle of the part, and the axes across its mirror planes
-    for (part, middle, axes, size) in [
-        (bracket(), [40.0, 25.0, 30.0], vec![1], 2.0),
+    for (part, middle, axes, size, within) in [
+        (cantilever(), [23.0, 5.0, 6.0], vec![1, 2], 1.3, 0.01),
+        (cone(), [0.0, 0.0, 6.0], vec![0, 1], 1.5, 0.05),
+        (bracket(), [40.0, 25.0, 30.0], vec![1], 2.0, 1e-3),
         // The blocks around the two holes are closer to each other than a cell.
-        (bracket(), [40.0, 25.0, 30.0], vec![1], 4.0),
-        (tube(), [0.0, 20.0, 0.0], vec![0, 1], 1.5),
+        (bracket(), [40.0, 25.0, 30.0], vec![1], 4.0, 1e-3),
+        (tube(), [0.0, 20.0, 0.0], vec![0, 1], 1.5, 1e-3),
     ] {
         let fitted = fit(&part, size);
         let points = &fitted.part.volume.as_ref().unwrap().mesh.points;
-        let place = |p: &[f64; 3]| p.map(|x| (x * 1e3).round() as i64);
+        let place = |p: &[f64; 3]| p.map(|x| (x / within).round() as i64);
         let known: std::collections::HashSet<_> = points.iter().map(place).collect();
         for axis in axes {
             let alone = points.iter().filter(|p| {
@@ -267,8 +374,7 @@ fn a_symmetric_part_gets_a_symmetric_mesh() {
 
 #[test]
 fn what_cannot_be_meshed_is_refused_with_the_reason() {
-    let part = |name: &str| open(name, &fixture(&format!("geometry/{name}.stl"))).unwrap();
-    assert!(refusal(&part("round_cantilever"), 1.0).contains("neither flat nor a cylinder"));
+    assert!(refusal(&ring(), 9.0).contains("smaller"));
     let bracket = bracket();
     assert!(refusal(&bracket, 200.0).contains("larger than the part"));
     assert!(refusal(&bracket, 0.01).contains("too small"));
