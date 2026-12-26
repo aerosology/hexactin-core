@@ -12,4 +12,5 @@ In a fresh checkout run `scripts/setup.sh` first. How it is built: [docs/ARCHITE
 6. Simple code: no layer, option or package without a present need. A comment says only what name, type and code do not.
 7. A change that a page would not understand raises `INTERFACE`, see [interface/README.md](interface/README.md).
 8. Nothing is computed on GitHub: no workflows. Run `npm run check` before a push.
-9. American English. No attribution lines for AI tools in commits or pull requests.
+9. American English. No attribution lines for AI tools in commits or pull requests. An agent never adds `Signed-off-by`: only a person can, see
+   [CONTRIBUTING.md](CONTRIBUTING.md).

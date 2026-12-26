@@ -35,4 +35,4 @@ For how it works see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 `package.json`, `core/Cargo.toml` and the tag `v<version>` have the same number. The module says it in its first message, together with the address of this
 source code.
 
-License: GPL-3.0-or-later; the folder `interface/` MIT. See [NOTICE.md](NOTICE.md).
+License: GPL-3.0-or-later; the folder `interface/` MIT. See [NOTICE.md](NOTICE.md). To contribute see [CONTRIBUTING.md](CONTRIBUTING.md).
