@@ -2,7 +2,7 @@ import type { LoadedCore } from './core-load';
 import { issue } from './issue';
 import {
   shownFrom, SYMMETRIES, type Block, type DesignState, type FaceCondition, type Faces, type GridSpec, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
-  type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type Symmetry, type Vec3,
+  type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type SurfaceRepair, type Symmetry, type Vec3,
 } from '../../interface/protocol';
 import { createSaving } from './result-save';
 import { isStep, loadKernel, readStep } from './step-file';
@@ -84,8 +84,22 @@ function meshOf(part: OpenPart, around = part): PartMesh {
 
 const surfaceOf = (part: OpenPart): Surface => ({ points: part.points(), triangles: part.triangles() });
 
+function repairOf(part: OpenPart): SurfaceRepair | undefined {
+  const repair = part.repair();
+  if (!repair) return undefined;
+  try {
+    return {
+      removed: repair.removed(), joined: repair.joined(), holes: repair.holes(), holeArea: repair.hole_area(), cracks: repair.cracks(),
+      separated: repair.separated(), places: repair.places(),
+    };
+  } finally {
+    repair.free();
+  }
+}
+
 function describe(part: OpenPart, faces: Faces, lostBodies: number): OpenFileResult {
   const [x0 = NaN, y0 = NaN, z0 = NaN, x1 = NaN, y1 = NaN, z1 = NaN] = part.bounds();
+  const repair = repairOf(part);
   return {
     kind: 'open-file',
     format: part.format() as OpenFileResult['format'],
@@ -106,6 +120,7 @@ function describe(part: OpenPart, faces: Faces, lostBodies: number): OpenFileRes
     },
     lostBodies,
     mesh: part.has_mesh() ? meshOf(part) : null,
+    ...(repair && { repair }),
   };
 }
 
@@ -252,17 +267,18 @@ export function createJobs({ api, memory, graphics }: LoadedCore): (id: JobId, s
     };
   }
 
-  function openFile(id: JobId, { name, bytes, angle }: JobSpec<'open-file'>): RunningJob | Promise<RunningJob> {
-    return isStep(bytes) ? openStep(id, bytes, angle) : opening(new api.OpenFileJob(id, name, new Uint8Array(bytes)), angle, 0);
+  function openFile(id: JobId, { name, bytes, angle, repair = false }: JobSpec<'open-file'>): RunningJob | Promise<RunningJob> {
+    return isStep(bytes) ? openStep(id, bytes, angle, repair) : opening(new api.OpenFileJob(id, name, new Uint8Array(bytes)), angle, repair, 0);
   }
 
-  async function openStep(id: JobId, bytes: ArrayBuffer, angle: number): Promise<RunningJob> {
+  async function openStep(id: JobId, bytes: ArrayBuffer, angle: number, repair: boolean): Promise<RunningJob> {
     // The kernel is not kept: its memory cannot shrink.
     const { points, triangles, faces, lostBodies } = readStep(await loadKernel(), bytes);
-    return opening(api.OpenFileJob.from_step(id, points, triangles, faces), angle, lostBodies);
+    return opening(api.OpenFileJob.from_step(id, points, triangles, faces), angle, repair, lostBodies);
   }
 
-  function opening(job: InstanceType<Api['OpenFileJob']>, angle: number, lostBodies: number): RunningJob {
+  function opening(job: InstanceType<Api['OpenFileJob']>, angle: number, repair: boolean, lostBodies: number): RunningJob {
+    if (repair) job.mend();
     return {
       step: () => job.step(),
       progress: () => ({ fraction: job.fraction() }),

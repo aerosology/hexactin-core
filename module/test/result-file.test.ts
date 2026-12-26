@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { OcctKernel } from 'occt-wasm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GridSpec, JobSpec, SaveResultResult, Surface, Vec3 } from '../../interface/protocol';
-import { bodiesOf, volumeOf } from '../src/result-mesh';
+import { bodiesOf, stlOf, volumeOf } from '../src/result-mesh';
 import { readStep } from '../src/step-file';
 import * as api from '../src/wasm/single/topo_wasm';
 import { startEngine } from './support/start-engine';
@@ -345,4 +345,22 @@ it('saves a part that touches itself along an edge, as a mesh of cubes often doe
   const grid = cubes([4, 4, 2], 0.4);
   const { bytes } = await save({ format: 'stl', surface, grid, density: densityOf(grid, () => 1) });
   expect(volume(readStl(bytes))).toBeCloseTo(28, 3);
+});
+
+it('a part that touches itself at an edge is opened mended on request, and cuts a result', async () => {
+  const [one, other] = [box([10, 10, 10]), box([10, 10, 10])];
+  const surface = { points: Float64Array.from([...one.points, ...other.points.map((x, i) => x + (i % 3 === 2 ? 0 : 10))]), triangles: Uint32Array.from([...one.triangles, ...other.triangles.map((p) => p + 8)]) };
+  const open = async (repair: boolean) => {
+    const end = await engine.finish(++id, { type: 'start', id, spec: { kind: 'open-file', name: 'two.stl', bytes: stlOf(surface), angle: 30, repair } });
+    if (end?.type !== 'done' || end.result.kind !== 'open-file') throw new Error(JSON.stringify(end));
+    return end.result;
+  };
+  const before = await open(false);
+  expect([before.report.volume, before.report.crowdedEdges.length, before.repair]).toEqual([null, 2, undefined]);
+  const after = await open(true);
+  expect(after.report).toMatchObject({ volume: 2000, bodies: 2 });
+  expect(after.repair).toMatchObject({ removed: 0, joined: 0, holes: 0, holeArea: 0, cracks: 0, separated: 1 });
+  expect(after.repair?.places).toHaveLength(8);
+  const grid = cubes([20, 20, 10], 1);
+  expect((await save({ format: 'stl', surface: after.surface, grid, density: densityOf(grid, () => 1) })).volume).toBeCloseTo(2000, 3);
 });

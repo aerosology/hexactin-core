@@ -6,7 +6,7 @@ use crate::{Failure, bad, context, step};
 use js_sys::Uint8Array;
 use topo_core::job::try_vec;
 use topo_geom::place::{mesh_size, sampling_grid};
-use topo_geom::{Faces, Fitted, Format, OpenFile, Part, Unit, Volume, body_fitted};
+use topo_geom::{Faces, Fitted, Format, OpenFile, Part, Repair, Unit, Volume, body_fitted};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -40,6 +40,11 @@ impl OpenFileJob {
         Ok(Self { id, job })
     }
 
+    /// Comes before the first step.
+    pub fn mend(&mut self) {
+        self.job.mend();
+    }
+
     pub fn step(&mut self) -> Result<bool, Failure> {
         step(&mut self.job, self.id)
     }
@@ -58,6 +63,9 @@ pub struct OpenPart(Part);
 
 #[wasm_bindgen]
 pub struct PartFaces(Faces);
+
+#[wasm_bindgen]
+pub struct PartRepair(Repair);
 
 /// A mesh made for a part, as a part of its own.
 #[wasm_bindgen]
@@ -150,6 +158,10 @@ impl OpenPart {
         uint32(self.0.report.twisted_edges.as_flattened())
     }
 
+    pub fn repair(&self) -> Option<PartRepair> {
+        self.0.repair.clone().map(PartRepair)
+    }
+
     /// Without a mesh the functions below refuse.
     pub fn has_mesh(&self) -> bool {
         self.0.volume.is_some()
@@ -226,6 +238,37 @@ impl FittedPart {
     /// Comes last.
     pub fn take(self) -> OpenPart {
         OpenPart(self.0.part)
+    }
+}
+
+#[wasm_bindgen]
+impl PartRepair {
+    pub fn removed(&self) -> usize {
+        self.0.removed
+    }
+
+    pub fn joined(&self) -> usize {
+        self.0.joined
+    }
+
+    pub fn holes(&self) -> usize {
+        self.0.holes
+    }
+
+    pub fn hole_area(&self) -> f64 {
+        self.0.hole_area
+    }
+
+    pub fn cracks(&self) -> usize {
+        self.0.cracks
+    }
+
+    pub fn separated(&self) -> usize {
+        self.0.separated
+    }
+
+    pub fn places(&self) -> Result<Uint32Array, Failure> {
+        uint32(self.0.places.as_flattened())
     }
 }
 

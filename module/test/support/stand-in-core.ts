@@ -304,6 +304,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     open_edges() { return new Uint32Array([0, 1]); }
     crowded_edges() { return new Uint32Array(); }
     twisted_edges() { return new Uint32Array(); }
+    repair() { return undefined; }
     has_mesh() { this.use(); return this.withMesh; }
     mesh_points() { return new Float64Array(12); }
     mesh_cell_sizes() { return new Uint32Array([4]); }

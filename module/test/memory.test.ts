@@ -45,9 +45,9 @@ describe('the memory of the core', () => {
       expect(end).toMatchObject({ type: 'done' });
       sizes.push(memory.buffer.byteLength);
     }
-    expect(sizes[runs - 1]).toBe(sizes[9]);
+    expect(sizes[runs - 1]).toBe(sizes[runs / 2 - 1]);
   };
-  it.each(['bracket.stl', 'bracket.msh'])('does not grow over 20 imports of %s', (name) => settles(() => bracket(name)));
+  it.each(['bracket.stl', 'bracket.msh'])('does not grow over 40 imports of %s', (name) => settles(() => bracket(name), 40));
   it('does not grow over 20 optimizations', () => settles(beam));
 
   const opened = async (name?: string) => {

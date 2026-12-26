@@ -53,16 +53,8 @@ pub fn examine(
         return bad("the part has no size");
     }
 
-    // Every side of every triangle by the numbers of its two points. Sorted, the sides at the same edge are neighbors.
-    let mut half: Vec<(u64, u32)> = room_for(3 * count)?;
-    for (t, corners) in surface.triangles.iter().enumerate() {
-        for c in 0..3 {
-            let (a, b) = (corners[c], corners[(c + 1) % 3]);
-            half.push((u64::from(a.min(b)) << 32 | u64::from(a.max(b)), (3 * t + c) as u32));
-        }
-    }
     cx.check_cancelled()?;
-    half.sort_unstable();
+    let half = sides_by_edge(&surface.triangles)?;
     cx.check_cancelled()?;
 
     let mut links: Vec<Link> = room_for(3 * count / 2)?;
@@ -145,6 +137,20 @@ pub fn examine(
     ))
 }
 
+/// Every side of every triangle, three times the triangle plus the side, by the numbers of its two points. Sorted, so the
+/// sides at the same edge are neighbors.
+pub fn sides_by_edge(triangles: &[[u32; 3]]) -> Result<Vec<(u64, u32)>, JobError> {
+    let mut sides: Vec<(u64, u32)> = room_for(3 * triangles.len())?;
+    for (t, corners) in triangles.iter().enumerate() {
+        for c in 0..3 {
+            let (a, b) = (corners[c], corners[(c + 1) % 3]);
+            sides.push((u64::from(a.min(b)) << 32 | u64::from(a.max(b)), (3 * t + c) as u32));
+        }
+    }
+    sides.sort_unstable();
+    Ok(sides)
+}
+
 /// A part of the usual size is between 1 mm and 1 m, which decides between the two units CAD programs write.
 /// Centimeters and inches cannot be told from millimeters by the size.
 fn unit(extent: Vec3) -> Unit {
@@ -163,6 +169,18 @@ fn corners(surface: &Surface, triangle: [u32; 3]) -> [Vec3; 3] {
 fn wedge(surface: &Surface, triangle: [u32; 3], from: Vec3) -> f64 {
     let [a, b, c] = corners(surface, triangle).map(|p| sub(p, from));
     dot(a, cross(b, c)) / 6.0
+}
+
+/// Area and volume; the volume means something only for a closed surface.
+pub fn measure(surface: &Surface) -> (f64, f64) {
+    let from = bounds(&surface.points).0;
+    surface.triangles.iter().fold((0.0, 0.0), |(area, volume), t| {
+        let [a, b, c] = corners(surface, *t);
+        (
+            area + length(cross(sub(b, a), sub(c, a))) / 2.0,
+            volume + wedge(surface, *t, from),
+        )
+    })
 }
 
 struct Patch {

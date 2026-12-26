@@ -10,13 +10,16 @@ use topo_geom::{OpenFile, Part, Surface};
 pub type Triangle = [[f64; 3]; 3];
 
 pub fn open(name: &str, bytes: &[u8]) -> Result<Part, JobError> {
+    read(OpenFile::new(name, bytes.to_vec())?)
+}
+
+pub fn read(mut job: OpenFile) -> Result<Part, JobError> {
     let (pool, cancel) = (Pool::new(), CancelWord::new());
     let cx = Context {
         pool: &pool,
         cancel: &cancel,
         id: 1,
     };
-    let mut job = OpenFile::new(name, bytes.to_vec())?;
     let mut last = 0.0;
     while job.step(&cx)? == Status::Running {
         assert!(job.fraction() >= last && job.fraction() < 1.0);

@@ -160,6 +160,7 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
                 ..report
             },
             volume: Some(volumes),
+            repair: None,
             links,
             cad_faces: Some(names),
         },
