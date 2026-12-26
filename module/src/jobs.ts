@@ -22,6 +22,7 @@ export interface RunningJob {
 
 type Api = LoadedCore['api'];
 type OptimizationJob = InstanceType<Api['OptimizationJob']>;
+type GridProblem = InstanceType<Api['GridProblem']>;
 type PartProblem = InstanceType<Api['PartProblem']>;
 type OpenPart = NonNullable<ReturnType<InstanceType<Api['OpenFileJob']>['take']>>;
 type GridPlan = ReturnType<OpenPart['plan']>;
@@ -138,11 +139,10 @@ const goOn = (p: InstanceType<Api['OptimizationParameters']>, { design, iteratio
   p.go_on_from(design, iterations, beta, contact, asymptotes);
 };
 
-function createOptimization(api: Api, id: JobId, { grid, material, conditions, parameters, from }: OptimizeSpec): OptimizationJob {
+function onGrid<T>(api: Api, { grid, material, conditions }: Pick<OptimizeSpec, 'grid' | 'material' | 'conditions'>, use: (problem: GridProblem) => T): T {
   const problem = new api.GridProblem(
     counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), material.young, material.poisson,
   );
-  const p = parametersOf(api, parameters);
   try {
     for (const condition of conditions) {
       const at = place(condition.blocks);
@@ -152,13 +152,23 @@ function createOptimization(api: Api, id: JobId, { grid, material, conditions, p
       else if (condition.type === 'output') problem.output(at, Float64Array.from(condition.direction));
       else problem[condition.type](at);
     }
+    return use(problem);
+  } finally {
+    problem.free();
+  }
+}
+
+const createOptimization = (api: Api, id: JobId, spec: OptimizeSpec): OptimizationJob => onGrid(api, spec, (problem) => {
+  const { symmetry, parameters, from } = spec;
+  const p = parametersOf(api, parameters);
+  try {
+    if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
     if (from) goOn(p, from);
     return new api.OptimizationJob(id, problem, p);
   } finally {
     p.free();
-    problem.free();
   }
-}
+});
 
 function add(problem: PartProblem, condition: FaceCondition): void {
   const { type, triangles } = condition;
@@ -352,12 +362,17 @@ export function createJobs({ api, memory, graphics }: LoadedCore): (id: JobId, s
     };
   }
 
-  function findSymmetry(id: JobId, { surface, conditions }: JobSpec<'find-symmetry'>): RunningJob {
+  function findSymmetry(id: JobId, spec: JobSpec<'find-symmetry'>): RunningJob {
     let found: Uint8Array = new Uint8Array();
     return {
       step() {
-        // Grid and material do not matter here.
-        const problem = new api.PartProblem(surface.points, surface.triangles, Uint32Array.of(1, 1, 1), Float64Array.of(1, 1, 1), new Float64Array(3), 1, 0);
+        const material = { young: 1, poisson: 0 }; // does not matter here, nor does the grid of a part
+        if (!('surface' in spec)) {
+          found = onGrid(api, { ...spec, material }, (problem) => problem.symmetries());
+          return true;
+        }
+        const { surface, conditions } = spec;
+        const problem = new api.PartProblem(surface.points, surface.triangles, Uint32Array.of(1, 1, 1), Float64Array.of(1, 1, 1), new Float64Array(3), material.young, material.poisson);
         try {
           for (const condition of conditions) add(problem, condition);
           found = problem.symmetries(id);

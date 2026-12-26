@@ -5,6 +5,9 @@ use crate::discretization::{Grid, number, place};
 use crate::job::{JobError, room_for, try_vec};
 use crate::problem::{Contact, FaceSpring, Problem, Zone};
 
+/// Two values closer than this share of the largest one are the same: they are sums of the same numbers in another order.
+const SAME_VALUE: f64 = 1e-9;
+
 /// A map of space that lays a box of cubes over itself and leaves its middle where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Turn {
@@ -79,6 +82,41 @@ impl Turn {
         })
     }
 
+    /// Whether the loads and supports on the nodes of a grid fall onto themselves. Zones do not count: each
+    /// is joined with its image. False with springs on faces, contacts or forces of uncertain direction.
+    pub fn keeps_loads(self, grid: &Grid, problem: &Problem) -> bool {
+        let count = grid.cells.map(|c| c + 1);
+        if !self.keeps_grid(grid)
+            || !(problem.face_springs.is_empty() && problem.contacts.is_empty() && problem.turning.is_empty())
+        {
+            return false;
+        }
+        let image = |node: usize| number(count, self.place(count, place(count, node)));
+        let same = |values: &[f64], turned: fn(Self, [f64; 3]) -> [f64; 3]| {
+            let near = SAME_VALUE * values.iter().fold(0.0, |most: f64, v| most.max(v.abs()));
+            let values = values.as_chunks::<3>().0;
+            values.iter().enumerate().all(|(node, value)| {
+                let there = values[image(node)];
+                turned(self, *value)
+                    .iter()
+                    .zip(there)
+                    .all(|(a, b)| (a - b).abs() <= near)
+            })
+        };
+        let fixed = problem.fixed.as_chunks::<3>().0;
+        same(&problem.load, Self::vector)
+            && same(&problem.output, Self::vector)
+            && same(&problem.springs, Self::along_axes)
+            && fixed
+                .iter()
+                .enumerate()
+                .all(|(node, held)| self.along_axes(*held) == fixed[image(node)])
+    }
+
+    pub fn keeps_grid(self, grid: &Grid) -> bool {
+        self.keeps_box(|a, b| grid.cells[a] == grid.cells[b] && grid.size[a] == grid.size[b])
+    }
+
     pub fn keeps_box(self, equal: impl Fn(usize, usize) -> bool) -> bool {
         (0..3).all(|d| self.from[d] == d || equal(d, self.from[d]))
     }
@@ -125,8 +163,7 @@ impl Symmetry {
     }
 
     fn check(&self, grid: &Grid) -> Result<(), JobError> {
-        let equal = |a: usize, b: usize| grid.cells[a] == grid.cells[b] && grid.size[a] == grid.size[b];
-        if !self.turns.iter().all(|turn| turn.keeps_box(equal)) {
+        if !self.turns.iter().all(|turn| turn.keeps_grid(grid)) {
             return Err(JobError::BadInput(
                 "a design with this symmetry needs as many cells in one direction as in the other".into(),
             ));

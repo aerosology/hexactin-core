@@ -78,6 +78,9 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     output() { this.use(); this.outputs++; }
     solid() { this.use(); }
     void() { this.use(); }
+    keep_symmetric(chosen: Uint8Array) { this.use(); given.push(['symmetric', chosen]); }
+    /** Mirrored in x without its loads, in y with them. */
+    symmetries() { this.use(); return Uint8Array.of(1, 2, ...Array<number>(10).fill(0)); }
   }
 
   class PartProblem extends Tracked {

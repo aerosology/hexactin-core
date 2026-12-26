@@ -12,7 +12,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 /** Runs in the page: the same job on the processor and with the card. */
-async function onBoth(job: 'box' | 'box with springs' | 'bracket' | 'bracket, large cubes first') {
+async function onBoth(job: 'box' | 'half of a box' | 'box with springs' | 'bracket' | 'bracket, large cubes first') {
   // Uneven, with an odd number of cells and long ones, in the units of another problem, and enough cells for a grid between the finest and the coarsest.
   const box: typeof topo.beam = {
     ...topo.beam,
@@ -36,6 +36,12 @@ async function onBoth(job: 'box' | 'box with springs' | 'bracket' | 'bracket, la
     ],
     parameters: { ...box.parameters, penalty: 4, epsilon: 1e-6 },
   };
+  /** Of a box that its load leaves symmetric. */
+  const half: typeof topo.beam = {
+    ...box,
+    conditions: box.conditions.map((c) => (c.type === 'load' ? { ...c, blocks: [{ min: [58, 0, 0], max: [58, 38.4, 55] }], traction: [0, 0, 100] as const } : c)),
+    symmetry: ['y'],
+  };
   /** With `continuation` the card goes from the large cubes on to the small ones. */
   const bracket = async (continuation: boolean) => {
     const [cellSize, geometry] = [2.5, topo.client({ lazy: true, build: 'single' })];
@@ -45,7 +51,7 @@ async function onBoth(job: 'box' | 'box with springs' | 'bracket' | 'bracket, la
     const part = topo.bracketPart(opened, grid, cellSize, 8);
     return continuation ? { ...part, continuation: { coarseIterations: 3 } } : part;
   };
-  const spec = job === 'box' ? box : job === 'box with springs' ? sprung : await bracket(job !== 'bracket');
+  const spec = job === 'box' ? box : job === 'half of a box' ? half : job === 'box with springs' ? sprung : await bracket(job !== 'bracket');
   const runs = [];
   for (const graphics of [false, true]) {
     const engine = topo.client({ graphics: graphics && 'software-too' });
@@ -66,7 +72,7 @@ async function onBoth(job: 'box' | 'box with springs' | 'bracket' | 'bracket, la
   return runs;
 }
 
-for (const job of ['box', 'box with springs', 'bracket', 'bracket, large cubes first'] as const) {
+for (const job of ['box', 'half of a box', 'box with springs', 'bracket', 'bracket, large cubes first'] as const) {
   test(`the graphics card finds the same design: ${job}`, async ({ page }) => {
     const { build } = test.info().project.metadata;
     test.skip(test.info().project.name !== 'chromium', 'needs WebGPU and shared memory');
@@ -76,6 +82,7 @@ for (const job of ['box', 'box with springs', 'bracket', 'bracket, large cubes f
     expect(processor?.card).toBeUndefined();
     expect(card?.card).toHaveProperty('name');
     expect(card?.iterations).toHaveLength(8);
+    if (job === 'half of a box') expect(card?.design).toHaveLength((29 * 16 * 11) / 2);
     for (const [i, { compliance, steps, solving, givenUp }] of (card?.iterations ?? []).entries()) {
       expect(solving).toBeGreaterThan(0);
       expect(givenUp).toBe(0);

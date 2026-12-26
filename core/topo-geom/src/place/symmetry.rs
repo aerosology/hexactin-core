@@ -7,7 +7,9 @@ use crate::Surface;
 use crate::memory::room_for;
 use crate::scan::bad;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
+use topo_core::discretization::Grid;
 use topo_core::job::{Context, JobError};
+use topo_core::problem::Problem;
 use topo_core::symmetry::{Symmetry, Turn};
 
 /// Mirrored across the planes normal to x, y and z, across those between two axes (x = y, x = -y, then the same for y
@@ -87,6 +89,38 @@ pub fn symmetry(
         }
     }
     Ok(Symmetry::new(chosen, halved))
+}
+
+/// Like [`symmetries`] for a box of cubes. A mirror plane has to lie between two of its cells.
+pub fn symmetries_of_box(grid: &Grid, problem: &Problem) -> [Allowed; 12] {
+    turns().map(|turn| {
+        let lies_in_cells = (0..3).any(|d| turn == Turn::mirror(d) && !grid.cells[d].is_multiple_of(2));
+        if lies_in_cells || !turn.keeps_grid(grid) {
+            Allowed::No
+        } else if turn.keeps_loads(grid, problem) {
+            Allowed::ByAll
+        } else {
+            Allowed::ByPart
+        }
+    })
+}
+
+/// Like [`symmetry`] for a box of cubes.
+pub fn symmetry_of_box(grid: &Grid, problem: &Problem, chosen: &[Turn]) -> Result<Symmetry, JobError> {
+    let allowed = symmetries_of_box(grid, problem);
+    let of = |turn: Turn| {
+        turns()
+            .iter()
+            .position(|t| *t == turn)
+            .map_or(Allowed::No, |n| allowed[n])
+    };
+    if chosen.iter().any(|turn| of(*turn) == Allowed::No) {
+        return bad("the grid does not have the symmetry that was chosen for its design");
+    }
+    Ok(Symmetry::new(
+        chosen,
+        [0, 1, 2].map(|d| of(Turn::mirror(d)) == Allowed::ByAll),
+    ))
 }
 
 /// The cells along each axis that a grid needs so that it falls onto itself, with a border between cells in the middle

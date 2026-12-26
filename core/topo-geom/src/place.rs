@@ -25,7 +25,7 @@ pub use sampling::{Sampling, mesh_size, sampling_grid};
 use shape::{Layers, Shape};
 use spread::Spread;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-pub use symmetry::{Allowed, symmetries, symmetry, turns};
+pub use symmetry::{Allowed, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns};
 use topo_core::discretization::{Grid, number};
 use topo_core::job::{Context, JobError, try_vec};
 use topo_core::pool::Parts;

@@ -240,6 +240,18 @@ describe.each([
   });
 });
 
+describe('a box of cubes', () => {
+  it('is searched for its symmetries and keeps those that are chosen', async () => {
+    await start({ shared: false });
+    const { grid, conditions } = beam(1);
+    expect(resultOf('find-symmetry', await run(1, { kind: 'find-symmetry', grid, conditions })).found).toEqual([{ symmetry: 'x', loaded: false }, { symmetry: 'y', loaded: true }]);
+    expect(standIn.alive()).toEqual([]);
+    resultOf('optimize', await run(2, { ...beam(1), symmetry: ['y', 'turn-x'] }));
+    expect(standIn.given).toEqual([['symmetric', Uint8Array.of(1, 9)]]);
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+  });
+});
+
 describe('a part in a grid', () => {
   it('gets every condition as it was meant', async () => {
     await start({ shared: false });
