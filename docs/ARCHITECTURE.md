@@ -215,6 +215,20 @@ because the last digits of a file differ with its unit and place.
 Walls that bend need [bending modes](#the-solver) to gain from such a mesh. Not possible yet: cylinders that cross or lie in each other's blocks (a flange with
 bolt holes in its ring), rounded edges wider than a cell, slanted faces, free-form surfaces.
 
+**Mending a surface** (`repair.rs`, `repair` of the job `open-file`) happens only when the page asks for it, and says what it changed. It works on triangles
+and their edges alone, in this order:
+
+1. Of equal triangles one stays; two that face each other enclose nothing and go, so bodies with a common face become one.
+2. Points of open edges closer than 1e-4 of the diagonal are joined, if they are each other's nearest.
+3. A sheet that hangs on the surface by one side and ends in the open goes.
+4. Every way around along open edges is filled with the least area, up to 1000 points. A rim inside a rim in the same plane that runs the other
+   way belongs to the same missing face, so a bore stays open. A hole much larger than a gap is reported apart from cracks.
+5. At an edge with more than two triangles, those with solid between them become a pair with a point of its own in the middle of the edge. The shape
+   stays the same, but reading the surface from an STL again would join them again.
+
+What stays, and stays in the report: walls inside a body, surfaces that run through each other away from their edges (never looked for), surfaces
+without two sides. Two ends of a missing bore are closed one by one, because nothing tells that they belong together.
+
 A **face** is a set of triangles. Boundary conditions refer to triangles, not to face numbers: the Python version learned that numbers
 change whenever the merge angle does.
 

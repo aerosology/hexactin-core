@@ -81,6 +81,25 @@ export interface OpenFileSpec {
   readonly bytes: ArrayBuffer;
   /** As in `group-faces`; without effect on STEP files, which bring their faces. */
   readonly angle: number;
+  /** Mends the surface where that has a clear answer; without effect on mesh files, whose surface belongs to the cells. */
+  readonly repair?: boolean;
+}
+
+/** What was changed to mend a surface. What is still wrong is in the report. */
+export interface SurfaceRepair {
+  /** Doubled triangles, and sheets that hung on the surface by one side. */
+  readonly removed: number;
+  /** Points of open edges, joined with one very close by. */
+  readonly joined: number;
+  /** Filled with new triangles. */
+  readonly holes: number;
+  readonly holeArea: number;
+  /** Holes too narrow to see. */
+  readonly cracks: number;
+  /** Edges that had more than two triangles and now belong to each piece on its own. */
+  readonly separated: number;
+  /** Two points per edge: the rims of the holes and the separated edges. */
+  readonly places: Uint32Array;
 }
 
 export interface FreeMesh {
@@ -113,6 +132,8 @@ export interface OpenFileResult {
   /** Bodies in a STEP file that could not be read. */
   readonly lostBodies: number;
   readonly mesh: PartMesh | null;
+  /** Only if the page asked for it and the file has no mesh. */
+  readonly repair?: SurfaceRepair;
 }
 
 export interface OpenFileProgress {

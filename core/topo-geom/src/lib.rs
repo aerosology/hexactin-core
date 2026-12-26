@@ -10,6 +10,7 @@ mod iso;
 mod memory;
 mod mesh;
 pub mod place;
+mod repair;
 pub mod run;
 mod scan;
 mod stl;
@@ -87,6 +88,24 @@ pub struct Report {
     pub twisted_edges: Vec<[u32; 2]>,
 }
 
+/// What was changed to mend a surface.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Repair {
+    /// Doubled triangles, and sheets that hang on the surface by one side.
+    pub removed: usize,
+    /// Points of open edges, joined with one very close by.
+    pub joined: usize,
+    /// Filled with new triangles.
+    pub holes: usize,
+    pub hole_area: f64,
+    /// Holes too narrow to see.
+    pub cracks: usize,
+    /// Edges that had more than two triangles and now belong to each piece on its own.
+    pub separated: usize,
+    /// Pairs of points: the rims of the holes and the separated edges.
+    pub places: Vec<[u32; 2]>,
+}
+
 /// Named members of a mesh file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
@@ -117,6 +136,8 @@ pub struct Part {
     pub surface: Surface,
     pub report: Report,
     pub volume: Option<Volume>,
+    /// None unless asked for.
+    pub repair: Option<Repair>,
     links: surface::Links,
     /// The face of the CAD model behind each triangle. Only from STEP files.
     cad_faces: Option<Vec<u32>>,
@@ -152,6 +173,7 @@ pub struct OpenFile {
     stage: Stage,
     fraction: f64,
     cad_faces: Option<Vec<u32>>,
+    mends: bool,
     part: Option<Part>,
 }
 
@@ -173,6 +195,7 @@ impl OpenFile {
             stage,
             fraction: 0.0,
             cad_faces: None,
+            mends: false,
             part: None,
         })
     }
@@ -199,8 +222,14 @@ impl OpenFile {
             stage: Stage::Step(welder, faces),
             fraction: 0.5,
             cad_faces: None,
+            mends: false,
             part: None,
         })
+    }
+
+    /// Mends the surface where that has a clear answer. The surface of a mesh stays: it belongs to the cells.
+    pub fn mend(&mut self) {
+        self.mends = true;
     }
 
     pub fn fraction(&self) -> f64 {
@@ -303,7 +332,20 @@ impl Job for OpenFile {
             }
             Stage::Surface(format, mut surface, dropped, volume) => {
                 let sides = volume.as_ref().map(|v| v.side_of_triangle.as_slice());
-                let (mut report, links) = surface::examine(&mut surface, dropped, sides, cx)?;
+                let mut faces = self.cad_faces.take().unwrap_or_default();
+                let doubled = if self.mends && volume.is_none() {
+                    repair::drop_doubled(&mut surface, &mut faces)?
+                } else {
+                    None
+                };
+                let (mut report, mut links) = surface::examine(&mut surface, dropped, sides, cx)?;
+                let mut repair = (self.mends && volume.is_none()).then(Repair::default);
+                if let Some(doubled) = doubled {
+                    repair = Some(repair::repair(&mut surface, &mut faces, doubled, cx)?);
+                    let turned = report.turned;
+                    (report, links) = surface::examine(&mut surface, dropped, None, cx)?;
+                    report.turned += turned;
+                }
                 if format == Format::Step {
                     report.unit = Unit::Millimeter;
                 }
@@ -312,8 +354,9 @@ impl Job for OpenFile {
                     surface,
                     report,
                     volume,
+                    repair,
                     links,
-                    cad_faces: self.cad_faces.take(),
+                    cad_faces: (format == Format::Step).then_some(faces),
                 });
                 self.fraction = 1.0;
                 Stage::Done
