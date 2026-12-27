@@ -24,10 +24,12 @@ export interface StandInOptions {
   readonly placeMs?: number;
   /** The memory suffices for the design, but not for its stress. */
   readonly noRoom?: boolean;
+  /** Free to choose among so many threads, which change nothing here. */
+  readonly mostThreads?: number;
 }
 
 /** `rest` fills in what the stand-in does not replace: a real core, or nothing. */
-export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
+export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false, mostThreads }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 1000, shared });
   const cancelWord = new Int32Array(memory.buffer, 0, 1);
   let used = 16;
@@ -360,6 +362,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
   const replaced = {
     GridProblem, PartProblem, OptimizationParameters, OptimizationJob, OpenFileJob,
     version: () => 'stand-in',
+    set_threads: (threads: number) => given.push(['threads', threads]),
     last_panic: () => 'trapped on purpose',
     cancel: (id: number) => {
       new Int32Array(memory.buffer, 0, 1)[0] = id;
@@ -371,6 +374,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       memory,
       build: shared ? 'threaded' : 'single',
       threads: 1,
+      ...(mostThreads !== undefined && { mostThreads }),
       cancelWord: shared ? cancelWord : null,
     },
     given,

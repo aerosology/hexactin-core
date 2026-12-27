@@ -372,6 +372,8 @@ export interface Iteration {
   readonly change: number;
   readonly beta: number;
   readonly solverIterations: number;
+  /** That computed it. */
+  readonly threads?: number;
   /**
    * Milliseconds the core waited for the graphics card, to hand over the system and to solve it; 0 if that did not take part. And how many
    * systems the card began and left to the processor.
@@ -615,6 +617,7 @@ export interface Capabilities {
   /** Where the source code of this version is. */
   readonly source: string;
   readonly build: 'threaded' | 'single';
+  /** An optimization may choose others, see `Iteration`. */
   readonly threads: number;
   /** Logical processors of the computer. */
   readonly cores: number;
@@ -627,7 +630,8 @@ export type JobId = number;
 
 export type ToEngine =
   /**
-   * First and once. `single`: one thread, also where more are possible. `graphics`: grids of cubes are solved on the graphics card if there is one;
+   * First and once. `single`: one thread, also where more are possible. `threads`: exactly so many, at most one for each logical processor;
+   * without it the core chooses, and an optimization on the processor changes the number while it runs. The result is the same. `graphics`: grids of cubes are solved on the graphics card if there is one;
    * the result is as exact, but not the same bit for bit. A card that the browser
    * imitates on the processor counts only with `software-too`, for tests.
    */

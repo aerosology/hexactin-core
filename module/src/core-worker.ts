@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { chosenThreads, loadSingle, loadThreaded, type LoadedCore } from './core-load';
+import { chosenThreads, defaultThreads, loadSingle, loadThreaded, type LoadedCore } from './core-load';
 import { startGraphics } from './graphics';
 import { serveEngine } from './host';
 import { messageOf } from './issue';
@@ -10,7 +10,8 @@ serveEngine(async ({ build, threads, graphics }) => {
   if (build === 'single' || !self.crossOriginIsolated) return { core: await loadSingle(), graphicsError: 'without shared memory the graphics card cannot be used' };
   let core: LoadedCore;
   try {
-    core = await loadThreaded(chosenThreads(self.navigator.hardwareConcurrency, threads));
+    const cores = self.navigator.hardwareConcurrency;
+    core = await (threads === undefined ? loadThreaded(defaultThreads(cores), cores) : loadThreaded(chosenThreads(cores, threads)));
   } catch (e) {
     return { core: await loadSingle(), note: `The threads could not be started: ${String(e)}` };
   }

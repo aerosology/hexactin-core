@@ -411,3 +411,24 @@ it('moves the arrays of a message to the page, but never shared memory', () => {
   const [own, shared] = [new Float32Array(2), new Float32Array(new SharedArrayBuffer(8))];
   expect(buffersIn({ a: [1, { own }], shared, text: 'x', nothing: null })).toEqual([own.buffer]);
 });
+
+it('tries other numbers of threads during a run, keeps what it found when the run goes on, and sets them back for other jobs', async () => {
+  const threads = () => standIn.given.flatMap(([what, n]) => (what === 'threads' ? [n] : []));
+  await start({ shared: true, stepMs: 210, mostThreads: 3 });
+  readAtOnce(1);
+  const { iterations } = resultOf('optimize', await run(1, beam(6)));
+  const rows = [...reports().flatMap((p) => p.iterations), ...iterations];
+  // The first one is not compared; then the present number and the next one take turns.
+  expect(rows.map((i) => i.threads)).toEqual([1, 1, 2, 2, 1, expect.any(Number)]);
+  expect(threads().at(-1)).toBe(1);
+  const inUse = threads().at(-2);
+  const before = threads().length;
+  await run(2, { kind: 'resume', maxIterations: 7 });
+  expect(threads()[before]).toBe(inUse);
+  await run(3, file(1));
+  expect(threads().at(-1)).toBe(1);
+  // A new one starts anew.
+  const next = threads().length;
+  await run(4, beam(1));
+  expect(threads()[next]).toBe(1);
+});
