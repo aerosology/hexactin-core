@@ -4,7 +4,7 @@
 use crate::discretization::{LOOSE, range_of, stiffness_above};
 use crate::job::{JobError, room_for, try_collect};
 use crate::math;
-use crate::problem::{Parameters, Problem};
+use crate::problem::{FaceSpring, Parameters, Problem};
 use std::ops::{AddAssign, Mul};
 
 /// Thickness of the layer of material in series with a spring, as a part of an edge; see
@@ -77,6 +77,45 @@ impl Face<f64> {
         };
         force(0) + force(1) + force(2)
     }
+}
+
+/// 1/k = 1/spring + 1/material for k = share · material; written so that a spring of 0 or infinity needs no case of its
+/// own.
+fn share_of(spring: f64, material: f64) -> f64 {
+    1.0 / (1.0 + material / spring)
+}
+
+/// How much of the piece is solid; `weights` are the shares of the corners in the mean density on it.
+fn solid_on(level: f64, mean: f64, weights: &[f64; 8], density: impl Fn(usize) -> f64) -> f64 {
+    let on_face = (0..8).filter(|corner| weights[*corner] > 0.0);
+    stiffness_above(level, mean, range_of(on_face.map(density)))
+}
+
+/// The forces with which a spring on a face of the [solid part](crate::opt::Optimization::solid) pulls at the corners of
+/// its cell, with their densities and displacements there. `edge` is the longest one of a cube, or that of a cube as large
+/// as the cell of a free mesh.
+pub fn pull_on_solid(
+    spring: &FaceSpring,
+    young: f64,
+    edge: f64,
+    level: f64,
+    density: [f64; 8],
+    u: [[f64; 3]; 8],
+) -> [[f64; 3]; 8] {
+    let matrix = spring.matrix();
+    let area: f64 = matrix.as_flattened().iter().sum();
+    let weights = matrix.map(|row| row.iter().sum::<f64>() / area);
+    let mean: f64 = weights.iter().zip(density).map(|(w, rho)| w * rho).sum();
+    let material = solid_on(level, mean, &weights, |corner| density[corner]) / LAYER;
+    let stiffness = spring
+        .stiffness
+        .map(|k| material * share_of(k * edge / young, material) * young / edge);
+    matrix.map(|row| {
+        std::array::from_fn(|c| {
+            let moved: f64 = row.iter().zip(&u).map(|(x, u)| x * u[c]).sum();
+            -stiffness[c] * moved
+        })
+    })
 }
 
 struct Layer {
@@ -156,16 +195,12 @@ impl Layers {
             .sum();
         let mean = if mean > 0.0 { mean } else { 0.0 };
         let material = match self.solid_above {
-            Some(level) => {
-                let on_face = nodes.iter().zip(layer.weights).filter(|(_, w)| *w > 0.0);
-                stiffness_above(level, mean, range_of(on_face.map(|(n, _)| density[*n as usize])))
-            }
+            Some(level) => solid_on(level, mean, &layer.weights, |corner| density[nodes[corner] as usize]),
             None => epsilon + (1.0 - epsilon) * math::pow(mean, penalty),
         } / LAYER;
         let slope = (1.0 - epsilon) * penalty * math::pow(mean, penalty - 1.0) / LAYER;
-        // 1/k = 1/spring + 1/material; written so that a spring of 0 or infinity needs no case of its own.
         layer.springs.map(|spring| {
-            let share = 1.0 / (1.0 + material / spring);
+            let share = share_of(spring, material);
             (material * share, slope * share * share)
         })
     }

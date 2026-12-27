@@ -155,7 +155,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
   }
 
   class SolidPart extends Tracked {
-    constructor(readonly stress: Float32Array, readonly displacement: Float32Array, readonly output: number | undefined) {
+    constructor(readonly stress: Float32Array, readonly displacement: Float32Array, readonly output: number | undefined, readonly effects: Float64Array) {
       super();
     }
   }
@@ -175,6 +175,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     private before = 0;
     private refusal: Error | null = null;
     private holds = new Uint8Array();
+    private effects = new Float64Array();
     private readonly mechanism: boolean;
     static on_part(id: number, problem: PartProblem, p: OptimizationParameters) {
       problem.take();
@@ -184,6 +185,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       job.holds = Uint8Array.from({ length: problem.bolts }, (_, i) => i % 2);
       if (design && String(contact ?? '') !== String(job.holds)) throw error('bad-input', 'the saved design does not fit');
       job.before = 2;
+      job.effects = Float64Array.of(...Array<number>(10).fill(0), 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9);
       if (!problem.loads) job.refusal = noLoad();
       return job;
     }
@@ -248,7 +250,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     solid(level: number) {
       this.running();
       if (noRoom) throw error('out-of-memory', 'not enough memory');
-      return this.done > 1 ? new SolidPart(new Float32Array(this.count).fill(this.done), new Float32Array(3 * this.count).fill(-level), this.mechanism ? this.done / 20 : undefined) : undefined;
+      return this.done > 1 ? new SolidPart(new Float32Array(this.count).fill(this.done), new Float32Array(3 * this.count).fill(-level), this.mechanism ? this.done / 20 : undefined, this.effects) : undefined;
     }
     design() { this.running(); return this.values.slice(); }
     iterations() { this.running(); return this.done; }

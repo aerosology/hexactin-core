@@ -310,7 +310,9 @@ fn tilted(surface: &Surface, outline: Outline, ends: [bool; 2], length: f64) -> 
 
 fn on_mesh(part: &Part, conditions: &[FaceCondition]) -> Result<Problem, JobError> {
     let volume = part.volume.as_ref().unwrap();
-    with(2, |cx| place_on_mesh(&part.surface, volume, STEEL, conditions, cx))
+    with(2, |cx| {
+        place_on_mesh(&part.surface, volume, STEEL, conditions, cx).map(|(problem, _)| problem)
+    })
 }
 
 fn full(cells: usize) -> State {

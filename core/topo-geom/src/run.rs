@@ -2,15 +2,19 @@
 
 mod refined;
 
-use crate::place::{FaceCondition, Placed, Sampling, coarser, images, place, place_on_mesh, symmetry, symmetry_of_box};
+use crate::place::Solved;
+use crate::place::{
+    Acts, Effect, FaceCondition, Placed, Sampling, coarser, images, place, place_on_mesh, symmetry, symmetry_of_box,
+};
 use crate::scan::bad;
+use crate::vector::Vec3;
 use crate::{Surface, Volume};
 use std::borrow::Cow;
 use topo_core::accelerator::Accelerator;
 use topo_core::discretization::{Grid, Mesh};
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
 use topo_core::mesh::Folded;
-use topo_core::opt::{Optimization, State};
+use topo_core::opt::{Optimization, Solid, State};
 use topo_core::problem::{Material, Parameters, Problem};
 use topo_core::symmetry::{Symmetry, Turn};
 
@@ -50,6 +54,7 @@ pub struct OnMesh {
     volume: Volume,
     grid: Grid,
     problem: Problem,
+    acts: Acts,
     /// With a symmetry
     folded: Option<Folded>,
 }
@@ -105,6 +110,55 @@ impl View {
     }
 }
 
+/// The solid part of which only a share may be computed, by the numbers of the whole grid or mesh
+struct Shared<'a> {
+    view: &'a View,
+    solid: &'a Solid,
+}
+
+impl Solved for Shared<'_> {
+    fn density(&self, node: usize) -> f64 {
+        let density = &self.solid.density;
+        match self.view {
+            View::Sampled(_, Some(folded)) => folded.density_at(density, node),
+            View::Unfolded(grid, symmetry) => density[symmetry.computed_node(grid.cells, node).0],
+            _ => density[node],
+        }
+    }
+
+    fn displacement(&self, node: usize) -> Vec3 {
+        let u = self.solid.displacement.as_chunks::<3>().0;
+        match self.view {
+            View::Sampled(_, Some(folded)) => folded.displacement_at(u, node),
+            View::Unfolded(grid, symmetry) => {
+                let (own, beyond) = symmetry.computed_node(grid.cells, node);
+                let mirrored = |u, axis| symmetry.displacement(u, axis);
+                (0..3).filter(|d| beyond[*d]).fold(u[own], mirrored)
+            }
+            _ => u[node],
+        }
+    }
+
+    fn answer(&self, node: usize) -> Vec3 {
+        let answer = self.solid.answer.as_chunks::<3>().0;
+        match self.view {
+            View::Sampled(_, Some(folded)) => folded.answer_at(answer, node),
+            _ => answer[node],
+        }
+    }
+
+    fn cell(&self, cell: usize) -> (usize, bool) {
+        match self.view {
+            View::Sampled(_, Some(folded)) => folded.computed_cell(cell),
+            View::Unfolded(grid, symmetry) => {
+                let (own, beyond) = symmetry.computed_cell(grid.cells, cell);
+                (own, !beyond.contains(&true))
+            }
+            _ => (cell, true),
+        }
+    }
+}
+
 fn single(from: &[f64], to: &mut [f32]) {
     to.iter_mut().zip(from).for_each(|(to, x)| *to = *x as f32);
 }
@@ -120,11 +174,16 @@ impl Stage {
     ) -> Result<Self, JobError> {
         let symmetry = symmetry_of_box(grid, &problem, chosen)?;
         let job = Optimization::on_symmetric_grid(grid, None, problem, &symmetry, parameters, from)?;
-        Ok(Self::running(job, View::of(grid, &symmetry)))
+        Ok(Self::running(job, View::of(grid, &symmetry), None))
     }
 
-    fn running(job: Optimization, view: View) -> Self {
-        Self::Running(Box::new(Run { job, view, finer: None }))
+    fn running(job: Optimization, view: View, acts: Option<Acts>) -> Self {
+        Self::Running(Box::new(Run {
+            job,
+            view,
+            acts,
+            finer: None,
+        }))
     }
 
     pub fn next(self, cx: &Context<'_>) -> Result<Self, JobError> {
@@ -147,7 +206,7 @@ impl Stage {
                     chosen,
                 } = part;
                 if let Some(volume) = volume {
-                    let problem = place_on_mesh(&surface, &volume, material, &conditions, cx)?;
+                    let (problem, acts) = place_on_mesh(&surface, &volume, material, &conditions, cx)?;
                     let folded = if chosen.is_empty() {
                         None
                     } else {
@@ -159,6 +218,7 @@ impl Stage {
                         volume,
                         grid,
                         problem,
+                        acts,
                         folded,
                     };
                     return Ok(Self::PlacedOnMesh(Box::new(on_mesh), start));
@@ -167,9 +227,11 @@ impl Stage {
                 let symmetry = symmetry(&surface, &conditions, &chosen, cx)?;
                 Ok(Self::Placed(grid, placed, symmetry, start))
             }
-            Self::Placed(grid, Placed { inside, problem }, symmetry, Start { parameters, from, .. }) => {
+            Self::Placed(grid, placed, symmetry, Start { parameters, from, .. }) => {
+                let Placed { inside, problem, acts } = placed;
                 let job = Optimization::on_symmetric_grid(&grid, Some(inside), problem, &symmetry, parameters, from)?;
-                Ok(Self::running(job, View::of(&grid, &symmetry)))
+                let acts = acts.mirrored(&grid, &symmetry)?;
+                Ok(Self::running(job, View::of(&grid, &symmetry), Some(acts)))
             }
             Self::PlacedOnMesh(on_mesh, Start { parameters, from, .. }) => {
                 let OnMesh {
@@ -177,6 +239,7 @@ impl Stage {
                     volume,
                     grid,
                     problem,
+                    acts,
                     mut folded,
                 } = *on_mesh;
                 let job = match &mut folded {
@@ -189,7 +252,11 @@ impl Stage {
                 };
                 cx.check_cancelled()?;
                 let sampling = Sampling::new(&surface, volume, &grid, cx)?;
-                Ok(Self::running(job, View::Sampled(Box::new(sampling), folded)))
+                Ok(Self::running(
+                    job,
+                    View::Sampled(Box::new(sampling), folded),
+                    Some(acts),
+                ))
             }
             Self::Running(..) => Ok(self),
             Self::Failed => Err(JobError::BadInput("this run has failed before".into())),
@@ -201,6 +268,8 @@ impl Stage {
 pub struct Run {
     job: Optimization,
     view: View,
+    /// `None` for a box
+    acts: Option<Acts>,
     /// While the cubes are twice as large
     finer: Option<Finer>,
 }
@@ -256,8 +325,9 @@ impl Run {
                 *parameters,
                 from,
             )
+            .map(|job| (job, placed.acts))
         });
-        let job = match job {
+        let (job, acts) = match job {
             Err(JobError::BadInput(_)) => return Ok(Err(part)),
             job => job?,
         };
@@ -265,6 +335,7 @@ impl Run {
         Ok(Ok(Self {
             job,
             view: View::Refined { coarse, view },
+            acts: Some(acts.mirrored(&coarse, &symmetry)?),
             finer: Some(Finer {
                 part,
                 symmetry,
@@ -298,13 +369,14 @@ impl Run {
             contact: vec![],
             asymptotes: self.per_cell(&self.job.state().asymptotes)?.into_owned(),
         };
-        let Placed { inside, problem } = place(&part.surface, &part.grid, part.material, &part.conditions, cx)?;
+        let Placed { inside, problem, acts } = place(&part.surface, &part.grid, part.material, &part.conditions, cx)?;
         let (inside, parameters) = (Some(inside), finer.parameters);
         let mut job = Optimization::on_symmetric_grid(&part.grid, inside, problem, symmetry, parameters, Some(state))?;
         if let Some(accelerator) = self.job.release() {
             job.accelerate(accelerator);
         }
         self.view = View::of(&part.grid, symmetry);
+        self.acts = Some(acts.mirrored(&part.grid, symmetry)?);
         self.job = job;
         self.finer = None;
         self.job.step(cx)
@@ -323,6 +395,20 @@ impl Run {
     /// With the numbering of the cubes that are computed now.
     pub fn job_mut(&mut self) -> &mut Optimization {
         &mut self.job
+    }
+
+    /// What each condition of a part does to `solid`, which comes from [`Optimization::solid`] with this `level`. For a box
+    /// there are none.
+    pub fn effects(&self, solid: &Solid, level: f64) -> Result<Vec<Effect>, JobError> {
+        let view = match &self.view {
+            View::Refined { view, .. } => view,
+            view => view,
+        };
+        let on = Shared { view, solid };
+        let contact = &self.job.state().contact;
+        self.acts
+            .as_ref()
+            .map_or(Ok(vec![]), |acts| acts.effects(&on, level, contact))
     }
 
     /// A run that ended at its limit goes on with the next step.

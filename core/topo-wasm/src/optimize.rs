@@ -8,7 +8,7 @@ use topo_core::job::{Status, try_vec};
 use topo_core::opt::State;
 use topo_core::problem::{Block, Condition, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
-use topo_geom::place::symmetries_of_box;
+use topo_geom::place::{Effect, symmetries_of_box};
 use topo_geom::run::{Run, Stage, Start};
 use wasm_bindgen::prelude::*;
 
@@ -230,6 +230,23 @@ pub struct SolidPart {
     #[wasm_bindgen(getter_with_clone)]
     pub displacement: Float32Array,
     pub output: Option<f64>,
+    /// Ten numbers per condition of a part: see [`packed`].
+    #[wasm_bindgen(getter_with_clone)]
+    pub effects: Float64Array,
+}
+
+/// 0 for a zone, 1 with center, displacement and force, 2 with center, force and moment; the rest is 0.
+fn packed(effect: Effect) -> [f64; 10] {
+    let (kind, [a, b, c]) = match effect {
+        Effect::None => (0.0, [[0.0; 3]; 3]),
+        Effect::Moved {
+            center,
+            displacement,
+            force,
+        } => (1.0, [center, displacement, force]),
+        Effect::Holds { center, force, moment } => (2.0, [center, force, moment]),
+    };
+    [kind, a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]
 }
 
 #[wasm_bindgen]
@@ -354,10 +371,12 @@ impl OptimizationJob {
         let Some(solid) = run.job_mut().solid(&cx, level)? else {
             return Ok(None);
         };
+        let effects: Vec<_> = run.effects(&solid, level)?.into_iter().map(packed).collect();
         Ok(Some(SolidPart {
             stress: self.read_off(solid.stress.as_chunks::<1>().0)?,
             displacement: self.read_off(solid.displacement.as_chunks::<3>().0)?,
             output: solid.output,
+            effects: float64(effects.as_flattened())?,
         }))
     }
 

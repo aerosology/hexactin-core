@@ -87,6 +87,10 @@ const ROUNDING: f64 = 1e-9;
 pub struct Solid {
     pub displacement: Vec<f64>,
     pub stress: Vec<f64>,
+    /// Per node, as it was solved: with what was made solid under the load.
+    pub density: Vec<f64>,
+    /// As from [`Discretization::answer`]
+    pub answer: Vec<f64>,
     /// Movement of the [output](Problem::output) of a mechanism.
     pub output: Option<f64>,
 }
@@ -446,9 +450,12 @@ impl Optimization {
         self.on.von_mises(cx, &displacement, &mut stress)?;
         let output = self.mechanism.as_ref();
         let output = output.map(|m| self.copies * dot(cx.pool, &m.output, &displacement));
+        let answer = self.on.answer(&displacement)?;
         Ok(Some(Solid {
             displacement,
             stress,
+            density,
+            answer,
             output,
         }))
     }

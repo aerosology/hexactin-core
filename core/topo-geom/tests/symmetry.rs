@@ -29,30 +29,6 @@ fn found(surface: &Surface, conditions: &[FaceCondition]) -> [Allowed; 12] {
     with(|cx| symmetries(surface, conditions, cx)).unwrap()
 }
 
-/// 20 × 20 around a hole along z. The diagonals of its quadrilaterals all lean the same way, so its triangles are not
-/// mirrored.
-fn tile(middle: f64, radius: f64, height: f64) -> Vec<Triangle> {
-    finer_tile(middle, radius, height, 32)
-}
-
-/// The hole has so many `sides`.
-fn finer_tile(middle: f64, radius: f64, height: f64, sides: usize) -> Vec<Triangle> {
-    let at = |u: f64, hole: bool, z: f64| {
-        let angle = std::f64::consts::TAU * u;
-        let (x, y) = (angle.cos(), angle.sin());
-        let far = if hole { radius } else { 10.0 / x.abs().max(y.abs()) };
-        let rounded = |x: f64| (x * 1e6).round() / 1e6;
-        [rounded(middle + far * x), rounded(10.0 + far * y), z]
-    };
-    [
-        patch(sides, 1, |u, v| at(u, v == 1.0, height)),
-        patch(sides, 1, |u, v| at(u, v == 0.0, 0.0)),
-        turned(&patch(sides, 2, |u, v| at(u, true, height * v))),
-        patch(sides, 1, |u, v| at(u, false, height * v)),
-    ]
-    .concat()
-}
-
 fn plate() -> (Surface, Vec<FaceCondition>) {
     let mut all = [tile(10.0, 5.0, 6.0), tile(30.0, 5.0, 6.0)].concat();
     all.retain(|t| t.iter().any(|p| p[0] != 20.0));

@@ -47,7 +47,7 @@ fn placed(part: &Part, conditions: &[FaceCondition]) -> Problem {
 }
 
 fn try_placed(part: &Part, conditions: &[FaceCondition]) -> Result<Problem, JobError> {
-    with(|cx| place_on_mesh(&part.surface, volume(part), STEEL, conditions, cx))
+    with(|cx| place_on_mesh(&part.surface, volume(part), STEEL, conditions, cx).map(|(problem, _)| problem))
 }
 
 fn volume(part: &Part) -> &Volume {
@@ -370,7 +370,7 @@ fn what_does_not_fit_together_is_refused() {
     let refusal = |change: fn(&mut Volume, &mut Surface)| {
         let (mut own, mut surface) = (volume(&part).clone(), part.surface.clone());
         change(&mut own, &mut surface);
-        with(|cx| place_on_mesh(&surface, &own, STEEL, &all, cx))
+        with(|cx| place_on_mesh(&surface, &own, STEEL, &all, cx).map(|(problem, _)| problem))
             .err()
             .map(|e| e.to_string())
     };

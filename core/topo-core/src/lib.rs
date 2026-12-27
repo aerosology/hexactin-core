@@ -10,7 +10,7 @@ pub mod accelerator;
 mod banded;
 pub mod check;
 pub mod discretization;
-mod faces;
+pub mod faces;
 mod gradients;
 pub mod grid;
 pub mod job;

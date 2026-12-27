@@ -357,7 +357,7 @@ fn holding(mirrored: bool) -> Vec<([usize; 3], bool)> {
     };
     with(|cx| {
         let grid = plan(&part, 2.5, &[], false, cx)?.grid;
-        let Placed { inside, problem } = place(&part, &grid, STEEL, &conditions, cx)?;
+        let Placed { inside, problem, .. } = place(&part, &grid, STEEL, &conditions, cx)?;
         let contacts = problem.contacts.clone();
         let mut run = Optimization::on_cut_grid(&grid, &inside, problem, parameters, None)?;
         while run.state().iterations < parameters.max_iterations {
@@ -428,7 +428,7 @@ fn two_bolts(part: &Surface, cell: f64, force: [f64; 3]) -> Result<Optimization,
     };
     with(|cx| {
         let grid = plan(part, cell, &[], false, cx)?.grid;
-        let Placed { inside, problem } = place(part, &grid, STEEL, &conditions, cx)?;
+        let Placed { inside, problem, .. } = place(part, &grid, STEEL, &conditions, cx)?;
         let mut run = Optimization::on_cut_grid(&grid, &inside, problem, parameters, None)?;
         while run.state().iterations < parameters.max_iterations {
             run.step(cx)?;

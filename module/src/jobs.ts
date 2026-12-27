@@ -1,7 +1,7 @@
 import type { LoadedCore } from './core-load';
 import { issue } from './issue';
 import {
-  shownFrom, SYMMETRIES, type Block, type DesignState, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  shownFrom, SYMMETRIES, type Block, type DesignState, type Effect, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
   type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type SurfaceRepair, type Symmetry, type Vec3,
 } from '../../interface/protocol';
 import { createSaving } from './result-save';
@@ -234,14 +234,24 @@ function lastIteration(job: OptimizationJob): Iteration | null {
   return { number, compliance, ...(output !== undefined && { output }), volume, change, beta, solverIterations };
 }
 
+/** As `packed` in core/topo-wasm/src/optimize.rs writes them. */
+function effectsOf(packed: Float64Array): Effect[] {
+  return Array.from({ length: packed.length / 10 }, (_, condition) => {
+    const [kind = 0, ax = 0, ay = 0, az = 0, bx = 0, by = 0, bz = 0, cx = 0, cy = 0, cz = 0] = packed.subarray(10 * condition);
+    if (kind === 0) return { type: 'none' };
+    if (kind === 1) return { type: 'moved', center: [ax, ay, az], displacement: [bx, by, bz], force: [cx, cy, cz] };
+    return { type: 'holds', center: [ax, ay, az], force: [bx, by, bz], moment: [cx, cy, cz] };
+  });
+}
+
 /** Comes after the design, which must not be lost when memory runs out here. */
 function deformationOf(job: OptimizationJob, level: number): OptimizeResult['deformation'] {
   try {
     const solid = job.solid(level);
     if (!solid) return 'not-carried';
-    const { stress, displacement, output } = solid;
+    const { stress, displacement, output, effects } = solid;
     solid.free();
-    return { stress, displacement, ...(output !== undefined && { output }) };
+    return { stress, displacement, ...(output !== undefined && { output }), ...(effects.length > 0 && { effects: effectsOf(effects) }) };
   } catch (e) {
     if (e instanceof Error && e.name === 'out-of-memory') return 'no-memory';
     throw e;

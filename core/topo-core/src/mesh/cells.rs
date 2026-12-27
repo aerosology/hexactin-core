@@ -466,6 +466,27 @@ impl<const N: usize, const Q: usize> Shape<N, Q> {
         }
     }
 
+    /// Hands K u of the cell to `add`, node by node.
+    pub fn answer(
+        &self,
+        material: &Stiffness,
+        points: &[[f64; 3]],
+        cell: &[u32],
+        nodal: &[f64],
+        u: impl Fn(usize) -> [f64; 3],
+        mut add: impl FnMut(usize, [f64; 3]),
+    ) {
+        self.stiffness(material, points, cell, nodal, |a, b, block| {
+            let of = |a: usize| u(cell[a] as usize);
+            // The block has a column for each component at `b`.
+            let (at_a, at_b) = (of(a), of(b));
+            add(a, std::array::from_fn(|r| (0..3).map(|c| block[c][r] * at_b[c]).sum()));
+            if a != b {
+                add(b, std::array::from_fn(|c| (0..3).map(|r| block[c][r] * at_a[r]).sum()));
+            }
+        });
+    }
+
     #[inline(always)]
     fn density(&self, nodal: &[f64], cell: &[u32]) -> [f64; Q] {
         let mut density = [0.0; Q];

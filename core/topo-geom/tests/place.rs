@@ -372,7 +372,7 @@ fn force_and_moment_stay_exact_on_nodes_that_can_carry_them() {
                             aim: None,
                         };
                         let conditions = [fixed(&[0], [true; 3]), turning(&push), push, output];
-                        let Placed { inside, problem } = placed(&surface, &grid, &conditions);
+                        let Placed { inside, problem, .. } = placed(&surface, &grid, &conditions);
                         check_turning(&problem, force);
                         // The weights of an output are the loads of a force of the same size.
                         if per == Per::Total {
@@ -459,7 +459,7 @@ fn springs_over_a_face_answer_a_rigid_movement_exactly() {
                         triangles: triangles.clone(),
                         components: [true, false, true],
                     };
-                    let Placed { inside, problem } = placed(&surface, &grid, &[fixed]);
+                    let Placed { inside, problem, .. } = placed(&surface, &grid, &[fixed]);
                     assert!(problem.springs.is_empty() && problem.fixed.iter().all(|f| !f));
                     let springs = &problem.face_springs;
                     assert!(springs.is_sorted_by(|a, b| a.cell < b.cell));
@@ -820,7 +820,7 @@ fn a_zone_reaches_as_deep_as_it_says() {
     let ring = std::f64::consts::PI * (4.5f64.powi(2) - 3.5f64.powi(2)) * 30.0;
     for (cell, precision) in [(0.5, 0.1), (0.25, 0.04), (0.125, 0.015)] {
         let grid = planned(&round, cell).grid;
-        let Placed { inside, problem } = placed(&round, &grid, &[zone(&outer, 1.0, Zone::Solid)]);
+        let Placed { inside, problem, .. } = placed(&round, &grid, &[zone(&outer, 1.0, Zone::Solid)]);
         let of_zone: Vec<[f32; 8]> = inside
             .iter()
             .zip(&problem.zones)
