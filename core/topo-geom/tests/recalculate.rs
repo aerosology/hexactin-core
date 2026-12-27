@@ -108,11 +108,21 @@ fn neither_the_unit_nor_the_number_of_threads_matters() {
     let (part, conditions) = hollow(1.0);
     let one = recalculate(1, &part, &part, conditions.clone(), 0.5).unwrap();
     assert_eq!(one, recalculate(4, &part, &part, conditions, 0.5).unwrap());
-    let (part, conditions) = hollow(1e-3);
-    let small = recalculate(4, &part, &part, conditions, 0.5e-3).unwrap();
-    assert_eq!(small.values.cells, one.values.cells);
-    close(largest(&small.stress), largest(&one.stress), 1e-3);
-    close(largest(&small.larger.unwrap().0), largest(&one.larger.unwrap().0), 1e-3);
+    let before = largest(&one.larger.unwrap().0);
+    for unit in [1e-3, 12_345.67] {
+        let (part, conditions) = hollow(unit);
+        // About as far off as in a file.
+        let mut result = part.clone();
+        result
+            .points
+            .as_flattened_mut()
+            .iter_mut()
+            .for_each(|x| *x *= 1.0 + 1e-6);
+        let other = recalculate(4, &result, &part, conditions, 0.5 * unit).unwrap();
+        assert_eq!(other.values.cells, one.values.cells);
+        close(largest(&other.stress), largest(&one.stress), 1e-3);
+        close(largest(&other.larger.unwrap().0), before, 1e-3);
+    }
 }
 
 /// The part is a block of 12 × 4 × 6; the result has lost its upper half beyond the middle.
