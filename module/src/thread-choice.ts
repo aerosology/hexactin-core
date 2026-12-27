@@ -8,6 +8,8 @@ const LEAST_MS = 200;
 const WORTH = 0.03;
 /** So many turns without a change until the neighbors are tried again: a warm computer may want another number than a cool one. */
 const REST = 40;
+/** The first iterations are unlike the later ones, and a page that times a few of them, to compare them with the graphics card, needs one number. */
+const FIRST_REST = 4;
 
 /**
  * Looks for the number of threads that computes fastest while a job runs. Every number gives the same result, so nothing is computed
@@ -24,7 +26,7 @@ export class ThreadChoice {
   private turn = 0;
   private costs = { present: 0, other: 0 };
   private taken = { ms: 0, work: 0 };
-  private rest = 1;
+  private rest = FIRST_REST;
 
   /** `setThreads` takes effect with the next work. */
   constructor(

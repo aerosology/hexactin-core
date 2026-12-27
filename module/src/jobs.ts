@@ -270,6 +270,10 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   let kept: OptimizationJob | null = null;
   /** For the last optimization, also when that goes on. Each one starts anew, as the best number depends on its size. */
   let choice: ThreadChoice | null = null;
+  /** The last iteration on large cells. Small ones may want another number. */
+  let coarse = 0;
+  // The card takes most of the time, whatever the threads do.
+  const newChoice = () => (mostThreads === undefined || graphics ? null : new ThreadChoice(threads, mostThreads, api.set_threads));
 
   function systemCheck(id: JobId, { cells, faultAt }: JobSpec<'system-check'>): RunningJob {
     const job = new api.SystemCheckJob(id, cells, faultAt);
@@ -471,7 +475,10 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         if (last && last.number !== reported) {
           reported = last.number;
           fresh.push({ ...last, threads: used, ...(graphics && { graphics: graphics.takeWaited() }) });
-          choice?.took(ms, last.solverIterations + BESIDES_SOLVER);
+          if (choice && last.number === coarse) {
+            choice = newChoice();
+            set_threads(threads);
+          } else choice?.took(ms, last.solverIterations + BESIDES_SOLVER);
         }
         return done;
       },
@@ -527,8 +534,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         kept = null;
         kept = spec.kind === 'optimize' ? createOptimization(api, id, spec) : createPartOptimization(api, id, spec);
         if (graphics) kept.accelerate(graphics.set, graphics.solve);
-        // The card takes most of the time, whatever the threads do.
-        choice = mostThreads === undefined || graphics ? null : new ThreadChoice(threads, mostThreads, api.set_threads);
+        choice = newChoice();
+        coarse = spec.kind === 'optimize-part' ? (spec.continuation?.coarseIterations ?? 0) : 0;
         return optimization(kept);
       case 'resume':
         if (!kept) throw badInput('there is no run to go on with');

@@ -75,7 +75,7 @@ test('stopping and going on gives the same design as running through', async ({ 
 test('trying numbers of threads during a run leaves the design as one thread computes it', async ({ page }) => {
   test.skip(!threaded(), 'one thread has nothing to try');
   const seen = await page.evaluate(async () => {
-    const spec = { ...topo.beam, grid: { cells: [240, 80, 1], size: [0.25, 0.25, 1], origin: [0, 0, 0] }, parameters: { ...topo.beam.parameters, maxIterations: 60 } } as const;
+    const spec = { ...topo.beam, grid: { cells: [240, 80, 1], size: [0.25, 0.25, 1], origin: [0, 0, 0] }, parameters: { ...topo.beam.parameters, maxIterations: 100 } } as const;
     const compute = async (options: { threads?: number }) => {
       const used = new Set<number | undefined>();
       const note = (iterations: readonly { threads?: number }[]) => { iterations.forEach((i) => used.add(i.threads)); };
