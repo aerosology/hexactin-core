@@ -19,7 +19,7 @@ pub struct RecalculatedResult(Recalculated);
 #[wasm_bindgen]
 impl RecalculationJob {
     /// `points` and `triangles` are the surface of the result. Takes the part it was cut with and its conditions out of
-    /// `problem`, whose grid does not matter.
+    /// `problem`, whose grid is that of the density.
     #[wasm_bindgen(constructor)]
     pub fn new(
         id: u32,
@@ -36,6 +36,7 @@ impl RecalculationJob {
             part.material,
             part.conditions,
             size,
+            part.grid,
             &context(id),
         )?;
         Ok(Self { id, job })
@@ -70,6 +71,10 @@ impl RecalculatedResult {
 
     pub fn displacement(&self) -> Result<Float32Array, Failure> {
         single(self.0.displacement.as_flattened())
+    }
+
+    pub fn in_grid(&self) -> Result<Float32Array, Failure> {
+        float32(&self.0.in_grid)
     }
 
     pub fn size(&self) -> f64 {

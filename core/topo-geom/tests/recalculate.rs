@@ -4,6 +4,7 @@
 mod support;
 
 use support::*;
+use topo_core::discretization::Grid;
 use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Material, Zone};
@@ -31,13 +32,26 @@ fn recalculate(
         cancel: &cancel,
         id: 1,
     };
-    let mut job = Recalculation::new(result.clone(), part, STEEL, conditions, size, cx)?;
+    let mut job = Recalculation::new(result.clone(), part, STEEL, conditions, size, grid_of(part), cx)?;
     let mut before = 0.0;
     while job.step(cx)? == Status::Running {
         assert!(job.fraction() >= before && job.fraction() < 1.0);
         before = job.fraction();
     }
     Ok(job.take().unwrap())
+}
+
+/// Of 16 cells along each axis
+fn grid_of(part: &Surface) -> Grid {
+    let ends = [0, 1, 2].map(|d| {
+        let all = part.points.iter().map(|p| p[d]);
+        [all.clone().fold(f64::MAX, f64::min), all.fold(f64::MIN, f64::max)]
+    });
+    Grid {
+        cells: [16; 3],
+        size: ends.map(|[low, high]| (high - low) / 16.0),
+        origin: ends.map(|[low, _]| low),
+    }
 }
 
 fn surface(triangles: &[Triangle]) -> Surface {
@@ -122,7 +136,37 @@ fn neither_the_unit_nor_the_number_of_threads_matters() {
         assert_eq!(other.values.cells, one.values.cells);
         close(largest(&other.stress), largest(&one.stress), 1e-3);
         close(largest(&other.larger.unwrap().0), before, 1e-3);
+        for (a, b) in other.in_grid.iter().zip(&one.in_grid) {
+            assert!((a - b).abs() < 2e-2 * b.max(1.0), "{a} {b}");
+        }
     }
+}
+
+#[test]
+fn below_a_pressed_spot_the_stress_is_higher_than_on_the_surface() {
+    // Love 1929: below the middle of a circle with the pressure p on a half space.
+    let nu = STEEL.poisson;
+    let radius = 2.0 / std::f64::consts::PI.sqrt(); // as large as the square
+    let exact = |depth: f64| {
+        let t = depth / depth.hypot(radius);
+        let [down, aside] = [
+            t.powi(3) - 1.0,
+            (2.0 * (1.0 + nu) * t - t.powi(3) - 1.0 - 2.0 * nu) / 2.0,
+        ];
+        (down - aside).abs()
+    };
+    let part = surface(&cuboid([0.0; 3], [8.0, 8.0, 6.0], 8));
+    let spot = where_all(&part, |p| {
+        p[2] == 6.0 && [p[0], p[1]].iter().all(|x| (3.0..=5.0).contains(x))
+    });
+    let conditions = vec![hold(on(&part, 2, 0.0), [true; 3]), force(spot, [0.0, 0.0, -4.0])];
+    let made = recalculate(4, &part, &part, conditions, 0.5).unwrap();
+    // The layers of the grid are 0.375 apart.
+    let below_middle = |layer: usize| f64::from(made.in_grid[8 + 17 * (8 + 17 * (16 - layer))]);
+    for layer in 1..=4 {
+        close(below_middle(layer), exact(0.375 * layer as f64), 0.1);
+    }
+    assert!(below_middle(2) > 1.05 * largest(&made.stress));
 }
 
 /// The part is a block of 12 × 4 × 6; the result has lost its upper half beyond the middle.

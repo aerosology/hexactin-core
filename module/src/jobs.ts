@@ -204,8 +204,8 @@ function add(problem: PartProblem, condition: FaceCondition): void {
 }
 
 /** For what does not depend on the grid. */
-function onPart<T>(api: Api, { surface, conditions, material }: Pick<OptimizePartSpec, 'surface' | 'conditions' | 'material'>, use: (problem: PartProblem) => T): T {
-  const problem = new api.PartProblem(surface.points, surface.triangles, Uint32Array.of(1, 1, 1), Float64Array.of(1, 1, 1), new Float64Array(3), material.young, material.poisson);
+function onPart<T>(api: Api, { surface, conditions, material }: Pick<OptimizePartSpec, 'surface' | 'conditions' | 'material'>, use: (problem: PartProblem) => T, grid: GridSpec = { cells: [1, 1, 1], size: [1, 1, 1], origin: [0, 0, 0] }): T {
+  const problem = new api.PartProblem(surface.points, surface.triangles, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), material.young, material.poisson);
   try {
     for (const condition of conditions) add(problem, condition);
     return use(problem);
@@ -435,7 +435,7 @@ export function createJobs({ api, memory, graphics }: LoadedCore): (id: JobId, s
 
   function recalculate(id: JobId, spec: JobSpec<'recalculate'>): Promise<RunningJob> {
     return createRecalculation(spec, () => surfaceAround(id, spec), ({ points, triangles }) =>
-      onPart(api, spec, (problem) => new api.RecalculationJob(id, points, triangles, problem, spec.cellSize)));
+      onPart(api, spec, (problem) => new api.RecalculationJob(id, points, triangles, problem, spec.cellSize), spec.grid));
   }
 
   function optimization(job: OptimizationJob): RunningJob {

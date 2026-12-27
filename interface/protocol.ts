@@ -505,6 +505,8 @@ export interface RecalculateResult {
   readonly stress: Float32Array;
   /** x, y, z of each point. */
   readonly displacement: Float32Array;
+  /** The stress all through the result, at the nodes of `grid`; 0 beyond the cells of the grid that the result reaches into. */
+  readonly inGrid: Float32Array;
   readonly values: Recalculated;
   /** With larger cells; `stress` is read off at the same points. Null if only one size of cells follows the surface: then nothing tells how exact the values are. */
   readonly larger: (Recalculated & { readonly stress: Float32Array }) | null;
