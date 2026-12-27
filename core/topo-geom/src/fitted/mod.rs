@@ -6,6 +6,7 @@
 
 mod blocks;
 mod ledges;
+mod mirror;
 mod overlay;
 mod rows;
 mod shapes;
@@ -49,19 +50,21 @@ pub struct Fitted {
 }
 
 /// Corners of hexahedra, the first four around one side and the others opposite.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Cells {
     points: Vec<Vec3>,
     cells: Vec<[u32; 8]>,
 }
 
 /// The outer sides of [`Cells`], each with the face of the part it lies on.
+#[derive(Clone)]
 struct Sides {
     corners: Vec<[u32; 4]>,
     faces: Vec<u32>,
 }
 
-/// A mesh for the part with cells of about `size`. `angle` separates its faces, as in [`Part::faces`].
+/// A mesh for the part with cells of about `size`. Where the part is mirrored across one of
+/// the directions of its rows, the mesh is as well, with borders between cells on the plane. `angle` separates its faces, as in [`Part::faces`].
 pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
     if !(size.is_finite() && size > 0.0) {
         return bad(format!("the size of the cells must be positive, not {size}"));
@@ -107,37 +110,44 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
         unit,
         size,
     };
+    // Borders on the mirror planes of the part first; they can be what makes a cell too thin.
+    const TRIES: [bool; 2] = [true, false];
     if found.other.is_none() {
-        let made = match tube::Tube::find(&found) {
-            Some(tube) => tube.and_then(|tube| tube.mesh(&scaled, size)),
-            None => blocks::mesh(&scaled, &found, size, cx),
-        };
-        cx.check_cancelled()?;
-        if let Ok(made) = made {
-            match origin.fitted(made, None, &found.narrow, &found.widths, cx) {
-                Err(JobError::BadInput(_)) => {}
-                done => return done,
+        for mirrored in TRIES {
+            let made = match tube::Tube::find(&found) {
+                Some(tube) => tube.and_then(|tube| tube.mesh(&scaled, mirrored, size, cx)),
+                None => blocks::mesh(&scaled, &found, mirrored, size, cx),
+            };
+            cx.check_cancelled()?;
+            if let Ok(made) = made {
+                match origin.fitted(made, None, &found.narrow, &found.widths, cx) {
+                    Err(JobError::BadInput(_)) => {}
+                    done => return done,
+                }
             }
         }
     }
-    let layered = |faces: &Faces, rows: bool| {
+    let layered = |faces: &Faces, rows: bool, mirrored: bool| {
         let found = shapes(&scaled, faces, size);
         let areas = faces.areas.iter().zip(&found.widths);
         let narrow: Vec<bool> = areas.map(|(area, width)| *area == 0.0 || *width < 0.6 * size).collect();
-        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, size, cx)?;
+        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, mirrored, size, cx)?;
         let origin = Origin { faces, ..origin };
         origin.fitted(made, Some(&sides), &narrow, &found.widths, cx)
     };
     // Cells of this size do not see small roundings: the faces beside them end in an edge.
     let cut = part.links.without_blends(&part.surface, &faces, size * unit)?;
+    let mut refused = String::new();
     // The best mesh first; where walls are about as thin as a cell, only a simpler one may fit.
-    for (faces, rows) in [(&cut, true), (&cut, false)] {
-        match layered(faces, rows) {
-            Err(JobError::BadInput(_)) => {}
-            done => return done,
+    for (faces, rows) in [(&cut, true), (&cut, false), (&faces, false)] {
+        for mirrored in TRIES {
+            match layered(faces, rows, mirrored) {
+                Err(JobError::BadInput(why)) => refused = why,
+                done => return done,
+            }
         }
     }
-    layered(&faces, false)
+    Err(JobError::BadInput(refused))
 }
 
 /// What a mesh was made from. `scaled` and `size` are in hundredths of the part, each `unit` long, from `min` on.

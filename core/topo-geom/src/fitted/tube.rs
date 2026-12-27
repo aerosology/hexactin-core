@@ -1,6 +1,7 @@
 //! The wall of a round tube with holes across it. It is meshed unrolled, x around the tube at its outer side and y along
 //! it, and then rolled up in layers.
 
+use super::mirror;
 use super::shapes::{Cylinder, Shapes};
 use super::{
     Cells, Numbers, around, between, block_width, border, count, divided, even_out, far, in_cells, ringed, rows,
@@ -10,6 +11,7 @@ use crate::Surface;
 use crate::angle::{angle_of, arcsin, cos, sin};
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use std::f64::consts::PI;
+use topo_core::job::Context;
 
 pub struct Tube<'a> {
     axis: Vec3,
@@ -80,7 +82,8 @@ impl<'a> Tube<'a> {
         }))
     }
 
-    pub fn mesh(&self, surface: &Surface, size: f64) -> Result<Cells, String> {
+    /// With `mirrored` lines follow the mirror planes of the part.
+    pub fn mesh(&self, surface: &Surface, mirrored: bool, size: f64, cx: &Context<'_>) -> Result<Cells, String> {
         let Self {
             axis,
             center,
@@ -92,6 +95,11 @@ impl<'a> Tube<'a> {
         // The first hole lies at the angle 0.
         let u = super::normalized(self.towards(self.bores[0])[0]);
         let v = cross(axis, u);
+        let mirrors = if mirrored {
+            mirror::planes(surface, [u, v, axis], cx).map_err(|e| e.to_string())?
+        } else {
+            [None; 3]
+        };
         let along = surface.points.iter().map(|p| dot(sub(*p, center), axis));
         let [y0, y1] = along.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], y| [a.min(y), b.max(y)]);
         let holes = self.holes(u, v, [y0, y1], size)?;
@@ -102,22 +110,36 @@ impl<'a> Tube<'a> {
             let x = (x - start).rem_euclid(turn);
             start + if near(x, turn) { 0.0 } else { x }
         };
-        let lines = |mut all: Vec<f64>| {
-            all.sort_by(f64::total_cmp);
-            all.dedup_by(|b, a| near(*a, *b));
-            all
+        // Those at `mirrors` stay where they are.
+        let lines = |all: Vec<f64>, mirrors: &[f64]| {
+            let mut lines = mirrors.to_vec();
+            lines.extend(all.into_iter().filter(|x| !mirrors.iter().any(|m| near(*m, *x))));
+            lines.sort_by(f64::total_cmp);
+            let is_mirror = |x: f64| mirrors.contains(&x);
+            lines.dedup_by(|b, a| near(*a, *b) && !is_mirror(*b));
+            lines
         };
+        let mirrors_along: Vec<f64> = mirrors[2].iter().map(|m| m.at - dot(center, axis)).collect();
+        // The plane across `v` goes through the first hole.
+        let quarters = [(1, 0.0), (1, 0.5), (0, 0.25), (0, 0.75)].into_iter();
+        let mirrors_around: Vec<f64> = quarters
+            .filter(|(m, _)| mirrors[*m].is_some())
+            .map(|(_, share)| from_start(share * turn))
+            .collect();
         let mut xs = lines(
             holes
                 .iter()
                 .flat_map(|h| [from_start(h.x - h.wide), from_start(h.x + h.wide)])
                 .collect(),
+            &mirrors_around,
         );
+        let start = xs[0];
         xs.push(start + turn);
         let mut ys = lines(
             [y0].into_iter()
                 .chain(holes.iter().flat_map(|h| [h.low, h.high]))
                 .collect(),
+            &mirrors_along,
         );
         if near(ys[ys.len() - 1], y1) && ys.len() > 1 {
             ys.pop();
@@ -169,9 +191,11 @@ impl<'a> Tube<'a> {
                 .map(|i| [first + i, first + last - 1 - i])
                 .collect()
         };
-        // Around the tube the mirror plane goes through the first hole, whose block is the first stretch.
+        // Around the tube the mirror plane goes through the first hole, whose block comes first.
+        let first = blocks[0].1[1];
         let mut equal = mirrored(&long, columns);
-        equal.extend(mirrored(&wide[1..], 1));
+        equal.extend(mirrored(&wide[..first], 0));
+        equal.extend(mirrored(&wide[first..], first));
         let sums: Vec<_> = blocks
             .iter()
             .map(|(_, [a, b, c, d])| [(*a..*b).collect(), (columns + c..columns + d).collect()])
@@ -240,7 +264,9 @@ impl<'a> Tube<'a> {
         let mut held = vec![[false; 2]; flat.len()];
         on_hole.iter().for_each(|n| held[*n as usize] = [true; 2]);
         for (held, p) in held.iter_mut().zip(&flat) {
-            held[1] |= (p[1] - y0).abs() < Numbers::NEAR || (p[1] - y1).abs() < Numbers::NEAR;
+            let on = |lines: &[f64], x: f64| lines.iter().any(|l| (l - x).abs() < Numbers::NEAR);
+            held[0] |= on(&mirrors_around, p[0]);
+            held[1] |= on(&[y0, y1], p[1]) || on(&mirrors_along, p[1]);
         }
         // The short way around the tube
         let short = |x: f64| x - turn * (x / turn).round();

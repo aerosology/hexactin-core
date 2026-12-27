@@ -10,7 +10,7 @@ use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use topo_core::discretization::Grid;
 use topo_core::job::{Context, JobError};
 use topo_core::problem::Problem;
-use topo_core::symmetry::{Loads as Kind, Symmetry, Turn};
+use topo_core::symmetry::{Image, Loads as Kind, Symmetry, Turn};
 
 /// Mirrored across the planes normal to x, y and z, across those between two axes (x = y, x = -y, then the same for y
 /// and z, and for z and x), and turned by 90° about x, y and z.
@@ -72,6 +72,39 @@ pub fn symmetries(
     Ok(all)
 }
 
+/// Whether the part is the same on both sides of its middle along x, y and z.
+pub fn is_mirrored(surface: &Surface, cx: &Context<'_>) -> Result<[bool; 3], JobError> {
+    let shape = Shape::new(surface, cx)?;
+    let part = Pieces::new(&shape, None, cx)?;
+    let mut all = [false; 3];
+    for (axis, mirrored) in all.iter_mut().enumerate() {
+        *mirrored = part.falls_onto(&part, Turn::mirror(axis), cx)?;
+    }
+    Ok(all)
+}
+
+/// What the chosen turns make of the loads. Refuses one that the part does not have.
+pub fn images(
+    surface: &Surface,
+    conditions: &[FaceCondition],
+    chosen: &[Turn],
+    cx: &Context<'_>,
+) -> Result<Vec<Image>, JobError> {
+    let shape = Shape::new(surface, cx)?;
+    let loads = Loads::new(surface, &shape, conditions, cx)?;
+    let part = Pieces::new(&shape, None, cx)?;
+    let image = |turn: &Turn| {
+        if !part.falls_onto(&part, *turn, cx)? {
+            return bad("the part does not have the symmetry that was chosen for its design");
+        }
+        Ok(Image {
+            turn: *turn,
+            loads: loads.after(*turn, cx)?,
+        })
+    };
+    chosen.iter().map(image).collect()
+}
+
 /// What the solver may make of the chosen turns: mirrorings that keep or reverse the loads halve the grid.
 pub fn symmetry(
     surface: &Surface,
@@ -79,19 +112,9 @@ pub fn symmetry(
     chosen: &[Turn],
     cx: &Context<'_>,
 ) -> Result<Symmetry, JobError> {
-    let shape = Shape::new(surface, cx)?;
-    let loads = Loads::new(surface, &shape, conditions, cx)?;
-    let part = Pieces::new(&shape, None, cx)?;
-    let mut image = [None; 3];
-    for turn in chosen {
-        if !part.falls_onto(&part, *turn, cx)? {
-            return bad("the part does not have the symmetry that was chosen for its design");
-        }
-        if let Some(axis) = (0..3).find(|axis| *turn == Turn::mirror(*axis)) {
-            image[axis] = loads.after(*turn, cx)?;
-        }
-    }
-    Ok(halved(chosen, image))
+    let images = images(surface, conditions, chosen, cx)?;
+    let of = |axis| images.iter().find(|image| image.turn == Turn::mirror(axis));
+    Ok(halved(chosen, [0, 1, 2].map(|axis| of(axis)?.loads)))
 }
 
 fn halved(chosen: &[Turn], image: [Option<Kind>; 3]) -> Symmetry {

@@ -218,7 +218,7 @@ export interface MeshContinuation {
 
 /** What a later run needs to go on from here. */
 export interface DesignState {
-  /** One per computed cell: a symmetric part may need only a share of its grid. */
+  /** One per computed cell: a symmetric part may need only a share of its grid or mesh. */
   readonly design: Float64Array;
   readonly iterations: number;
   readonly beta: number;
@@ -329,7 +329,10 @@ export interface OptimizePartSpec {
   readonly mesh?: FreeMesh;
   readonly material: OptimizeSpec['material'];
   readonly conditions: readonly FaceCondition[];
-  /** Needs a grid. Mirror planes that loads and supports share halve what is computed. */
+  /**
+   * Mirror planes that loads and supports share halve what is computed: in a grid those normal to an axis, in a `mesh` all that
+   * `find-symmetry` calls `divided`.
+   */
   readonly symmetry?: readonly Symmetry[];
   /** Needs a grid planned for it. Changes the result a little; the compliance jumps where the cells change. */
   readonly continuation?: MeshContinuation;
@@ -491,13 +494,24 @@ export interface FindHolesResult {
 
 /** Of a part or of the grid of `optimize`; `bad-input` as there. */
 export type FindSymmetrySpec =
-  | { readonly kind: 'find-symmetry'; readonly surface: Surface; readonly conditions: readonly FaceCondition[] }
+  | { readonly kind: 'find-symmetry'; readonly surface: Surface; readonly mesh?: FreeMesh; readonly conditions: readonly FaceCondition[] }
   | { readonly kind: 'find-symmetry'; readonly grid: GridSpec; readonly conditions: readonly Condition[] };
+
+export interface FoundSymmetry {
+  readonly symmetry: Symmetry;
+  readonly loaded: boolean;
+  /**
+   * With `mesh`. `divided`: a mirror plane with borders between cells on it, so with `loaded` a share of the cells is enough.
+   * `crossed`: the mesh falls onto itself, but the plane goes through cells, or it is a turn. `other`: the mesh does not fall onto
+   * itself, and `optimize-part` refuses this symmetry.
+   */
+  readonly mesh?: 'divided' | 'crossed' | 'other';
+}
 
 export interface FindSymmetryResult {
   readonly kind: 'find-symmetry';
   /** Of the shape; `loaded`: the supports have it as well, and the loads have it or are reversed by it. Zones do not count. */
-  readonly found: readonly { readonly symmetry: Symmetry; readonly loaded: boolean }[];
+  readonly found: readonly FoundSymmetry[];
 }
 
 /** A new kind of job needs a line here and a case in `jobs.ts`. */

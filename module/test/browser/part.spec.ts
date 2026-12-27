@@ -142,6 +142,64 @@ test('hexahedra with bending modes give the same design here and natively, and a
   expect(seen.bending).not.toEqual(seen.plain);
 });
 
+test('a quarter of a symmetric mesh file gives the same design here and natively, and as the whole', async ({ page }) => {
+  test.setTimeout(180_000);
+  // A bar of 8 × 4 × 4, pulled along its axis
+  const at = (i: number, j: number, k: number) => 1 + i + 9 * j + 45 * k;
+  const nodes = [0, 1, 2, 3, 4].flatMap((k) => [0, 1, 2, 3, 4].flatMap((j) => Array.from({ length: 9 }, (_, i) => [i, j, k])));
+  const cells = [0, 1, 2, 3].flatMap((k) => [0, 1, 2, 3].flatMap((j) => Array.from({ length: 8 }, (_, i) =>
+    [k, k + 1].flatMap((k) => [at(i, j, k), at(i + 1, j, k), at(i + 1, j + 1, k), at(i, j + 1, k)]))));
+  const lines = (rows: number[][]) => rows.map((row, i) => [i + 1, ...row].join(', ')).join('\n');
+  const mesh = `*NODE\n${lines(nodes)}\n*ELEMENT, TYPE=C3D8\n${lines(cells)}\n`;
+  const material = { young: 2000, poisson: 0.3 };
+  const parameters = {
+    volumeFraction: 0.5, penalty: 3, epsilon: 1e-6, filterRadius: 1.5, moveLimit: 0.05, betaInterval: 10, betaMax: 128, maxIterations: 15, tolerance: 1e-5,
+  };
+  // The plane between y and z goes through cells, so it only keeps the design symmetric.
+  const symmetry = ['y', 'z', 'y=z'] as const;
+  const seen = await page.evaluate(async ({ mesh, material, parameters, symmetry }) => {
+    const engine = topo.client();
+    const { surface, faces: { ofTriangle }, mesh: own } = (await engine.run({
+      kind: 'open-file', name: 'bar.inp', bytes: new TextEncoder().encode(mesh).buffer, angle: 30,
+    })).result;
+    if (!own) throw new Error('there is a mesh');
+    const across = (x: number) => {
+      const triangle = ofTriangle.findIndex((_, t) => [0, 1, 2].every((c) => surface.points[3 * (surface.triangles[3 * t + c] ?? 0)] === x));
+      return ofTriangle[triangle] ?? -1;
+    };
+    const [held, pulled] = [across(0), across(8)];
+    const on = (face: number) => Uint32Array.from([...ofTriangle.keys()].filter((t) => ofTriangle[t] === face));
+    const part = {
+      kind: 'optimize-part', surface, grid: own.grid, mesh: own.cells, material, parameters,
+      conditions: [
+        { type: 'fixed', triangles: on(held), components: [true, true, true] },
+        { type: 'force', triangles: on(pulled), force: [1, 0, 0], per: 'total' },
+      ],
+    } as const;
+    const { found } = (await engine.run({ kind: 'find-symmetry', surface, mesh: own.cells, conditions: part.conditions })).result;
+    const whole = (await engine.run(part)).result;
+    const share = (await engine.run({ ...part, symmetry })).result;
+    const off = share.density.reduce((most, x, i) => Math.max(most, Math.abs(x - (whole.density[i] ?? NaN))), 0);
+    return { held, pulled, found, off, cells: whole.state.design.length, design: [...share.state.design], deformation: typeof share.deformation };
+  }, { mesh, material, parameters, symmetry });
+  const loaded = seen.found.filter((f) => f.loaded).map((f) => [f.symmetry, f.mesh]);
+  expect(loaded).toEqual([['y', 'divided'], ['z', 'divided'], ['y=z', 'crossed'], ['y=-z', 'crossed'], ['turn-x', 'crossed']]);
+  expect(seen).toMatchObject({ cells: 128, deformation: 'object' });
+  expect(seen.design.length).toBe(32);
+  expect(seen.off).toBeLessThan(1e-3);
+  const folder = await mkdtemp(join(tmpdir(), 'hexactine-'));
+  await writeFile(join(folder, 'bar.inp'), mesh);
+  const file = join(folder, 'bar.json');
+  await writeFile(file, JSON.stringify({
+    file: 'bar.inp', angle: 30, material, parameters, symmetry,
+    conditions: [
+      { type: 'fixed', faces: [seen.held], components: [true, true, true] },
+      { type: 'force', faces: [seen.pulled], force: [1, 0, 0], per: 'total' },
+    ],
+  }));
+  expect(checksum(seen.design)).toBe(await natively(file));
+});
+
 for (const name of ['tube', 'round_cantilever']) test(`a mesh along the surface of ${name} is the same here and natively, and an optimization runs on it`, async ({ page }) => {
   test.setTimeout(180_000);
   const part = path(`fixtures/geometry/${name}.stl`);

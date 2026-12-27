@@ -3,6 +3,7 @@
 
 mod cells;
 mod filter;
+mod folded;
 mod multigrid;
 mod sorted;
 mod sparse;
@@ -17,6 +18,7 @@ use crate::math;
 use crate::pool::{Parts, Pool};
 use crate::problem::{Parameters, Problem};
 use crate::stress::Fit;
+use crate::symmetry::{Image, Images};
 use crate::vector::{change, change_by, convert, slices, slices_mut, sum, to_single};
 use cells::{Shapes, Stiffness, by_kind};
 use filter::Filter;
@@ -25,6 +27,7 @@ use sorted::{NONE, Sorted};
 use sparse::{Graph, Groups, Pattern};
 use std::sync::Arc;
 
+pub use folded::{Folded, Match, turns_of};
 pub use sorted::used;
 
 const SMOOTHING: Smoothing = Smoothing { degree: 2, range: 10.0 };
@@ -49,8 +52,9 @@ pub struct Free {
     pairs: Vec<u32>,
     /// ∫ of the shape functions, for the places in [`Sorted::corners`].
     integrals: Vec<f64>,
-    /// By place, components held at zero.
+    /// By place, components held at zero, in the frame of the place if it has one.
     held: Vec<[bool; 3]>,
+    planes: Planes,
     /// With what they add to the diagonal of the matrix.
     springs: Vec<(u32, [f64; 3])>,
     faces: Vec<Face<f64>>,
@@ -139,8 +143,93 @@ fn neighbors(pool: &Pool, mesh: &Sorted) -> Result<Pattern, JobError> {
     })
 }
 
+/// The places on planes behind which the part goes on as its mirror image.
+#[derive(Default)]
+struct Planes {
+    /// By place, sorted
+    images: Vec<(u32, Vec<Image>)>,
+    /// Rows are directions that replace x, y and z where a plane is oblique to these: some of them are held, the others
+    /// free. By place, sorted
+    frames: Vec<(u32, [[f64; 3]; 3])>,
+}
+
+impl Planes {
+    /// Adds to `held` what a node on a plane cannot do: with the loads kept leave it, with the loads reversed move along
+    /// it.
+    fn new(planes: &[Images], place: &[u32], held: &mut [[bool; 3]]) -> Self {
+        let mut own = Self::default();
+        for Images { node, all } in planes {
+            let place = place[*node as usize];
+            let fixed = &mut held[place as usize];
+            // The mean of all images of a displacement is what remains possible, so the rest of each unit vector is held.
+            let mut directions: Vec<[f64; 3]> = vec![];
+            let mut add = |v: [f64; 3]| {
+                let v = directions.iter().fold(v, |v, d| {
+                    let along: f64 = v.iter().zip(d).map(|(a, b)| a * b).sum();
+                    std::array::from_fn(|c| v[c] - along * d[c])
+                });
+                let length = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+                if length > 1e-6 {
+                    directions.push(v.map(|x| x / length));
+                }
+                directions.len()
+            };
+            let mut count = 0;
+            for (c, is_fixed) in fixed.iter().enumerate() {
+                let unit: [f64; 3] = std::array::from_fn(|d| if c == d { 1.0 } else { 0.0 });
+                if *is_fixed {
+                    count = add(unit);
+                }
+                let sum = all.iter().fold([0.0; 3], |sum: [f64; 3], image| {
+                    let there = image.vector(unit);
+                    std::array::from_fn(|d| sum[d] + there[d])
+                });
+                count = count.max(add(std::array::from_fn(|d| unit[d] - sum[d] / all.len() as f64)));
+            }
+            for c in 0..3 {
+                add(std::array::from_fn(|d| if c == d { 1.0 } else { 0.0 }));
+            }
+            let along_axis = |d: &[f64; 3]| (0..3).find(|c| d[*c].abs() > 1.0 - 1e-6);
+            let axes: Option<Vec<usize>> = directions[..count].iter().map(along_axis).collect();
+            if count == 3 {
+                *fixed = [true; 3];
+            } else if let Some(axes) = axes {
+                axes.into_iter().for_each(|c| fixed[c] = true);
+            } else {
+                *fixed = std::array::from_fn(|c| c < count);
+                own.frames.push((place, [directions[0], directions[1], directions[2]]));
+            }
+            own.images.push((place, all.clone()));
+        }
+        own.images.sort_by_key(|i| i.0);
+        own.frames.sort_by_key(|f| f.0);
+        own
+    }
+
+    fn frame(&self, place: u32) -> Option<&[[f64; 3]; 3]> {
+        let at = self.frames.binary_search_by_key(&place, |f| f.0).ok()?;
+        Some(&self.frames[at].1)
+    }
+
+    fn images(&self, place: u32) -> &[Image] {
+        match self.images.binary_search_by_key(&place, |i| i.0) {
+            Ok(at) => &self.images[at].1,
+            Err(_) => &[],
+        }
+    }
+}
+
+fn into_frame(frame: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    frame.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+}
+
+fn out_of_frame(frame: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|c| frame[0][c] * v[0] + frame[1][c] * v[1] + frame[2][c] * v[2])
+}
+
 impl Free {
-    pub fn new(mesh: &Mesh, problem: &Problem, parameters: &Parameters) -> Result<Self, JobError> {
+    /// At `planes` the part goes on as its image; only this share of it is computed.
+    pub fn new(mesh: &Mesh, problem: &Problem, parameters: &Parameters, planes: &[Images]) -> Result<Self, JobError> {
         let file = mesh;
         // Without threads: this takes far less time than the first iteration.
         let pool = &Pool::new();
@@ -233,6 +322,11 @@ impl Free {
             }
         };
         let (layers, faces) = Layers::new(problem, parameters, mesh.length, place)?;
+        let mut held = try_vec([false; 3], nodes)?;
+        for (held, node) in held.iter_mut().zip(&mesh.node) {
+            *held = std::array::from_fn(|c| problem.fixed[3 * *node as usize + c]);
+        }
+        let planes = Planes::new(planes, &mesh.place, &mut held);
         Ok(Self {
             stiffness,
             shear: problem.material.shear() / mesh.length,
@@ -244,11 +338,8 @@ impl Free {
                 parameters.penalty,
                 parameters.bending_modes,
             ),
-            held: mesh
-                .node
-                .iter()
-                .map(|n| std::array::from_fn(|c| problem.fixed[3 * *n as usize + c]))
-                .collect(),
+            held,
+            planes,
             springs,
             filter: Filter::new(graph.clone(), values)?,
             filtered: try_vec(0.0, nodes)?,
@@ -281,7 +372,9 @@ impl Free {
     /// The six rigid motions of the free components, about the middle of the part.
     fn motions(&self) -> Result<Vec<[[f64; 3]; 6]>, JobError> {
         let mut motions = try_vec([[0.0; 3]; 6], self.mesh.points.len())?;
-        for ((motions, [x, y, z]), held) in motions.iter_mut().zip(&self.mesh.points).zip(&self.held) {
+        for (place, ((motions, [x, y, z]), held)) in
+            (0..).zip(motions.iter_mut().zip(&self.mesh.points).zip(&self.held))
+        {
             *motions = [
                 [1.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0],
@@ -291,6 +384,9 @@ impl Free {
                 [-y, *x, 0.0],
             ];
             for motion in motions {
+                if let Some(frame) = self.planes.frame(place) {
+                    *motion = into_frame(frame, *motion);
+                }
                 for (value, held) in motion.iter_mut().zip(held) {
                     *value = if *held { 0.0 } else { *value };
                 }
@@ -350,6 +446,25 @@ impl Free {
                     let block = unsafe { &mut matrix.part(half.find(*i as usize, *j), 1)[0] };
                     for (c, stiffness) in face.stiffness.iter().enumerate() {
                         block[c][c] += stiffness * share;
+                    }
+                }
+            }
+        }
+        if !self.planes.frames.is_empty() {
+            for i in 0..self.held.len() {
+                // SAFETY: nothing else uses the matrix any more.
+                let row = unsafe { matrix.part(half.row(i).start, half.row(i).len()) };
+                let own = self.planes.frame(i as u32);
+                for (&j, block) in half.columns(i).iter().zip(row) {
+                    // The block has a column for each component at `j`.
+                    if let Some(frame) = own {
+                        *block = block.map(|column| into_frame(frame, column));
+                    }
+                    if let Some(frame) = self.planes.frame(j) {
+                        let columns = *block;
+                        *block = std::array::from_fn(|c| {
+                            std::array::from_fn(|r| (0..3).map(|k| frame[c][k] * columns[k][r]).sum())
+                        });
                     }
                 }
             }
@@ -577,17 +692,27 @@ impl Discretization for Free {
         assert!(f.len() == u.len() && f.len().is_multiple_of(size));
         let mut most = 0;
         for (f, u) in f.chunks_exact(size).zip(u.chunks_exact_mut(size)) {
-            let (stiffness, held) = (self.stiffness, &self.held);
+            let (stiffness, held, planes) = (self.stiffness, &self.held, &self.planes);
             let node = &self.mesh.node;
             for (to, from, factor) in [(&mut self.gradients.b, f, 1.0), (&mut self.gradients.x, &*u, stiffness)] {
                 change(pool, [to[0].as_chunks_mut::<3>().0], |piece, [to]| {
-                    for ((to, node), held) in to.iter_mut().zip(&node[piece.clone()]).zip(&held[piece]) {
-                        let from = &from[3 * *node as usize..][..3];
+                    let own = to.iter_mut().zip(&node[piece.clone()]).zip(&held[piece.clone()]);
+                    for (place, ((to, node), held)) in piece.zip(own) {
+                        let mut from: [f64; 3] = std::array::from_fn(|c| from[3 * *node as usize + c]);
+                        if let Some(frame) = planes.frame(place as u32) {
+                            from = into_frame(frame, from);
+                        }
                         *to = std::array::from_fn(|c| if held[c] { 0.0 } else { factor * from[c] });
                     }
                 });
             }
             most = most.max(self.solve_by_place(cx)?);
+            let mut found = std::mem::take(&mut self.gradients.x[0]);
+            for (place, frame) in &self.planes.frames {
+                let own = &mut found.as_chunks_mut::<3>().0[*place as usize];
+                *own = out_of_frame(frame, *own);
+            }
+            self.gradients.x[0] = found;
             self.scatter(pool, self.gradients.x[0].as_chunks::<3>().0, u.as_chunks_mut::<3>().0);
             change(pool, [u], |_, [u]| u.iter_mut().for_each(|u| *u /= stiffness));
         }
@@ -660,6 +785,7 @@ impl Discretization for Free {
             }
             for (node, to) in piece.zip(to) {
                 let (at, mut fit) = (mesh.points[node], Fit::default());
+                let images = self.planes.images(node as u32);
                 for cell in &around[first[node] as usize..first[node + 1] as usize] {
                     let cell = *cell as usize;
                     by_kind!(self.shapes, mesh.kinds[cell], |shape| {
@@ -670,7 +796,18 @@ impl Discretization for Free {
                             &self.physical,
                             |place| u[mesh.node[place] as usize],
                             |weight, place, slopes| {
-                                fit.add(weight, std::array::from_fn(|d| place[d] - at[d]), slopes);
+                                let from = std::array::from_fn(|d| place[d] - at[d]);
+                                if images.is_empty() {
+                                    fit.add(weight, from, slopes);
+                                }
+                                // The cells beyond the planes
+                                for image in images {
+                                    let along = slopes.map(|of_component| image.turn.vector(of_component));
+                                    let there: [[f64; 3]; 3] =
+                                        std::array::from_fn(|d| image.vector(std::array::from_fn(|c| along[c][d])));
+                                    let turned = std::array::from_fn(|c| std::array::from_fn(|d| there[d][c]));
+                                    fit.add(weight, image.turn.vector(from), turned);
+                                }
                             },
                         )
                     });

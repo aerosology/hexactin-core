@@ -2,6 +2,7 @@
 //! stairs. Holes get two rows.
 
 use super::ledges::{Ledge, ledges};
+use super::mirror;
 use super::shapes::{Cylinder, Shapes, across};
 use super::skin::{Question, Skin};
 use super::smooth::{side_middle, side_normal, smooth};
@@ -17,23 +18,33 @@ use topo_core::job::{Context, JobError};
 /// How deep the two rows around a hole reach into the cubes, in cells: the layer is drawn out from there.
 const ROWS: f64 = 0.6;
 
+const XYZ: [Vec3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
 /// `narrow` are the faces that the mesh leaves out. With `rows` walls get straight rows over their whole height, also those
-/// with a slight draft or a ledge.
+/// with a slight draft or a ledge. With `mirrored` the cubes end at the mirror planes of the part, and the mesh falls onto
+/// itself.
+#[allow(clippy::too_many_arguments)]
 pub fn mesh(
     surface: &Surface,
     faces: &Faces,
     shapes: &Shapes,
     narrow: &[bool],
     rows: bool,
+    mirrored: bool,
     size: f64,
     cx: &Context<'_>,
 ) -> Result<(Cells, Sides), JobError> {
     let no = |why: String| JobError::BadInput(format!("no mesh along the surface of this part: {why}"));
-    let axes = frame(surface, shapes, size);
+    let axes = frame(surface, shapes, size, cx)?;
     let turn = |p: Vec3| axes.map(|a| dot(a, p));
     let surface = &Surface {
         points: surface.points.iter().map(|p| turn(*p)).collect(),
         triangles: surface.triangles.clone(),
+    };
+    let mut mirrors = if mirrored {
+        mirror::planes(surface, XYZ, cx)?
+    } else {
+        [None; 3]
     };
     let mut shapes = shapes.clone();
     shapes.planes.iter_mut().for_each(|p| p.normal = turn(p.normal));
@@ -47,7 +58,16 @@ pub fn mesh(
     };
     let mut narrow = narrow.to_vec();
     ledges.iter().for_each(|l| narrow[l.face as usize] = false);
-    let voxels = Voxels::new(surface, faces, &narrow, &shapes, rows.then_some(&ledges), size, cx);
+    let voxels = Voxels::new(
+        surface,
+        faces,
+        &narrow,
+        &shapes,
+        rows.then_some(&ledges),
+        mirrors.map(|m| Some(m?.at)),
+        size,
+        cx,
+    );
     cx.check_cancelled()?;
     let mut voxels = voxels.map_err(no)?;
     let holes: Vec<_> = shapes
@@ -86,7 +106,15 @@ pub fn mesh(
         [0.3 * size, 0.3 * size],
         None,
     );
-    smooth(&mut made, &sides, &skin, size, cx)?;
+    // Half of the mesh is enough up to here, and rounding cannot make the halves differ.
+    for mirror in &mut mirrors {
+        *mirror = mirror.filter(|plane| mirror::halve(&mut made, &mut sides, plane, size));
+    }
+    smooth(&mut made, &sides, &skin, mirrors.map(|m| Some(m?.at)), size, cx)?;
+    for plane in mirrors.iter().flatten() {
+        let image = mirror::unfold(&mut made, plane).ok_or_else(|| no("its halves would overlap".into()))?;
+        mirror::unfold_sides(&mut sides, &image, plane, (surface, faces, &narrow), cx)?;
+    }
     for p in &mut made.points {
         *p = (0..3).fold([0.0; 3], |sum, d| add(sum, scale(axes[d], p[d])));
     }
@@ -95,14 +123,14 @@ pub fn mesh(
 
 /// Directions of the cubes: the one of the largest flat or round face, and across it the one that most of the surface
 /// follows.
-fn frame(surface: &Surface, shapes: &Shapes, size: f64) -> [Vec3; 3] {
+fn frame(surface: &Surface, shapes: &Shapes, size: f64, cx: &Context<'_>) -> Result<[Vec3; 3], JobError> {
     let planes = shapes.planes.iter().map(|p| (p.area, p.normal));
     let cylinders = shapes.cylinders.iter().map(|c| (c.area, c.axis));
     let largest = planes
         .chain(cylinders)
         .reduce(|a, b| if b.0 > a.0 * (1.0 + 1e-6) { b } else { a });
     let Some((_, first)) = largest else {
-        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        return Ok(XYZ);
     };
     let first = tidy(first);
     let start = across(first);
@@ -137,6 +165,12 @@ fn frame(surface: &Surface, shapes: &Shapes, size: f64) -> [Vec3; 3] {
     }
     let second = if best.0 > 0.2 * whole {
         add(scale(start, cos(best.1)), scale(other, sin(best.1)))
+    } else if mirror::planes(surface, [start, other, first], cx)?[..2]
+        .iter()
+        .any(Option::is_some)
+    {
+        // A round part that is mirrored along x, y or z, or in between
+        start
     } else {
         // A round part: along the line between the two holes farthest from each other
         let centers = shapes
@@ -151,7 +185,7 @@ fn frame(surface: &Surface, shapes: &Shapes, size: f64) -> [Vec3; 3] {
         if length(far) > size { far } else { start }
     };
     let second = tidy(normalized(sub(second, scale(first, dot(second, first)))));
-    [second, cross(first, second), first]
+    Ok([second, cross(first, second), first])
 }
 
 /// The cylinder with its ends along the axis, if it is a hole all around and not an outside or a rounded edge.

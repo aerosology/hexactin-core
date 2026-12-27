@@ -7,7 +7,7 @@ use crate::accelerator::Accelerator;
 use crate::discretization::{Discretization, Grid, LOOSE, Mesh};
 use crate::grid::{Cubes, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, try_collect, try_vec};
-use crate::mesh::{self, Free};
+use crate::mesh::{self, Folded, Free};
 use crate::problem::{Parameters, Problem, Zone};
 use crate::symmetry::{Loads, Symmetry, average};
 use crate::vector::{change, dot, lanes, sum};
@@ -146,6 +146,29 @@ impl Optimization {
     /// one counts for nothing, and a load on one is refused.
     pub fn on_mesh(
         mesh: &Mesh,
+        problem: Problem,
+        parameters: Parameters,
+        from: Option<State>,
+    ) -> Result<Self, JobError> {
+        Self::on_share(mesh, None, problem, parameters, from)
+    }
+
+    /// [`Optimization::on_mesh`] with `folded` from the same mesh: keeps the design symmetric and computes only the share
+    /// that this names. Designs, densities and displacements are those of its cells and nodes; compliance and volume are
+    /// those of the whole part.
+    pub fn on_folded_mesh(
+        mesh: &Mesh,
+        folded: &Folded,
+        problem: Problem,
+        parameters: Parameters,
+        from: Option<State>,
+    ) -> Result<Self, JobError> {
+        Self::on_share(mesh, Some(folded), problem, parameters, from)
+    }
+
+    fn on_share(
+        mesh: &Mesh,
+        folded: Option<&Folded>,
         mut problem: Problem,
         parameters: Parameters,
         from: Option<State>,
@@ -158,11 +181,21 @@ impl Optimization {
         })?;
         problem.check(mesh.kinds.len(), used.len())?;
         parameters.check()?;
-        let on = Box::new(Free::new(mesh, &problem, &parameters)?);
+        let (mut share, mut planes) = (mesh, &[][..]);
+        if let Some(folded) = folded {
+            folded.reduce(&mut problem)?;
+            (share, planes) = (&folded.mesh, &folded.planes);
+        }
+        let on = Box::new(Free::new(share, &problem, &parameters, planes)?);
         let solid = on.volume_of(|cell| problem.zones[cell] == Zone::Solid);
         check_solid_share(solid, &parameters)?;
-        check_saved(from.as_ref(), mesh.kinds.len(), &problem)?;
-        Self::new(on, problem, parameters, from)
+        check_saved(from.as_ref(), share.kinds.len(), &problem)?;
+        let mut job = Self::new(on, problem, parameters, from)?;
+        if let Some(folded) = folded {
+            job.orbits = folded.orbits.clone();
+            job.copies = folded.copies() as f64;
+        }
+        Ok(job)
     }
 
     /// A part in a grid, cut out by its surface. `inside` has for each cell the shares of its eighths in the part, 0 to

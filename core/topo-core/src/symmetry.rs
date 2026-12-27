@@ -36,7 +36,7 @@ pub struct Turn {
 }
 
 impl Turn {
-    const SAME: Self = Self {
+    pub const SAME: Self = Self {
         from: [0, 1, 2],
         flip: [false; 3],
     };
@@ -68,6 +68,22 @@ impl Turn {
             from: next.from.map(|d| self.from[d]),
             flip: std::array::from_fn(|d| next.flip[d] != self.flip[next.from[d]]),
         }
+    }
+
+    fn back(self) -> Self {
+        let mut back = Self::SAME;
+        for d in 0..3 {
+            back.from[self.from[d]] = d;
+            back.flip[self.from[d]] = self.flip[d];
+        }
+        back
+    }
+
+    /// Across a plane
+    pub fn is_mirror(self) -> bool {
+        let kept = |d: &usize| self.from[*d] == *d;
+        let along: i32 = (0..3).filter(kept).map(|d| if self.flip[d] { -1 } else { 1 }).sum();
+        along == 1 && self.then(self) == Self::SAME
     }
 
     /// The image of a vector, or of a place seen from the middle.
@@ -141,6 +157,65 @@ impl Turn {
     pub fn keeps_box(self, equal: impl Fn(usize, usize) -> bool) -> bool {
         (0..3).all(|d| self.from[d] == d || equal(d, self.from[d]))
     }
+}
+
+/// A turn that a free mesh falls onto itself after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub turn: Turn,
+    /// `None` if the loads or supports do not fall onto themselves.
+    pub loads: Option<Loads>,
+}
+
+impl Image {
+    const SAME: Self = Self {
+        turn: Turn::SAME,
+        loads: Some(Loads::Kept),
+    };
+
+    /// All that these make when they follow one another, the one that changes nothing first.
+    pub(crate) fn all(of: &[Self]) -> Vec<Self> {
+        let mut all = vec![Self::SAME];
+        let mut next = 0;
+        while next < all.len() {
+            for image in of {
+                let more = all[next].then(*image);
+                if all.iter().all(|i| i.turn != more.turn) {
+                    all.push(more);
+                }
+            }
+            next += 1;
+        }
+        all
+    }
+
+    pub(crate) fn then(self, next: Self) -> Self {
+        let both = self.loads.zip(next.loads);
+        Self {
+            turn: self.turn.then(next.turn),
+            loads: both.map(|(a, b)| if a == b { Loads::Kept } else { Loads::Reversed }),
+        }
+    }
+
+    pub(crate) fn back(self) -> Self {
+        Self {
+            turn: self.turn.back(),
+            ..self
+        }
+    }
+
+    /// Of a displacement, or of a force that causes one
+    pub(crate) fn vector(self, v: [f64; 3]) -> [f64; 3] {
+        self.loads.unwrap_or(Loads::Kept).of(self.turn.vector(v))
+    }
+}
+
+/// A node on one or several planes that the computed share of a mesh ends at.
+#[derive(Clone, Debug)]
+pub struct Images {
+    pub node: u32,
+    /// All that leave it where it is.
+    pub all: Vec<Image>,
 }
 
 /// What a design shall look the same after.

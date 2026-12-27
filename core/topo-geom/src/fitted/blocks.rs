@@ -1,6 +1,7 @@
 //! Parts of flat faces and cylinders along three directions at right angles: bricks, and around every cylinder a block of
 //! rings that takes the place of the bricks.
 
+use super::mirror;
 use super::shapes::{Shapes, across};
 use super::{
     Cells, Numbers, around, between, block_width, border, count, divided, even_out, far, in_cells, quality, ringed,
@@ -246,9 +247,24 @@ fn section(round: &Round, u: &[f64], v: &[f64], size: f64) -> Vec<[[f64; 2]; 4]>
     quads
 }
 
-pub fn mesh(surface: &Surface, shapes: &Shapes, size: f64, cx: &Context<'_>) -> Result<Cells, String> {
+/// With `mirrored` lines follow the mirror planes of the part.
+pub fn mesh(surface: &Surface, shapes: &Shapes, mirrored: bool, size: f64, cx: &Context<'_>) -> Result<Cells, String> {
     let axes = frame(shapes)?;
-    let (planes, flat, mut rounds) = features(surface, shapes, axes)?;
+    let (mut planes, flat, mut rounds) = features(surface, shapes, axes)?;
+    let mirrors = if mirrored {
+        mirror::planes(surface, axes, cx).map_err(|e| e.to_string())?
+    } else {
+        [None; 3]
+    };
+    for (planes, mirror) in planes.iter_mut().zip(mirrors) {
+        if let Some(at) = mirror
+            .map(|m| m.at)
+            .filter(|at| planes.iter().all(|x| (x - at).abs() > SAME))
+        {
+            planes.push(at);
+            planes.sort_by(f64::total_cmp);
+        }
+    }
     let lines = lay_out(&planes, &flat, &mut rounds, size);
     let grid = divide(&lines, &rounds, size)?;
 

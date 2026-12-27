@@ -114,6 +114,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     keep_symmetric(...a: unknown[]) { this.add('symmetric', ...a); }
     /** Mirrored in x also with its loads, in y without them. */
     symmetries(id: number) { this.use(); compute(id); return Uint8Array.of(2, 1, ...Array<number>(10).fill(0)); }
+    mesh_symmetries(id: number, chosen: Uint8Array) { this.use(); compute(id); return chosen.map((n) => 2 - n); }
     take() {
       this.use();
       if (this.taken) throw error('bad-input', 'another job has taken this part');
