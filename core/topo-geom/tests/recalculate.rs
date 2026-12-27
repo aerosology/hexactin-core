@@ -316,6 +316,9 @@ fn nothing_that_stands_out_is_left_out() {
         hold(on(&part, 2, 0.0), [true; 3]),
         force(on(&part, 0, 12.0), [1.0, 0.0, 0.0]),
     ];
-    let refused = recalculate(4, &part, &part, conditions, 1.5).unwrap_err();
-    assert!(refused.to_string().contains("leave its surface"), "{refused}");
+    let made = recalculate(4, &part, &part, conditions, 1.5).unwrap();
+    let top = made.surface.points.iter().map(|p| p[2]).fold(0.0, f64::max);
+    // A tip may be blunt by less than a cell, and the first sizes would lack the spike.
+    assert!(top > tip[2] - 0.9 * made.values.size, "{top}");
+    assert!(made.larger.is_some_and(|(_, larger)| larger.size < 1.5));
 }

@@ -21,8 +21,9 @@ const ROWS: f64 = 0.6;
 const XYZ: [Vec3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// `narrow` are the faces that the mesh leaves out. With `rows` walls get straight rows over their whole height, also those
-/// with a slight draft or a ledge, with `hole_rows` holes two around them. With `mirrored` the cubes end at the mirror planes of the part, and the mesh falls onto
-/// itself; a part without one is refused.
+/// with a slight draft or a ledge. Holes get two around them, unless the mesh has to be `close` to the part. With `mirrored`
+/// the cubes end at the mirror planes of the part, and the mesh falls onto itself; a part without one is refused, or with
+/// `close` gets a mesh in one piece.
 #[allow(clippy::too_many_arguments)]
 pub fn mesh(
     surface: &Surface,
@@ -30,7 +31,7 @@ pub fn mesh(
     shapes: &Shapes,
     narrow: &[bool],
     rows: bool,
-    hole_rows: bool,
+    close: bool,
     mirrored: bool,
     size: f64,
     cx: &Context<'_>,
@@ -47,7 +48,7 @@ pub fn mesh(
     } else {
         [None; 3]
     };
-    if mirrored && mirrors.iter().all(Option::is_none) {
+    if mirrored && !close && mirrors.iter().all(Option::is_none) {
         return Err(no("it has no mirror plane".into()));
     }
     let mut shapes = shapes.clone();
@@ -77,7 +78,7 @@ pub fn mesh(
     let holes: Vec<_> = shapes
         .cylinders
         .iter()
-        .filter(|_| hole_rows)
+        .filter(|_| !close)
         .filter_map(|c| hole(surface, faces, c))
         .collect();
     voxels.widen(&holes, ROWS * size, size);
@@ -115,7 +116,15 @@ pub fn mesh(
     for mirror in &mut mirrors {
         *mirror = mirror.filter(|plane| mirror::halve(&mut made, &mut sides, plane, size));
     }
-    smooth(&mut made, &sides, &skin, mirrors.map(|m| Some(m?.at)), size, cx)?;
+    smooth(
+        &mut made,
+        &sides,
+        &skin,
+        mirrors.map(|m| Some(m?.at)),
+        close.then_some(surface),
+        size,
+        cx,
+    )?;
     for plane in mirrors.iter().flatten() {
         let image = mirror::unfold(&mut made, plane).ok_or_else(|| no("its halves would overlap".into()))?;
         mirror::unfold_sides(&mut sides, &image, plane, (surface, faces, &narrow), cx)?;

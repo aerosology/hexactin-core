@@ -306,8 +306,10 @@ a solid part:
 1. The module cuts it as for a file. Bodies smaller than a cell go. A triangle on the part takes over the conditions of that place, so forces and
    supports act on what is left of their faces; a total stays the same. Zones do not count any more.
 2. `closely_fitted` makes the mesh. A result has thin walls and sharp edges anywhere, so holes get no rows of their own, which could break the walls
-   beside them, and faces begin at 60°. A mesh is refused if any place of it is farther than 0.6 cells from the surface, or the other way around:
-   `body_fitted` lets a few folds and lost tips pass, which here would be a wrong stress. Then the next size is tried, 7 % smaller, up to nine times.
+   beside them, and faces begin at 60°. A mesh is refused if it is farther than 0.6 cells from the surface, or the other way around, except for one
+   in a thousand points up to 0.9 cells away, such as the tip of an edge: `body_fitted` lets a few folds and lost tips pass, which here would be a
+   wrong stress. Then the next size is tried, 7 % smaller, up to nine times. Refused meshes took most of the time, so a mesh that is not close after
+   nine of its turns is given up, and one that leaves the surface in the last turns stays as it was before.
 3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
 4. For a look inside, stress and displacement are also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
 

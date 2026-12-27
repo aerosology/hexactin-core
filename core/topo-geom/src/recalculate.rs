@@ -234,8 +234,8 @@ impl Recalculation {
     }
 
     pub fn fraction(&self) -> f64 {
-        let start = if self.first == 0 { 0.0 } else { 0.3 };
-        let more = |share: f64| start + share * if self.first == 0 { 0.3 } else { 0.7 };
+        let (start, part) = if self.done.is_none() { (0.0, 0.3) } else { (0.3, 0.7) };
+        let more = |share: f64| start + share * part;
         match &self.stage {
             Stage::Fit(size) => more(0.3 * (size - self.first) as f64 / TRIES as f64),
             Stage::Place(_) => more(0.3),

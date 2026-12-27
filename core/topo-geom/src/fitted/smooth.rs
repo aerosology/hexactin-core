@@ -4,12 +4,14 @@
 //! turned back (Garanzha, Kaporin, Kudryavtseva, Protais, Ray, Sokolov: Foldover-free maps in 50 lines of code, 2021).
 
 use super::skin::{Question, Skin};
-use super::{Cells, EDGES, Sides, normalized, upright_quality};
-use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
+use super::{Cells, EDGES, OFF, Sides, WORST, is_close, normalized, upright_quality};
+use crate::Surface;
+use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use std::simd::num::SimdFloat;
 use std::simd::{StdFloat, f64x8, simd_swizzle};
 use topo_core::job::{Context, JobError};
-use topo_core::pool::Parts;
+use topo_core::pool::{Parts, Pool};
+use topo_core::vector::{change, dot as dot_of};
 
 /// Turns in which the sides are drawn to their faces more and more.
 const TURNS: usize = 10;
@@ -19,6 +21,10 @@ const STEPS: usize = 30;
 /// Below it a corner counts as bad: 1 is a right angle, 0 is flat.
 const BAD: f64 = 0.2;
 const GOOD_ENOUGH: f64 = 0.12;
+/// First turn in which the sides are held so strongly that the mesh can be the final one.
+const FIRM: usize = 6;
+/// Turn in which a mesh that has to be close to the part is given up if it is not: later ones rarely get there.
+const LAST_CHANCE: usize = 8;
 /// How much the volume of a cell counts against its shape.
 const VOLUME: f64 = 0.03;
 /// Cells to one part of the work; the sums of the parts are added in order.
@@ -58,8 +64,17 @@ fn wide_cross(a: Wide, b: Wide) -> Wide {
     ]
 }
 
-fn all_dot(a: &[Vec3], b: &[Vec3]) -> f64 {
-    a.iter().zip(b).fold(0.0, |sum, (a, b)| sum + dot(*a, *b))
+fn all_dot(pool: &Pool, a: &[Vec3], b: &[Vec3]) -> f64 {
+    dot_of(pool, a.as_flattened(), b.as_flattened())
+}
+
+/// `to` = `a` + `by` `b`
+fn sum_of(pool: &Pool, to: &mut [Vec3], a: &[Vec3], b: &[Vec3], by: f64) {
+    let (a, b) = (a.as_flattened(), b.as_flattened());
+    change(pool, [to.as_flattened_mut()], |piece, [to]| {
+        let from = a[piece.clone()].iter().zip(&b[piece]);
+        to.iter_mut().zip(from).for_each(|(to, (a, b))| *to = a + by * b);
+    });
 }
 
 impl Energy<'_> {
@@ -136,65 +151,77 @@ impl Energy<'_> {
     /// Goes downhill (L-BFGS).
     fn lower(&self, points: &mut Vec<Vec3>, cx: &Context<'_>) -> Result<(), JobError> {
         const KEPT: usize = 5;
+        let pool = cx.pool;
         let mut forces = vec![[[0.0; 3]; 8]; self.cells.len()];
         let mut gradient = vec![[0.0; 3]; points.len()];
         let mut energy = self.at(points, &mut gradient, &mut forces, cx);
         // Steps, changes of the gradient, and 1 / their product
         let mut known: Vec<(Vec<Vec3>, Vec<Vec3>, f64)> = vec![];
+        let mut next = points.clone();
         let mut next_gradient = gradient.clone();
+        let mut way = gradient.clone();
+        let onto = |way: &mut [Vec3], other: &[Vec3], by: f64| {
+            let other = other.as_flattened();
+            change(pool, [way.as_flattened_mut()], |piece, [way]| {
+                way.iter_mut().zip(&other[piece]).for_each(|(w, o)| *w += by * o);
+            });
+        };
         for _ in 0..STEPS {
             cx.check_cancelled()?;
-            let mut way = gradient.clone();
+            way.copy_from_slice(&gradient);
             let mut shares = vec![];
-            let onto = |way: &mut [Vec3], other: &[Vec3], by: f64| {
-                way.iter_mut().zip(other).for_each(|(w, o)| *w = add(*w, scale(*o, by)));
-            };
             for (step, change, by) in known.iter().rev() {
-                let share = by * all_dot(step, &way);
+                let share = by * all_dot(pool, step, &way);
                 onto(&mut way, change, -share);
                 shares.push(share);
             }
             let first = match known.last() {
-                Some((_, change, by)) => 1.0 / (by * all_dot(change, change)),
-                None => 0.1 / all_dot(&gradient, &gradient).sqrt().max(1e-300),
+                Some((_, change, by)) => 1.0 / (by * all_dot(pool, change, change)),
+                None => 0.1 / all_dot(pool, &gradient, &gradient).sqrt().max(1e-300),
             };
-            way.iter_mut().for_each(|w| *w = scale(*w, first));
+            change(pool, [way.as_flattened_mut()], |_, [way]| {
+                way.iter_mut().for_each(|w| *w *= first)
+            });
             for ((step, change, by), share) in known.iter().zip(shares.iter().rev()) {
-                let back = by * all_dot(change, &way);
+                let back = by * all_dot(pool, change, &way);
                 onto(&mut way, step, share - back);
             }
-            let slope = -all_dot(&way, &gradient);
+            let slope = -all_dot(pool, &way, &gradient);
             if slope >= 0.0 {
                 known.clear();
                 continue;
             }
             let mut by = 1.0;
-            let next = loop {
-                let next: Vec<Vec3> = points.iter().zip(&way).map(|(p, w)| sub(*p, scale(*w, by))).collect();
+            let gain = loop {
+                sum_of(pool, &mut next, points, &way, -by);
                 let reached = self.at(&next, &mut next_gradient, &mut forces, cx);
                 if reached <= energy + 1e-4 * by * slope {
                     let gain = energy - reached;
                     energy = reached;
-                    break Some((next, gain));
+                    break Some(gain);
                 }
                 by /= 2.0;
                 if by < 1e-6 {
                     break None;
                 }
             };
-            let Some((next, gain)) = next else {
+            let Some(gain) = gain else {
                 break;
             };
-            let step: Vec<Vec3> = next.iter().zip(points.iter()).map(|(a, b)| sub(*a, *b)).collect();
-            let change: Vec<Vec3> = next_gradient.iter().zip(&gradient).map(|(a, b)| sub(*a, *b)).collect();
-            let product = all_dot(&step, &change);
-            if product > 0.0 {
-                if known.len() == KEPT {
-                    known.remove(0);
+            let (mut step, mut change) = match known.len() {
+                KEPT => {
+                    let (step, change, _) = known.remove(0);
+                    (step, change)
                 }
+                _ => (vec![[0.0; 3]; points.len()], vec![[0.0; 3]; points.len()]),
+            };
+            sum_of(pool, &mut step, &next, points, -1.0);
+            sum_of(pool, &mut change, &next_gradient, &gradient, -1.0);
+            let product = all_dot(pool, &step, &change);
+            if product > 0.0 {
                 known.push((step, change, 1.0 / product));
             }
-            *points = next;
+            std::mem::swap(points, &mut next);
             std::mem::swap(&mut gradient, &mut next_gradient);
             if gain < 1e-5 * energy {
                 break;
@@ -204,12 +231,55 @@ impl Energy<'_> {
     }
 }
 
+/// Whether the mesh with these points lies along `part`. Of a halved mesh only its own half counts.
+fn follows(
+    points: &[Vec3],
+    sides: &Sides,
+    part: &Surface,
+    mirrors: [Option<f64>; 3],
+    size: f64,
+    cx: &Context<'_>,
+) -> Result<bool, JobError> {
+    let mut number = vec![u32::MAX; points.len()];
+    let mut own = Surface {
+        points: vec![],
+        triangles: vec![],
+    };
+    for side in &sides.corners {
+        let [a, b, c, d] = side.map(|p| {
+            let number = &mut number[p as usize];
+            if *number == u32::MAX {
+                *number = own.points.len() as u32;
+                own.points.push(scale(points[p as usize], size));
+            }
+            *number
+        });
+        own.triangles.extend([[a, b, c], [a, c, d]]);
+    }
+    let (min, max) = bounds(&own.points);
+    let beyond = |p: Vec3| {
+        (0..3).any(|d| {
+            mirrors[d].is_some_and(|at| {
+                if min[d] + max[d] > 2.0 * at {
+                    p[d] < at
+                } else {
+                    p[d] > at
+                }
+            })
+        })
+    };
+    Ok(is_close(&own, part, size, &|_| false, cx)? && is_close(part, &own, size, &beyond, cx)?)
+}
+
 /// `size` is that of the cells that the part should get. Points at the places in `mirrors` along x, y and z stay there.
+/// The mesh has to lie along `close`, if any: bad cells leave their faces in the last turns, so it stays as it was when it
+/// last did.
 pub fn smooth(
     made: &mut Cells,
     sides: &Sides,
     skin: &Skin<'_>,
     mirrors: [Option<f64>; 3],
+    close: Option<&Surface>,
     size: f64,
     cx: &Context<'_>,
 ) -> Result<(), JobError> {
@@ -246,8 +316,18 @@ pub fn smooth(
     };
     let mut share = vec![1.0; count];
     let mut weight = 5.0;
+    // Meshes without a bad cell, the last one at the end.
+    let mut good: Vec<Vec<Vec3>> = vec![];
+    let last_close = |good: &[Vec<Vec3>], part: &Surface| {
+        for (n, points) in good.iter().enumerate().rev() {
+            if follows(points, sides, part, mirrors, size, cx)? {
+                return Ok(Some(n));
+            }
+        }
+        Ok::<_, JobError>(None)
+    };
     for turn in 0..TURNS + EXTRA {
-        if turn >= 6 {
+        if turn >= FIRM {
             let mut worst = 1.0f64;
             let mut bad = vec![false; count];
             for cell in &made.cells {
@@ -255,6 +335,14 @@ pub fn smooth(
                 worst = worst.min(q);
                 if q < BAD {
                     cell.iter().for_each(|p| bad[*p as usize] = true);
+                }
+            }
+            if let Some(part) = close {
+                if worst > WORST {
+                    good.push(points.clone());
+                }
+                if turn == LAST_CHANCE && last_close(&good, part)?.is_none() {
+                    return Err(JobError::BadInput(OFF.into()));
                 }
             }
             if turn >= TURNS && worst > GOOD_ENOUGH {
@@ -278,6 +366,11 @@ pub fn smooth(
         let least = least.fold(f64::INFINITY, f64::min);
         energy.epsilon = (1e-6 + 0.04 * least.min(0.0) * least.min(0.0)).sqrt();
         energy.lower(&mut points, cx)?;
+    }
+    if let Some(part) = close
+        && let Some(n) = last_close(&good, part)?
+    {
+        points = good.swap_remove(n);
     }
     made.points = points.iter().map(|p| scale(*p, size)).collect();
     Ok(())
