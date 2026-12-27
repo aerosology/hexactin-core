@@ -236,7 +236,7 @@ pub struct SolidPart {
 }
 
 /// 0 for a zone, 1 with center, displacement and force, 2 with center, force and moment; the rest is 0.
-fn packed(effect: Effect) -> [f64; 10] {
+pub(crate) fn packed(effect: Effect) -> [f64; 10] {
     let (kind, [a, b, c]) = match effect {
         Effect::None => (0.0, [[0.0; 3]; 3]),
         Effect::Moved {

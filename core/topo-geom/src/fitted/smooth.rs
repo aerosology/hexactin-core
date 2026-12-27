@@ -6,6 +6,8 @@
 use super::skin::{Question, Skin};
 use super::{Cells, EDGES, Sides, normalized, upright_quality};
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
+use std::simd::num::SimdFloat;
+use std::simd::{StdFloat, f64x8, simd_swizzle};
 use topo_core::job::{Context, JobError};
 use topo_core::pool::Parts;
 
@@ -41,6 +43,21 @@ struct Energy<'a> {
     epsilon: f64,
 }
 
+/// A vector at each corner of a cell
+type Wide = [f64x8; 3];
+
+fn wide_dot(a: Wide, b: Wide) -> f64x8 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn wide_cross(a: Wide, b: Wide) -> Wide {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 fn all_dot(a: &[Vec3], b: &[Vec3]) -> f64 {
     a.iter().zip(b).fold(0.0, |sum, (a, b)| sum + dot(*a, *b))
 }
@@ -58,11 +75,7 @@ impl Energy<'_> {
                 // SAFETY: every item has its own cells and its own sum.
                 let (sum, forces) = unsafe { (&mut sums.part(n, 1)[0], forces.part(first, cells.len())) };
                 for (cell, force) in cells.iter().zip(forces) {
-                    *force = [[0.0; 3]; 8];
-                    let at = cell.map(|p| points[p as usize]);
-                    for i in 0..8 {
-                        *sum += self.corner(&at, i, force);
-                    }
+                    *sum += self.cell(cell.map(|p| points[p as usize]), force);
                 }
             });
         }
@@ -84,26 +97,40 @@ impl Energy<'_> {
         energy
     }
 
+    /// All corners of a cell at once.
     #[inline(always)]
-    fn corner(&self, at: &[Vec3; 8], i: usize, force: &mut [Vec3; 8]) -> f64 {
-        let [a, b, c] = EDGES[i].map(|j| sub(at[j], at[i]));
-        let across = [cross(b, c), cross(c, a), cross(a, b)];
-        let volume = dot(a, across[0]);
-        let root = (self.epsilon * self.epsilon + volume * volume).sqrt();
-        let positive = (volume + root) / 2.0;
-        let slope = (1.0 + volume / root) / 2.0;
-        let square = (dot(a, a) + dot(b, b) + dot(c, c)) / 3.0;
+    fn cell(&self, at: [Vec3; 8], force: &mut [Vec3; 8]) -> f64 {
+        let at: Wide = std::array::from_fn(|d| f64x8::from_array(at.map(|p| p[d])));
+        // The other end of each of the edges in `EDGES`. Going there twice ends at the start for the last, and going the way
+        // of the first is the way back for the second.
+        let next = |x: f64x8| simd_swizzle!(x, [1, 2, 3, 0, 7, 4, 5, 6]);
+        let previous = |x: f64x8| simd_swizzle!(x, [3, 0, 1, 2, 5, 6, 7, 4]);
+        let across = |x: f64x8| simd_swizzle!(x, [4, 5, 6, 7, 0, 1, 2, 3]);
+        let a = at.map(|x| next(x) - x);
+        let b = at.map(|x| previous(x) - x);
+        let c = at.map(|x| across(x) - x);
+        let normals = [wide_cross(b, c), wide_cross(c, a), wide_cross(a, b)];
+        let [half, one, three] = [0.5, 1.0, 3.0].map(f64x8::splat);
+        let weight = f64x8::splat(VOLUME);
+        let volume = wide_dot(a, normals[0]);
+        let root = (f64x8::splat(self.epsilon * self.epsilon) + volume * volume).sqrt();
+        let positive = (volume + root) * half;
+        let slope = (one + volume / root) * half;
+        let square = (wide_dot(a, a) + wide_dot(b, b) + wide_dot(c, c)) / three;
         let long = square.sqrt();
         let shape = square * long / positive;
-        let size = VOLUME * (volume * volume + 1.0) / (2.0 * positive);
+        let size = weight * (volume * volume + one) * half / positive;
         let by_edge = long / positive;
-        let by_volume = (VOLUME * volume - (shape + size) * slope) / positive;
-        for (k, edge) in [a, b, c].into_iter().enumerate() {
-            let g = add(scale(edge, by_edge), scale(across[k], by_volume));
-            force[EDGES[i][k]] = add(force[EDGES[i][k]], g);
-            force[i] = sub(force[i], g);
+        let by_volume = (weight * volume - (shape + size) * slope) / positive;
+        let mut sums: Wide = [f64x8::splat(0.0); 3];
+        for d in 0..3 {
+            let g = |edge: Wide, normal: Wide| edge[d] * by_edge + normal[d] * by_volume;
+            let (a, b, c) = (g(a, normals[0]), g(b, normals[1]), g(c, normals[2]));
+            sums[d] = previous(a) + next(b) + across(c) - (a + b + c);
         }
-        shape + size
+        let sums = sums.map(f64x8::to_array);
+        *force = std::array::from_fn(|i| sums.map(|x| x[i]));
+        (shape + size).reduce_sum()
     }
 
     /// Goes downhill (L-BFGS).

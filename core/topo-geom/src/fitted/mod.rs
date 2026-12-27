@@ -24,6 +24,7 @@ use crate::{Faces, Part, Surface, surface};
 use shapes::shapes;
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use topo_core::discretization::CellKind;
 use topo_core::job::{Context, JobError};
 
@@ -33,6 +34,10 @@ const MOST_CELLS: f64 = 1e6;
 const VOLUME: f64 = 0.03;
 /// Share of the sides that may be off by more than half a cell.
 const AWAY: f64 = 0.01;
+/// How far mesh and part may be from each other anywhere, in cells, where the mesh has to be close.
+const CLOSE: f64 = 0.6;
+/// Between the faces of a result, in degrees. Its free surface is rough, and a smaller angle would cut it into many faces.
+const ANGLE_OF_RESULT: f64 = 60.0;
 /// Of the worst corner of a cell; 1 is a right angle, 0 is flat.
 const WORST: f64 = 0.1;
 
@@ -66,6 +71,16 @@ struct Sides {
 /// A mesh for the part with cells of about `size`. Where the part is mirrored across one of
 /// the directions of its rows, the mesh is as well, with borders between cells on the plane. `angle` separates its faces, as in [`Part::faces`].
 pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
+    fit(part, angle, size, false, cx)
+}
+
+/// The same for the surface of a result, whose walls may be only two cells thick: holes get no rows of their own, which
+/// could break such a wall. A mesh is refused that is anywhere farther than [`CLOSE`] from the part, or the part from it.
+pub fn closely_fitted(result: &Part, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
+    fit(result, ANGLE_OF_RESULT, size, true, cx)
+}
+
+fn fit(part: &Part, angle: f64, size: f64, close: bool, cx: &Context<'_>) -> Result<Fitted, JobError> {
     if !(size.is_finite() && size > 0.0) {
         return bad(format!("the size of the cells must be positive, not {size}"));
     }
@@ -75,7 +90,8 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
     let Some(volume) = part.report.volume else {
         return bad("a mesh along the surface needs a closed surface");
     };
-    if part.report.bodies != 1 {
+    // A hollow counts as a body.
+    if part.report.bodies != 1 && !close {
         return bad("a mesh along the surface needs a part in one piece");
     }
     if volume / (size * size * size) > MOST_CELLS {
@@ -109,6 +125,7 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
         min,
         unit,
         size,
+        close,
     };
     // Borders on the mirror planes of the part first; they can be what makes a cell too thin.
     const TRIES: [bool; 2] = [true, false];
@@ -131,7 +148,7 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
         let found = shapes(&scaled, faces, size);
         let areas = faces.areas.iter().zip(&found.widths);
         let narrow: Vec<bool> = areas.map(|(area, width)| *area == 0.0 || *width < 0.6 * size).collect();
-        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, mirrored, size, cx)?;
+        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, !close, mirrored, size, cx)?;
         let origin = Origin { faces, ..origin };
         origin.fitted(made, Some(&sides), &narrow, &found.widths, cx)
     };
@@ -139,7 +156,8 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
     let cut = part.links.without_blends(&part.surface, &faces, size * unit)?;
     let mut refused = String::new();
     // The best mesh first; where walls are about as thin as a cell, only a simpler one may fit.
-    for (faces, rows) in [(&cut, true), (&cut, false), (&faces, false)] {
+    let whole = (cut.of_triangle != faces.of_triangle).then_some((&faces, false));
+    for (faces, rows) in [(&cut, true), (&cut, false)].into_iter().chain(whole) {
         for mirrored in TRIES {
             match layered(faces, rows, mirrored) {
                 Err(JobError::BadInput(why)) => refused = why,
@@ -162,6 +180,8 @@ struct Origin<'a> {
     min: Vec3,
     unit: f64,
     size: f64,
+    /// Whether the mesh has to be close to the part everywhere
+    close: bool,
 }
 
 impl Origin<'_> {
@@ -182,6 +202,7 @@ impl Origin<'_> {
             min,
             unit,
             size,
+            close,
         } = *self;
         let no = |why: String| JobError::BadInput(format!("no mesh along the surface of this part: {why}"));
         let volume = part.report.volume.unwrap_or(0.0);
@@ -267,6 +288,10 @@ impl Origin<'_> {
         if away as f64 > most_away {
             return Err(no("the mesh would leave its surface; smaller cells may help".into()));
         }
+        let limit = CLOSE * size * unit;
+        if close && !(is_close(&own, &part.surface, limit, cx)? && is_close(&part.surface, &own, limit, cx)?) {
+            return Err(no("the mesh would leave its surface; smaller cells may help".into()));
+        }
         let mut met = vec![false; faces.areas.len()];
         lies_on.iter().for_each(|t| met[face_of(*t) as usize] = true);
         // A strip or a remnant beside a rounding may be missed.
@@ -300,6 +325,27 @@ impl Origin<'_> {
             left_out,
         })
     }
+}
+
+/// Whether the corners and middles of all triangles of `one` are at most so far from the other surface.
+fn is_close(one: &Surface, other: &Surface, limit: f64, cx: &Context<'_>) -> Result<bool, JobError> {
+    let tree = Tree::new(other.triangles.len(), &|t| corners(other, t), cx)?;
+    let close = AtomicBool::new(true);
+    let points = one.points.len();
+    cx.pool.run(points + one.triangles.len(), 256, &|i| {
+        if close.load(Relaxed) {
+            let at = if i < points {
+                one.points[i]
+            } else {
+                let [a, b, c] = corners(one, (i - points) as u32);
+                scale(add(add(a, b), c), 1.0 / 3.0)
+            };
+            if !tree.any_within(at, limit, &|t| distance(at, corners(other, t))) {
+                close.store(false, Relaxed);
+            }
+        }
+    });
+    Ok(close.into_inner())
 }
 
 /// The three neighbors of each corner of a hexahedron, counterclockwise as seen from inside.

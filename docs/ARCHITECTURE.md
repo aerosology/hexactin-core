@@ -298,3 +298,19 @@ beyond the last cells the density counts as zero, so the surface reaches past th
 comes from: that tells which bodies join a force with a support. This is the STL file. For a STEP file OpenCascade cuts the same surface
 with the original file (`step-save.ts`), so the faces of the part stay what they were. Both libraries are
 loaded when they are needed, and nothing keeps them, because their memory cannot shrink.
+
+**Calculating a result once more** (`recalculate.rs`, job `recalculate`). In cubes the surface of a result makes stairs, and stress is read off across
+cells that it cuts: where it is highest it comes out 7 to 20 % too low. So the surface that would be saved gets hexahedra along it and is computed as
+a solid part:
+
+1. The module cuts it as for a file. Bodies smaller than a cell go. A triangle on the part takes over the conditions of that place, so forces and
+   supports act on what is left of their faces; a total stays the same. Zones do not count any more.
+2. `closely_fitted` makes the mesh. A result has thin walls and sharp edges anywhere, so holes get no rows of their own, which could break the walls
+   beside them, and faces begin at 60°. A mesh is refused if any place of it is farther than 0.6 cells from the surface, or the other way around:
+   `body_fitted` lets a few folds and lost tips pass, which here would be a wrong stress. Then the next size is tried, 7 % smaller, up to nine times.
+3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
+
+At a spherical hollow the highest stress is 12 % too low with 3 cells over the radius and 6 % with 4. Eight results of four parts, smoothed before the
+cut, all got two meshes; between these the median change where stress is highest was below 1 %. At sharp inner corners and at the border of a support
+the exact stress is infinite, so there it grows with each smaller cell. No second mesh gets more than about 150,000 cells: a large thin part may have
+one only, and then nothing tells how exact it is.
