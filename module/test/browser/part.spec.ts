@@ -142,29 +142,26 @@ test('hexahedra with bending modes give the same design here and natively, and a
   expect(seen.bending).not.toEqual(seen.plain);
 });
 
-test('a mesh along the surface is the same here and natively, and an optimization runs on it', async ({ page }) => {
+for (const name of ['tube', 'round_cantilever']) test(`a mesh along the surface of ${name} is the same here and natively, and an optimization runs on it`, async ({ page }) => {
   test.setTimeout(180_000);
-  const tube = path('fixtures/geometry/tube.stl');
-  const made = join(await mkdtemp(join(tmpdir(), 'hexactine-')), 'tube.msh');
-  await promisify(execFile)('cargo', ['run', '--quiet', '--profile', 'test', '--package', 'topo-cli', '--', 'mesh', tube, '1.3', made], { cwd: path('core') });
-  const seen = await page.evaluate(async ({ tube, made }) => {
+  const part = path(`fixtures/geometry/${name}.stl`);
+  const made = join(await mkdtemp(join(tmpdir(), 'hexactine-')), 'made.msh');
+  await promisify(execFile)('cargo', ['run', '--quiet', '--profile', 'test', '--package', 'topo-cli', '--', 'mesh', part, '1.3', made], { cwd: path('core') });
+  const seen = await page.evaluate(async ({ part, made }) => {
     const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
     const open = async (name: string, bytes: number[]) => (await engine.run({ kind: 'open-file', name, bytes: Uint8Array.from(bytes).buffer, angle: 30 })).result;
-    const native = (await open('tube.msh', made)).mesh;
-    const { surface, faces, report } = await open('tube.stl', tube);
+    const native = (await open('made.msh', made)).mesh;
+    const { surface, faces, report } = await open('part.stl', part);
     const [{ result: fitted }, { result: threaded }] = [
-      await geometry.run({ kind: 'open-file', name: 'tube.stl', bytes: Uint8Array.from(tube).buffer, angle: 30 }).then(() => geometry.run({ kind: 'fit-mesh', cellSize: 1.3, angle: 30 })),
+      await geometry.run({ kind: 'open-file', name: 'part.stl', bytes: Uint8Array.from(part).buffer, angle: 30 }).then(() => geometry.run({ kind: 'fit-mesh', cellSize: 1.3, angle: 30 })),
       await engine.run({ kind: 'fit-mesh', cellSize: 1.3, angle: 30 }),
     ];
     const { grid, cells } = fitted.mesh;
-    // The flat ends of the tube
-    const ends = [0, 1].map((end) => {
-      const level = end ? report.max : report.min;
-      return [0, 1, 2].map((d) => {
-        const at = (t: number) => [0, 1, 2].every((c) => Math.abs((surface.points[3 * (surface.triangles[3 * t + c] ?? 0) + d] ?? NaN) - (level[d] ?? NaN)) < 1e-6);
-        const face = [...faces.ofTriangle].find((_, t) => at(t));
-        return Uint32Array.from([...fitted.liesOn.keys()].filter((t) => faces.ofTriangle[fitted.liesOn[t] ?? 0] === face));
-      }).reduce((a, b) => (b.length > a.length ? b : a));
+    // The two flat ends across y
+    const ends = [report.min, report.max].map((level) => {
+      const at = (t: number) => [0, 1, 2].every((c) => Math.abs((surface.points[3 * (surface.triangles[3 * t + c] ?? 0) + 1] ?? NaN) - level[1]) < 1e-6);
+      const face = [...faces.ofTriangle].find((_, t) => at(t));
+      return Uint32Array.from([...fitted.liesOn.keys()].filter((t) => faces.ofTriangle[fitted.liesOn[t] ?? 0] === face));
     });
     const { result } = await engine.run({
       kind: 'optimize-part', surface: fitted.surface, grid, mesh: cells, material: { young: 2000, poisson: 0.3 },
@@ -179,7 +176,7 @@ test('a mesh along the surface is the same here and natively, and an optimizatio
       cells: cells.cellSizes.length, native: same(native?.cells), threaded: same(threaded.mesh.cells),
       ended: result.ended, cellsDesigned: result.state.design.length,
     };
-  }, { tube: [...await readFile(tube)], made: [...await readFile(made)] });
+  }, { part: [...await readFile(part)], made: [...await readFile(made)] });
   expect(seen.cells).toBeGreaterThan(100);
   expect(seen).toMatchObject({ native: true, threaded: true, ended: 'max-iterations', cellsDesigned: seen.cells });
 });

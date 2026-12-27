@@ -255,8 +255,8 @@ export interface PlanGridResult {
 }
 
 /**
- * Makes hexahedra that follow the faces of the open part. Not every part has such a mesh; `bad-input` says why. It is meant to be
- * computed with `bendingModes`.
+ * Makes hexahedra that follow the faces of the open part, which must be closed and in one piece. If the cells are too large for its
+ * thin walls, `bad-input` says so. It is meant to be computed with `bendingModes`.
  */
 export interface FitMeshSpec {
   readonly kind: 'fit-mesh';

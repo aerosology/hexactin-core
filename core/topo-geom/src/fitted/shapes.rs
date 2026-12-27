@@ -5,6 +5,7 @@ use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use crate::{Faces, Surface};
 use std::collections::BTreeMap;
 
+#[derive(Clone)]
 pub struct Plane {
     pub normal: Vec3,
     /// Of its points along the normal.
@@ -12,18 +13,25 @@ pub struct Plane {
     pub area: f64,
 }
 
+#[derive(Clone)]
 pub struct Cylinder {
+    pub face: u32,
     pub axis: Vec3,
     pub center: Vec3,
     pub radius: f64,
     pub area: f64,
 }
 
+#[derive(Clone)]
 pub struct Shapes {
     pub planes: Vec<Plane>,
     pub cylinders: Vec<Cylinder>,
     /// Faces narrower than a cell that are neither, such as chamfers and roundings; the mesh leaves them out.
     pub narrow: Vec<bool>,
+    /// Of all faces: twice the area by the length of the rim
+    pub widths: Vec<f64>,
+    /// Why flat faces and cylinders are not enough for this part
+    pub other: Option<String>,
 }
 
 /// Mean square of the part of the normals that may lie along a plane or a cylinder: slivers in a file with single
@@ -34,11 +42,13 @@ const SLIGHT: f64 = 3e-3;
 const NARROW: f64 = 0.05;
 
 /// Lengths of `surface` are in hundredths of its extent, those of `size` too.
-pub fn shapes(surface: &Surface, faces: &Faces, size: f64) -> Result<Shapes, String> {
+pub fn shapes(surface: &Surface, faces: &Faces, size: f64) -> Shapes {
     let mut found = Shapes {
         planes: vec![],
         cylinders: vec![],
         narrow: vec![false; faces.areas.len()],
+        widths: vec![0.0; faces.areas.len()],
+        other: None,
     };
     let mut members = vec![vec![]; faces.areas.len()];
     for (triangle, face) in surface.triangles.iter().zip(&faces.of_triangle) {
@@ -86,6 +96,7 @@ pub fn shapes(surface: &Surface, faces: &Faces, size: f64) -> Result<Shapes, Str
             continue;
         }
         let (area, (shares, axes, mean)) = (areas[face], normals[face]);
+        found.widths[face] = 2.0 * area / rim(triangles, surface);
         let mut points: Vec<u32> = triangles.as_flattened().to_vec();
         points.sort_unstable();
         points.dedup();
@@ -102,11 +113,14 @@ pub fn shapes(surface: &Surface, faces: &Faces, size: f64) -> Result<Shapes, Str
         } else if shares[0] < SLIGHT
             && let Some(cylinder) = round(&points, straightened(axes[0], &flat), area)
         {
-            found.cylinders.push(cylinder);
-        } else if 2.0 * area / rim(triangles, surface) < size {
+            found.cylinders.push(Cylinder {
+                face: face as u32,
+                ..cylinder
+            });
+        } else if found.widths[face] < size {
             found.narrow[face] = true;
         } else {
-            return Err(format!(
+            found.other = Some(format!(
                 "a face with {:.0} % of the surface is neither flat nor a cylinder, and wider than a cell",
                 100.0 * area / whole
             ));
@@ -119,12 +133,12 @@ pub fn shapes(surface: &Surface, faces: &Faces, size: f64) -> Result<Shapes, Str
         .map(|(a, _)| *a)
         .sum();
     if narrow > NARROW * whole {
-        return Err(format!(
+        found.other = Some(format!(
             "cells of this size would leave out {:.0} % of the surface, faces that are neither flat nor cylinders",
             100.0 * narrow / whole
         ));
     }
-    Ok(found)
+    found
 }
 
 /// The flat sides of a cylinder in a file tell its axis only roughly, so a flat face that is nearly across or along it
@@ -155,7 +169,9 @@ fn rim(triangles: &[[u32; 3]], surface: &Surface) -> f64 {
         }
     }
     let long = |[a, b]: [u32; 2]| length(sub(surface.points[a as usize], surface.points[b as usize]));
-    edges.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| long(e)).sum()
+    // An empty sum of the standard library is -0.
+    let rim = edges.into_iter().filter(|(_, n)| *n == 1);
+    rim.fold(0.0, |sum, (e, _)| sum + long(e))
 }
 
 /// The circle through the points as seen along `axis`, by least squares.
@@ -197,6 +213,7 @@ fn round(points: &[Vec3], axis: Vec3, area: f64) -> Option<Cylinder> {
     }
     let center = add(middle, add(scale(u, a), scale(v, b)));
     Some(Cylinder {
+        face: 0,
         axis,
         center,
         radius,
