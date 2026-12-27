@@ -7,6 +7,7 @@ mod geometry;
 mod graphics;
 mod optimize;
 mod part;
+mod recalculate;
 
 use std::sync::{Mutex, PoisonError};
 use topo_core::check::{Params, SystemCheck};

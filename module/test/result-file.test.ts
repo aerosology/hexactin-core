@@ -218,6 +218,52 @@ describe('what belongs to the result', () => {
     expect(await save({ ...both, held: left, loaded: left, moved: [left] })).toMatchObject({ bodies: 1, loose: 1, joined: true });
   });
 
+  describe('calculated once more', () => {
+    const pulled = async (density: Float32Array) => {
+      const conditions = [
+        { type: 'solid', triangles: right, depth: 2 },
+        { type: 'fixed', triangles: left, components: [true, true, true] },
+        { type: 'force', triangles: right, force: [1000, 0, 0], per: 'total' },
+      ] as const;
+      return engine.finish(++id, {
+        type: 'start', id, spec: {
+          kind: 'recalculate', surface: plain.surface, grid, density, level: 0.5, deviation: 0.05, held: left, loaded: right, moved: [],
+          material: { young: 2000, poisson: 0.3 }, conditions, cellSize: 4,
+        },
+      });
+    };
+
+    it('has the stress of a pulled bar, whatever flies beside it', async () => {
+      const high = 12.3;
+      const end = await pulled(densityOf(grid, (p) => soft(Math.max(high - p[1], 2.5 - from(p, [20, 16.5, 10])))));
+      if (end?.type !== 'done' || end.result.kind !== 'recalculate') throw new Error(JSON.stringify(end));
+      const { surface: { points, triangles }, stress, displacement, values, larger } = end.result;
+      expect([triangles.length > 0, stress.length, displacement.length, larger?.stress.length]).toEqual([true, points.length / 3, points.length, points.length / 3]);
+      expect(points.filter((_, i) => i % 3 === 1).reduce((a, b) => Math.max(a, b), 0)).toBeCloseTo(high, 1);
+      expect(values.cells).toBeGreaterThan(2 * (larger?.cells ?? Infinity) - 1);
+      expect(values.cellSize).toBeLessThan(0.75 * (larger?.cellSize ?? 0));
+      const area = 20 * high;
+      for (const each of [stress, larger?.stress ?? []]) {
+        const farFromEnds = [...each].filter((_, p) => Math.abs((points[3 * p] ?? NaN) - 25) < 6);
+        expect(farFromEnds.length).toBeGreaterThan(10);
+        for (const s of farFromEnds) expect(Math.abs((s * area) / 1000 - 1)).toBeLessThan(0.03);
+      }
+      for (const { effects } of [values, larger ?? values]) {
+        const [zone, held, loaded] = effects;
+        expect(zone).toEqual({ type: 'none' });
+        if (held?.type !== 'holds' || loaded?.type !== 'moved') throw new Error('a support and a load were given');
+        expect(held.force[0]).toBeCloseTo(-1000, 2);
+        // Held across at one end, it is a little stiffer.
+        expect(Math.abs(loaded.displacement[0] / ((1000 * 40) / (2000 * area)) - 1)).toBeLessThan(0.02);
+      }
+    });
+
+    it('is refused in pieces', async () => {
+      const end = await pulled(densityOf(grid, (p) => soft(Math.max(6 - p[0], p[0] - 34))));
+      expect(end).toMatchObject({ type: 'failed', issue: { code: 'bad-input', message: 'the result does not join its loads with its supports yet: let it compute longer' } });
+    });
+  });
+
   it('may be hollow, with another body inside', async () => {
     const at: Vec3 = [20, 10, 10];
     const density = densityOf(grid, (p) => soft(Math.max(from(p, at) - 7, 3 - from(p, at))));

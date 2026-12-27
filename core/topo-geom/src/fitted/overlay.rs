@@ -21,7 +21,7 @@ const ROWS: f64 = 0.6;
 const XYZ: [Vec3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// `narrow` are the faces that the mesh leaves out. With `rows` walls get straight rows over their whole height, also those
-/// with a slight draft or a ledge. With `mirrored` the cubes end at the mirror planes of the part, and the mesh falls onto
+/// with a slight draft or a ledge, with `hole_rows` holes two around them. With `mirrored` the cubes end at the mirror planes of the part, and the mesh falls onto
 /// itself; a part without one is refused.
 #[allow(clippy::too_many_arguments)]
 pub fn mesh(
@@ -30,6 +30,7 @@ pub fn mesh(
     shapes: &Shapes,
     narrow: &[bool],
     rows: bool,
+    hole_rows: bool,
     mirrored: bool,
     size: f64,
     cx: &Context<'_>,
@@ -76,6 +77,7 @@ pub fn mesh(
     let holes: Vec<_> = shapes
         .cylinders
         .iter()
+        .filter(|_| hole_rows)
         .filter_map(|c| hole(surface, faces, c))
         .collect();
     voxels.widen(&holes, ROWS * size, size);

@@ -471,6 +471,49 @@ export interface SaveResultProgress {
   readonly fraction: number;
 }
 
+/**
+ * Computes the surface that `save-result` would save once more, on hexahedra that follow it, first with larger cells and then with
+ * smaller ones: what the values change between the two tells how far they can be trusted. The stress at the surface is then far more
+ * exact than that of `Deformation`, above all for a smoothed density. At a sharp inner corner and at the border of a support it has
+ * no final value and grows with every smaller cell.
+ *
+ * `bad-input` with the reason if no size of cells follows the surface, or nothing of it carries the load.
+ */
+export interface RecalculateSpec extends Omit<SaveResultSpec, 'kind' | 'format' | 'bytes'> {
+  readonly kind: 'recalculate';
+  readonly material: OptimizeSpec['material'];
+  /** On the triangles of `surface`. They act on what is left of these; a total stays the same. Zones do not count. */
+  readonly conditions: readonly FaceCondition[];
+  /** To begin with, in the length of the surface; that of the optimization fits. Smaller ones follow where they are needed. */
+  readonly cellSize: number;
+}
+
+/** On one mesh. */
+export interface Recalculated {
+  /** About; cells along the surface differ. */
+  readonly cellSize: number;
+  readonly cells: number;
+  /** One per condition, in their order; `none` also for a support of which nothing is left. */
+  readonly effects: readonly Effect[];
+}
+
+export interface RecalculateResult {
+  readonly kind: 'recalculate';
+  /** That of the mesh with the smaller cells. */
+  readonly surface: Surface;
+  /** Von Mises, at the points of `surface`. */
+  readonly stress: Float32Array;
+  /** x, y, z of each point. */
+  readonly displacement: Float32Array;
+  readonly values: Recalculated;
+  /** With larger cells; `stress` is read off at the same points. Null if only one size of cells follows the surface: then nothing tells how exact the values are. */
+  readonly larger: (Recalculated & { readonly stress: Float32Array }) | null;
+}
+
+export interface RecalculateProgress {
+  readonly fraction: number;
+}
+
 /** `bad-input` with the reason when a hole is not round, along x, y or z, or cannot hold a bolt. */
 export interface FindHolesSpec {
   readonly kind: 'find-holes';
@@ -537,6 +580,7 @@ export interface Jobs {
   readonly optimize: { readonly spec: OptimizeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
   readonly 'optimize-part': { readonly spec: OptimizePartSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
   readonly 'save-result': { readonly spec: SaveResultSpec; readonly progress: SaveResultProgress; readonly result: SaveResultResult };
+  readonly recalculate: { readonly spec: RecalculateSpec; readonly progress: RecalculateProgress; readonly result: RecalculateResult };
   readonly resume: { readonly spec: ResumeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
 }
 export type JobKind = keyof Jobs;

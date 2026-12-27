@@ -11,6 +11,7 @@ mod iso;
 mod memory;
 mod mesh;
 pub mod place;
+pub mod recalculate;
 mod repair;
 pub mod run;
 mod scan;

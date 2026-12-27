@@ -1,9 +1,11 @@
 import type { LoadedCore } from './core-load';
+import { effectsOf } from './effects';
 import { issue } from './issue';
 import {
-  shownFrom, SYMMETRIES, type Block, type DesignState, type Effect, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
-  type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type SurfaceRepair, type Symmetry, type Vec3,
+  shownFrom, SYMMETRIES, type Block, type DesignState, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizePartSpec, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type SurfaceRepair, type Symmetry, type Vec3,
 } from '../../interface/protocol';
+import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
 import { isStep, loadKernel, readStep } from './step-file';
 
@@ -201,6 +203,17 @@ function add(problem: PartProblem, condition: FaceCondition): void {
   if (condition.type !== 'bolt' && condition.within) problem.within(Float64Array.from(condition.within.center), condition.within.radius);
 }
 
+/** For what does not depend on the grid. */
+function onPart<T>(api: Api, { surface, conditions, material }: Pick<OptimizePartSpec, 'surface' | 'conditions' | 'material'>, use: (problem: PartProblem) => T): T {
+  const problem = new api.PartProblem(surface.points, surface.triangles, Uint32Array.of(1, 1, 1), Float64Array.of(1, 1, 1), new Float64Array(3), material.young, material.poisson);
+  try {
+    for (const condition of conditions) add(problem, condition);
+    return use(problem);
+  } finally {
+    problem.free();
+  }
+}
+
 const numbersOf = (symmetry: readonly Symmetry[]): Uint8Array => Uint8Array.from(symmetry, (s) => SYMMETRIES.indexOf(s));
 
 function onMesh(problem: PartProblem, mesh: FreeMesh): void {
@@ -232,16 +245,6 @@ function lastIteration(job: OptimizationJob): Iteration | null {
   const { number, compliance, output, volume, change, beta, solver_iterations: solverIterations } = last;
   last.free();
   return { number, compliance, ...(output !== undefined && { output }), volume, change, beta, solverIterations };
-}
-
-/** As `packed` in core/topo-wasm/src/optimize.rs writes them. */
-function effectsOf(packed: Float64Array): Effect[] {
-  return Array.from({ length: packed.length / 10 }, (_, condition) => {
-    const [kind = 0, ax = 0, ay = 0, az = 0, bx = 0, by = 0, bz = 0, cx = 0, cy = 0, cz = 0] = packed.subarray(10 * condition);
-    if (kind === 0) return { type: 'none' };
-    if (kind === 1) return { type: 'moved', center: [ax, ay, az], displacement: [bx, by, bz], force: [cx, cy, cz] };
-    return { type: 'holds', center: [ax, ay, az], force: [bx, by, bz], moment: [cx, cy, cz] };
-  });
 }
 
 /** Comes after the design, which must not be lost when memory runs out here. */
@@ -403,18 +406,14 @@ export function createJobs({ api, memory, graphics }: LoadedCore): (id: JobId, s
           found = listed(onGrid(api, { ...spec, material }, (problem) => problem.symmetries()));
           return true;
         }
-        const { surface, conditions, mesh } = spec;
-        const problem = new api.PartProblem(surface.points, surface.triangles, Uint32Array.of(1, 1, 1), Float64Array.of(1, 1, 1), new Float64Array(3), material.young, material.poisson);
-        try {
-          for (const condition of conditions) add(problem, condition);
+        const { mesh } = spec;
+        onPart(api, { ...spec, material }, (problem) => {
           found = listed(problem.symmetries(id));
-          if (!mesh) return true;
+          if (!mesh) return;
           onMesh(problem, mesh);
           const fits = problem.mesh_symmetries(id, numbersOf(found.map((f) => f.symmetry)));
           found = found.map((f, i) => ({ ...f, mesh: fits[i] === 2 ? 'divided' : fits[i] === 1 ? 'crossed' : 'other' }));
-        } finally {
-          problem.free();
-        }
+        });
         return true;
       },
       progress: () => {
@@ -425,16 +424,18 @@ export function createJobs({ api, memory, graphics }: LoadedCore): (id: JobId, s
     };
   }
 
-  function saveResult(id: JobId, spec: JobSpec<'save-result'>): Promise<RunningJob> {
-    const { grid, density, level } = spec;
-    return createSaving(spec, () => {
-      const around = new api.IsoSurface(id, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), density, level);
-      try {
-        return { points: around.points(), triangles: around.triangles() };
-      } finally {
-        around.free();
-      }
-    });
+  function surfaceAround(id: JobId, { grid, density, level }: Pick<JobSpec<'save-result'>, 'grid' | 'density' | 'level'>): Surface {
+    const around = new api.IsoSurface(id, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), density, level);
+    try {
+      return { points: around.points(), triangles: around.triangles() };
+    } finally {
+      around.free();
+    }
+  }
+
+  function recalculate(id: JobId, spec: JobSpec<'recalculate'>): Promise<RunningJob> {
+    return createRecalculation(spec, () => surfaceAround(id, spec), ({ points, triangles }) =>
+      onPart(api, spec, (problem) => new api.RecalculationJob(id, points, triangles, problem, spec.cellSize)));
   }
 
   function optimization(job: OptimizationJob): RunningJob {
@@ -504,7 +505,9 @@ export function createJobs({ api, memory, graphics }: LoadedCore): (id: JobId, s
       case 'find-symmetry':
         return findSymmetry(id, spec);
       case 'save-result':
-        return saveResult(id, spec);
+        return createSaving(spec, () => surfaceAround(id, spec));
+      case 'recalculate':
+        return recalculate(id, spec);
       case 'optimize':
       case 'optimize-part':
         kept?.free(); // first, so that there is room for the next one

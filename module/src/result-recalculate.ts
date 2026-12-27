@@ -1,0 +1,56 @@
+import type { RecalculateResult, RecalculateSpec, Surface } from '../../interface/protocol';
+import type { LoadedCore } from './core-load';
+import { effectsOf } from './effects';
+import { issue } from './issue';
+import type { RunningJob } from './jobs';
+import { cutResult, loadCutter } from './result-mesh';
+import { tidy } from './result-tidy';
+
+type RecalculationJob = InstanceType<LoadedCore['api']['RecalculationJob']>;
+type Values = NonNullable<ReturnType<RecalculationJob['take']>>;
+
+function resultOf(values: Values): RecalculateResult {
+  const [cellSize, cells, stress, effects] = [values.larger_size(), values.larger_cells(), values.larger_stress(), values.larger_effects()];
+  return {
+    kind: 'recalculate',
+    surface: { points: values.points(), triangles: values.triangles() },
+    stress: values.stress(),
+    displacement: values.displacement(),
+    values: { cellSize: values.size(), cells: values.cells(), effects: effectsOf(values.effects()) },
+    larger: cellSize && cells && stress && effects ? { cellSize, cells, stress, effects: effectsOf(effects) } : null,
+  };
+}
+
+/** Cuts the result in the first step, as for a file. */
+export async function createRecalculation(
+  { surface: part, deviation, held, loaded, moved, cellSize }: RecalculateSpec, resultAround: () => Surface, start: (result: Surface) => RecalculationJob,
+): Promise<RunningJob> {
+  const cutter = await loadCutter();
+  let job: RecalculationJob | undefined;
+  return {
+    step() {
+      if (job) return job.step();
+      const result = resultAround();
+      if (result.triangles.length === 0) throw issue('bad-input', 'nothing of the result is dense enough yet: let it compute longer');
+      const { surface, kept, joined } = cutResult(cutter, { result, part, deviation, held, loaded, moved });
+      if (!joined) throw issue('bad-input', 'the result does not join its loads with its supports yet: let it compute longer');
+      // The cut may leave crumbs at the sides of the part, which no cell fits into.
+      const bodies = kept.filter(({ volume }) => volume > cellSize ** 3);
+      job = start(tidy(surface, bodies.flatMap(({ shells }) => shells.flat())));
+      return false;
+    },
+    progress: () => ({ fraction: job?.fraction() ?? 0 }),
+    result() {
+      const values = job?.take();
+      if (!values) throw new Error('there are no values');
+      try {
+        return resultOf(values);
+      } finally {
+        values.free();
+      }
+    },
+    end() {
+      job?.free();
+    },
+  };
+}
