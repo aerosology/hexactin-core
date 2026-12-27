@@ -1,7 +1,7 @@
 use super::carries;
 use super::clip::Polygon;
 use super::groups::{around, distance};
-use super::shape::{Shape, in_grid};
+use super::shape::in_grid;
 use crate::scan::bad;
 use crate::vector::{Vec3, add, cross, length, scale, sub};
 use topo_core::discretization::{Grid, number};
@@ -41,24 +41,14 @@ const PLACES: [([f64; 3], f64); 12] = {
 /// than a sliver of the part goes to the nearest cell that has more, whose shape functions go on beyond it: sum and
 /// moment stay exact.
 pub struct Spread<'a> {
-    shape: &'a Shape,
     pub grid: &'a Grid,
     pub inside: &'a [[f32; 8]],
     cx: &'a Context<'a>,
 }
 
 impl<'a> Spread<'a> {
-    pub fn new(shape: &'a Shape, grid: &'a Grid, inside: &'a [[f32; 8]], cx: &'a Context<'a>) -> Self {
-        Self {
-            shape,
-            grid,
-            inside,
-            cx,
-        }
-    }
-
-    pub fn corners(&self, triangles: &[u32]) -> impl Iterator<Item = [Vec3; 3]> + Clone {
-        triangles.iter().map(|t| self.shape.triangles[*t as usize])
+    pub fn new(grid: &'a Grid, inside: &'a [[f32; 8]], cx: &'a Context<'a>) -> Self {
+        Self { grid, inside, cx }
     }
 
     /// Calls `visit` with places on the triangles: the cell, the shape functions of its corners there, and the area the

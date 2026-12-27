@@ -243,6 +243,10 @@ and their edges alone, in this order:
 What stays, and stays in the report: walls inside a body, surfaces that run through each other away from their edges (never looked for), surfaces
 without two sides. Two ends of a missing bore are closed one by one, because nothing tells that they belong together.
 
+A **spot** (`place/spot.rs`) limits a condition to a ball around a point: each triangle is cut at the circle in its plane, and loads and springs are
+integrated over the pieces. So neither triangles nor cells change its size or place, and several conditions share a face. On an own mesh a held spot is
+a spring without give over its pieces, as for bolts, because nodes would hold more or less than the spot.
+
 A **face** is a set of triangles. Boundary conditions refer to triangles, not to face numbers: the Python version learned that numbers
 change whenever the merge angle does.
 

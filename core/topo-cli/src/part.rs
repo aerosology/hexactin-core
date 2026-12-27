@@ -8,7 +8,7 @@ use topo_core::job::{Context, Job, Status};
 use topo_core::opt::Iteration;
 use topo_core::problem::{Aim, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
-use topo_geom::place::{FaceCondition, Per, plan, sampling_grid, turns};
+use topo_geom::place::{FaceCondition, Per, Spot, plan, sampling_grid, turns};
 use topo_geom::run::{PartInGrid, Run, Stage, Start};
 use topo_geom::{Fitted, OpenFile, Part, Surface, body_fitted, iso_surface};
 
@@ -90,25 +90,37 @@ enum AimEntry {
     },
 }
 
+/// The condition then acts on what lies at most `radius` away from `center` only.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpotEntry {
+    center: [f64; 3],
+    radius: f64,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Entry {
     Fixed {
         faces: Vec<u32>,
+        within: Option<SpotEntry>,
         components: [bool; 3],
     },
     Force {
         faces: Vec<u32>,
+        within: Option<SpotEntry>,
         force: [f64; 3],
         per: PerEntry,
         aim: Option<AimEntry>,
     },
     Output {
         faces: Vec<u32>,
+        within: Option<SpotEntry>,
         direction: [f64; 3],
     },
     Spring {
         faces: Vec<u32>,
+        within: Option<SpotEntry>,
         stiffness: [f64; 3],
         per: PerEntry,
     },
@@ -119,10 +131,12 @@ enum Entry {
     },
     Solid {
         faces: Vec<u32>,
+        within: Option<SpotEntry>,
         depth: f64,
     },
     Void {
         faces: Vec<u32>,
+        within: Option<SpotEntry>,
         depth: f64,
     },
 }
@@ -154,36 +168,77 @@ fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
             zone,
         })
     };
-    Ok(match entry {
-        Entry::Fixed { faces, components } => FaceCondition::Fixed {
-            triangles: on(faces)?,
+    let (condition, within) = match entry {
+        Entry::Fixed {
+            faces,
+            within,
             components,
-        },
-        Entry::Force { faces, force, per, aim } => FaceCondition::Force {
-            triangles: on(faces)?,
+        } => (
+            FaceCondition::Fixed {
+                triangles: on(faces)?,
+                components,
+            },
+            within,
+        ),
+        Entry::Force {
+            faces,
+            within,
             force,
-            per: per.into(),
-            aim: aim.map(|aim| match aim {
-                AimEntry::Any => Aim::Any,
-                AimEntry::Around { normal, angle } => Aim::Around { normal, angle },
-            }),
-        },
-        Entry::Output { faces, direction } => FaceCondition::Output {
-            triangles: on(faces)?,
+            per,
+            aim,
+        } => (
+            FaceCondition::Force {
+                triangles: on(faces)?,
+                force,
+                per: per.into(),
+                aim: aim.map(|aim| match aim {
+                    AimEntry::Any => Aim::Any,
+                    AimEntry::Around { normal, angle } => Aim::Around { normal, angle },
+                }),
+            },
+            within,
+        ),
+        Entry::Output {
+            faces,
+            within,
             direction,
-        },
-        Entry::Spring { faces, stiffness, per } => FaceCondition::Spring {
-            triangles: on(faces)?,
+        } => (
+            FaceCondition::Output {
+                triangles: on(faces)?,
+                direction,
+            },
+            within,
+        ),
+        Entry::Spring {
+            faces,
+            within,
             stiffness,
-            per: per.into(),
+            per,
+        } => (
+            FaceCondition::Spring {
+                triangles: on(faces)?,
+                stiffness,
+                per: per.into(),
+            },
+            within,
+        ),
+        Entry::Bolt { faces, head, ends } => (
+            FaceCondition::Bolt {
+                triangles: on(faces)?,
+                head,
+                ends,
+            },
+            None,
+        ),
+        Entry::Solid { faces, within, depth } => (zone(faces, depth, Zone::Solid)?, within),
+        Entry::Void { faces, within, depth } => (zone(faces, depth, Zone::Void)?, within),
+    };
+    Ok(match within {
+        Some(SpotEntry { center, radius }) => FaceCondition::Within {
+            spot: Spot { center, radius },
+            condition: Box::new(condition),
         },
-        Entry::Bolt { faces, head, ends } => FaceCondition::Bolt {
-            triangles: on(faces)?,
-            head,
-            ends,
-        },
-        Entry::Solid { faces, depth } => zone(faces, depth, Zone::Solid)?,
-        Entry::Void { faces, depth } => zone(faces, depth, Zone::Void)?,
+        None => condition,
     })
 }
 

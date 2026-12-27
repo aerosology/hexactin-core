@@ -6,7 +6,7 @@ use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::try_vec;
 use topo_core::problem::{Aim, Material, Zone};
 use topo_core::symmetry::Turn;
-use topo_geom::place::{Allowed, FaceCondition, Hole, Per, Plan, holes, plan, symmetries, turns};
+use topo_geom::place::{Allowed, FaceCondition, Hole, Per, Plan, Spot, holes, plan, symmetries, turns};
 use topo_geom::run::PartInGrid;
 use topo_geom::{Surface, Volume, iso_surface};
 use wasm_bindgen::prelude::*;
@@ -326,6 +326,18 @@ impl PartProblem {
             head,
             ends: [low, high],
         })
+    }
+
+    /// The condition added last then acts on what lies at most `radius` away from `center` only.
+    pub fn within(&mut self, center: &[f64], radius: f64) -> Result<(), Failure> {
+        let conditions = &mut self.0.as_mut().ok_or_else(taken)?.conditions;
+        let condition = Box::new(conditions.pop().ok_or_else(|| bad("there is no condition yet"))?);
+        let spot = Spot {
+            center: triple(center, "center")?,
+            radius,
+        };
+        conditions.push(FaceCondition::Within { spot, condition });
+        Ok(())
     }
 
     pub fn solid(&mut self, triangles: &js_sys::Uint32Array, depth: f64) -> Result<(), Failure> {

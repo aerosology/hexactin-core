@@ -1,4 +1,3 @@
-use super::shape::Shape;
 use super::tree::Tree;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use topo_core::discretization::{Grid, number};
@@ -7,17 +6,17 @@ use topo_core::job::{Context, JobError};
 /// Share of a distance: a center exactly at the depth belongs to the zone.
 pub const ROUNDING: f64 = 1e-9;
 
-/// Calls `visit` with every cell whose center is at most `depth` away from one of the triangles.
+/// Calls `visit` with every cell whose center is at most `depth` away from one of so many triangles.
 pub fn near(
-    shape: &Shape,
-    triangles: &[u32],
+    count: usize,
+    corners: &dyn Fn(u32) -> [Vec3; 3],
     depth: f64,
     grid: &Grid,
     cx: &Context<'_>,
     visit: &mut dyn FnMut(usize),
 ) -> Result<(), JobError> {
-    let corners = |t: u32| shape.triangles[triangles[t as usize] as usize].map(|p| sub(p, grid.origin));
-    let tree = Tree::new(triangles.len(), &corners, cx)?;
+    let corners = |t: u32| corners(t).map(|p| sub(p, grid.origin));
+    let tree = Tree::new(count, &corners, cx)?;
     let search = Search {
         nearest: &|p| tree.nearest(p, &|t| distance(p, corners(t))),
         depth: depth * (1.0 + ROUNDING),

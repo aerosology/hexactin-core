@@ -198,6 +198,7 @@ function add(problem: PartProblem, condition: FaceCondition): void {
   else if (type === 'spring') problem.spring(triangles, Float64Array.from(condition.stiffness), condition.per === 'area');
   else if (type === 'bolt') problem.bolt(triangles, condition.head ?? undefined, ...condition.ends);
   else problem[type](triangles, condition.depth);
+  if (condition.type !== 'bolt' && condition.within) problem.within(Float64Array.from(condition.within.center), condition.within.radius);
 }
 
 const numbersOf = (symmetry: readonly Symmetry[]): Uint8Array => Uint8Array.from(symmetry, (s) => SYMMETRIES.indexOf(s));

@@ -405,14 +405,14 @@ fn under(hole: &Hole, radius: f64, corners: Corners) -> Vec<Vec3> {
     piece
 }
 
-/// A head is cut out as a polygon with so many sides and the area of the circle.
-const SIDES: usize = 96;
+/// A head or a spot is cut out as a polygon with so many sides and the area of the circle.
+pub const SIDES: usize = 96;
 /// Cosine and sine of the angle between two sides, as numbers because these functions differ between machines.
-const TURN: [f64; 2] = [0.997_858_923_238_603_5, 0.065_403_129_230_143_07];
-const APOTHEM: f64 = 0.999_821_484_552_400_6;
+pub const TURN: [f64; 2] = [0.997_858_923_238_603_5, 0.065_403_129_230_143_07];
+pub const APOTHEM: f64 = 0.999_821_484_552_400_6;
 
 /// What is left of a convex polygon where `inside`, which must be linear, is not below 0.
-fn cut(corners: &[Vec3], inside: impl Fn(Vec3) -> f64) -> Vec<Vec3> {
+pub fn cut(corners: &[Vec3], inside: impl Fn(Vec3) -> f64) -> Vec<Vec3> {
     let mut out = Vec::with_capacity(corners.len() + 1);
     for (i, p) in corners.iter().enumerate() {
         let q = corners[(i + 1) % corners.len()];
@@ -427,7 +427,7 @@ fn cut(corners: &[Vec3], inside: impl Fn(Vec3) -> f64) -> Vec<Vec3> {
     if out.len() < 3 { vec![] } else { out }
 }
 
-fn fan(corners: &[Vec3]) -> impl Iterator<Item = Corners> + '_ {
+pub fn fan(corners: &[Vec3]) -> impl Iterator<Item = Corners> + '_ {
     (2..corners.len()).map(move |i| [corners[0], corners[i - 1], corners[i]])
 }
 

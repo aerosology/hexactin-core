@@ -1,7 +1,7 @@
 use super::shape::Shape;
 use super::tree::Tree;
 use super::zone::{ROUNDING, distance};
-use super::{Bolts, Checked, FaceCondition, Per, add_contacts};
+use super::{Bolts, Checked, FaceCondition, Per, add_contacts, area, held};
 use crate::memory::{CHUNK, make_room, numbered, room_for};
 use crate::mesh::{key, side_of, sides};
 use crate::scan::bad;
@@ -14,7 +14,7 @@ use topo_core::problem::{FaceSpring, Material, PAIRS, Problem, Turning};
 
 /// Puts conditions on the faces of a part onto its own mesh. Where a condition has one triangle of a side of a cell,
 /// the whole side counts, except for bolts. Supports and springs go to the nodes. A zone has the cells that touch its
-/// faces, and those whose center is at most its depth away.
+/// faces, and those whose center is at most its depth away. A spot is met exactly instead.
 ///
 /// Surface and volume may come from the page: what does not fit together is refused.
 pub fn place_on_mesh(
@@ -32,28 +32,47 @@ pub fn place_on_mesh(
 
     let nodes = mesh.points.len();
     let mut problem = Problem::new(material, mesh.kinds.len(), nodes)?;
-    for Checked {
-        condition,
-        triangles,
-        place,
-    } in &conditions
-    {
+    for one in &conditions {
+        let Checked {
+            condition,
+            triangles,
+            spot,
+            place,
+        } = one;
         cx.check_cancelled()?;
         let sides = own.sides(&shape, triangles)?;
         // The value on each unit of area. The sides measure themselves, so that a total stays exact on bent ones.
-        let weights = || sides.iter().flat_map(|s| s.nodes().iter().zip(s.weights(mesh)));
+        let mut weights: Vec<(u32, f64)> = vec![];
+        if let Some((_, pieces)) = spot {
+            own.weights(&shape, pieces, &mut weights)?;
+        } else {
+            make_room(&mut weights, sides.iter().map(|s| s.count).sum())?;
+            weights.extend(
+                sides
+                    .iter()
+                    .flat_map(|s| s.nodes().iter().copied().zip(s.weights(mesh))),
+            );
+        }
         let share = |per: &Per| match per {
-            Per::Total => 1.0 / weights().map(|(_, weight)| weight).sum::<f64>(),
+            Per::Total => 1.0 / weights.iter().map(|(_, weight)| weight).sum::<f64>(),
             Per::Area => 1.0,
         };
         let spread = |to: &mut [f64], value: &[f64; 3], share: f64| {
-            for (node, weight) in weights() {
+            for (node, weight) in &weights {
                 for (to, value) in to[3 * *node as usize..].iter_mut().zip(value) {
                     *to += value * share * weight;
                 }
             }
         };
         match condition {
+            // Nodes would hold more than the spot, or nothing where it lies between them.
+            FaceCondition::Fixed { components, .. } if let Some((_, pieces)) = spot => {
+                own.add_springs(&shape, pieces, held(*components), &mut problem)?;
+            }
+            FaceCondition::Spring { stiffness, per, .. } if let Some((_, pieces)) = spot => {
+                let share = one.share(&shape, per);
+                own.add_springs(&shape, pieces, stiffness.map(|k| k * share), &mut problem)?;
+            }
             FaceCondition::Fixed { components, .. } => {
                 for node in sides.iter().flat_map(|s| s.nodes()) {
                     for (fixed, held) in problem.fixed[3 * *node as usize..].iter_mut().zip(components) {
@@ -70,9 +89,7 @@ pub fn place_on_mesh(
             FaceCondition::Bolt { head, ends, .. } => {
                 let bolts = Bolts::new(surface, &shape, triangles, *head, *ends, place, cx)?;
                 for (pieces, stiffness) in &bolts.bands {
-                    let springs = own.springs(&shape, pieces, *stiffness)?;
-                    make_room(&mut problem.face_springs, springs.len())?;
-                    problem.face_springs.extend(springs);
+                    own.add_springs(&shape, pieces, *stiffness, &mut problem)?;
                 }
                 for (pieces, stiffness, push) in &bolts.rings {
                     add_contacts(&mut problem, own.springs(&shape, pieces, *stiffness)?, *push)?;
@@ -82,7 +99,9 @@ pub fn place_on_mesh(
                 let share = share(per);
                 if let Some(aim) = *aim {
                     let (mut spread, force) = (try_vec(0.0, nodes)?, *force);
-                    weights().for_each(|(node, weight)| spread[*node as usize] += share * weight);
+                    weights
+                        .iter()
+                        .for_each(|(node, weight)| spread[*node as usize] += share * weight);
                     problem.turning.push(Turning { spread, force, aim });
                 } else {
                     spread(&mut problem.load, force, share);
@@ -96,24 +115,33 @@ pub fn place_on_mesh(
             }
             FaceCondition::Zone { depth, zone, .. } => {
                 let mut touched = try_vec(false, nodes)?;
-                for node in sides.iter().flat_map(|s| s.nodes()) {
-                    touched[*node as usize] = true;
+                let mut behind = try_vec(false, mesh.kinds.len())?;
+                if spot.is_some() {
+                    for t in one.reached() {
+                        behind[volume.cell_of_triangle[shape.ids[t as usize] as usize] as usize] = true;
+                    }
+                } else {
+                    for node in sides.iter().flat_map(|s| s.nodes()) {
+                        touched[*node as usize] = true;
+                    }
                 }
-                let corners = |t: u32| shape.triangles[triangles[t as usize] as usize];
-                let tree = Tree::new(triangles.len(), &corners, cx)?;
+                let corners = |n: u32| one.piece(&shape, n);
+                let tree = Tree::new(one.count(), &corners, cx)?;
                 let depth = depth * (1.0 + ROUNDING);
                 for (cell, own_zone) in problem.zones.iter_mut().enumerate() {
                     if cell % CHUNK == 0 {
                         cx.check_cancelled()?;
                     }
                     let nodes = own.cell(cell);
-                    if nodes.iter().any(|n| touched[*n as usize])
+                    if behind[cell]
+                        || nodes.iter().any(|n| touched[*n as usize])
                         || tree.nearest(own.center(cell), &|t| distance(own.center(cell), corners(t))) <= depth
                     {
                         *own_zone = *zone;
                     }
                 }
             }
+            FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
         }
     }
     check_held(&own, &shape, &conditions, &problem, cx)?;
@@ -168,7 +196,7 @@ fn check_held(
         if one.condition.load(false).or(one.condition.load(true)).is_none() {
             continue;
         }
-        for side in own.sides(shape, &one.triangles)? {
+        for side in own.sides(shape, &one.reached())? {
             let held = held[body[side.cell as usize] as usize];
             if let Some(axis) = held.iter().position(|h| !h) {
                 return bad(format!(
@@ -241,6 +269,47 @@ impl<'a> OwnMesh<'a> {
         self.surface.triangles[t].map(|p| self.volume.node_of_point[p as usize])
     }
 
+    fn add_springs(
+        &self,
+        shape: &Shape,
+        pieces: &[(u32, [Vec3; 3])],
+        stiffness: [f64; 3],
+        problem: &mut Problem,
+    ) -> Result<(), JobError> {
+        let springs = self.springs(shape, pieces, stiffness)?;
+        make_room(&mut problem.face_springs, springs.len())?;
+        problem.face_springs.extend(springs);
+        Ok(())
+    }
+
+    /// The shape function of each corner of a triangle at the corners of a piece of it, linear over the triangle.
+    fn values(&self, t: usize, piece: &[Vec3; 3]) -> [[f64; 3]; 3] {
+        let corners = self.surface.triangles[t].map(|p| self.surface.points[p as usize]);
+        let normal = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+        std::array::from_fn(|i| {
+            let [a, b] = [corners[(i + 1) % 3], corners[(i + 2) % 3]];
+            piece.map(|p| dot(cross(sub(b, a), sub(p, a)), normal) / dot(normal, normal))
+        })
+    }
+
+    /// The integral of the shape functions over the pieces, by node.
+    fn weights(
+        &self,
+        shape: &Shape,
+        pieces: &[(u32, [Vec3; 3])],
+        weights: &mut Vec<(u32, f64)>,
+    ) -> Result<(), JobError> {
+        make_room(weights, 3 * pieces.len())?;
+        for (t, piece) in pieces {
+            let t = shape.ids[*t as usize] as usize;
+            let area = area([*piece].into_iter());
+            let values = self.values(t, piece);
+            let each = |v: [f64; 3]| area / 3.0 * v.iter().sum::<f64>();
+            weights.extend(self.triangle(t).into_iter().zip(values.map(each)));
+        }
+        Ok(())
+    }
+
     /// One spring for each triangle that has pieces, on the cell behind it. The pieces of a triangle follow one
     /// another. On a side with four corners the displacement is taken as linear over each of its two triangles.
     fn springs(
@@ -254,8 +323,6 @@ impl<'a> OwnMesh<'a> {
             let t = shape.ids[pieces[0].0 as usize] as usize;
             let cell = self.volume.cell_of_triangle[t] as usize;
             let nodes = self.triangle(t);
-            let corners = self.surface.triangles[t].map(|p| self.surface.points[p as usize]);
-            let normal = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
             let mut place = [0; 3];
             for (place, node) in place.iter_mut().zip(nodes) {
                 match self.cell(cell).iter().position(|n| *n == node) {
@@ -265,12 +332,9 @@ impl<'a> OwnMesh<'a> {
             }
             let mut full = [[0.0; 8]; 8];
             for (_, piece) in pieces {
-                let area = 0.5 * length(cross(sub(piece[1], piece[0]), sub(piece[2], piece[0])));
-                // The shape function of each node at the corners of the piece: linear, so this integral is exact.
-                let values: [[f64; 3]; 3] = std::array::from_fn(|i| {
-                    let [a, b] = [corners[(i + 1) % 3], corners[(i + 2) % 3]];
-                    piece.map(|p| dot(cross(sub(b, a), sub(p, a)), normal) / dot(normal, normal))
-                });
+                let area = area([*piece].into_iter());
+                // They are linear, so this integral is exact.
+                let values = self.values(t, piece);
                 for (i, a) in values.iter().enumerate() {
                     for (j, b) in values.iter().enumerate() {
                         let each: f64 = a.iter().zip(b).map(|(a, b)| a * b).sum();

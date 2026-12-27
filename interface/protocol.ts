@@ -5,7 +5,7 @@
  */
 
 /** Rises with every change that a page or a core written for the number before would not understand. */
-export const INTERFACE = 1;
+export const INTERFACE = 2;
 
 export interface SystemCheckSpec {
   readonly kind: 'system-check';
@@ -288,17 +288,23 @@ export interface FitMeshResult {
  */
 export type Aim = 'any' | { readonly normal: number; readonly angle: number };
 
+/** What lies at most `radius` away from `center`, in the length of the surface: a circle on a flat face. */
+export interface Spot {
+  readonly center: Vec3;
+  readonly radius: number;
+}
+
 /**
  * Refers to triangles, which outlast a new angle between faces; refused without any. `per`: the value is for all of them together
- * or per area.
+ * or per area. `within`: acts only on what the spot has of the triangles, exactly, whatever the cells; refused if that is nothing.
  */
 export type FaceCondition =
-  | { readonly type: 'fixed'; readonly triangles: Uint32Array; readonly components: readonly [boolean, boolean, boolean] }
-  | { readonly type: 'force'; readonly triangles: Uint32Array; readonly force: Vec3; readonly per: 'total' | 'area'; readonly aim?: Aim }
+  | { readonly type: 'fixed'; readonly triangles: Uint32Array; readonly components: readonly [boolean, boolean, boolean]; readonly within?: Spot }
+  | { readonly type: 'force'; readonly triangles: Uint32Array; readonly force: Vec3; readonly per: 'total' | 'area'; readonly aim?: Aim; readonly within?: Spot }
   /** Makes the part a mechanism: the mean movement along `direction`, a unit vector, is to become large. */
-  | { readonly type: 'output'; readonly triangles: Uint32Array; readonly direction: Vec3 }
+  | { readonly type: 'output'; readonly triangles: Uint32Array; readonly direction: Vec3; readonly within?: Spot }
   /** Springs against the ground along x, y and z, zero or more: force per length, or that per area. */
-  | { readonly type: 'spring'; readonly triangles: Uint32Array; readonly stiffness: Vec3; readonly per: 'total' | 'area' }
+  | { readonly type: 'spring'; readonly triangles: Uint32Array; readonly stiffness: Vec3; readonly per: 'total' | 'area'; readonly within?: Spot }
   /**
    * Loose bolts through round holes along x, y or z, whose walls the triangles are: head and nut only push, on the flat face
    * around the end or in its countersink. `head` is their diameter; null: twice that of the hole or the width of its countersink.
@@ -306,7 +312,7 @@ export type FaceCondition =
    */
   | { readonly type: 'bolt'; readonly triangles: Uint32Array; readonly head: number | null; readonly ends: readonly [boolean, boolean] }
   /** What lies at most `depth` away from the triangles stays solid or void. */
-  | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number };
+  | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number; readonly within?: Spot };
 
 /**
  * Like `optimize`. The volume fraction refers to the part; densities and design cover the whole grid, 0 outside of the part. With
