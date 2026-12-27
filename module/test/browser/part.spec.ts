@@ -262,15 +262,22 @@ test('half of the symmetric bracket is computed, with the same design here and n
       }
       return { difference, isZero: most === 0 };
     };
-    const { stress, displacement } = deformation;
+    const { stress, displacement, effects } = deformation;
     return {
-      found, cells: nx * ny * nz, design: [...state.design], shown: density.length, nodes: across * (ny + 1) * (nz + 1),
+      found, effects, cells: nx * ny * nz, design: [...state.design], shown: density.length, nodes: across * (ny + 1) * (nz + 1),
       images: [compare(density), compare(stress), compare(displacement, 1, 3, 0), compare(displacement, -1, 3, 1), compare(displacement, 1, 3, 2)],
     };
   }, CELL);
   expect(seen.found).toEqual([{ symmetry: 'y', loaded: true }]);
   expect(seen.design.length).toBe(seen.cells / 2);
   expect(seen.shown).toBe(seen.nodes);
+  const [holds, moved] = seen.effects ?? [];
+  if (holds?.type !== 'holds' || moved?.type !== 'moved') throw new Error('one support and one load');
+  [-100, 0, -20].forEach((all, axis) => {
+    expect(holds.force[axis]).toBeCloseTo(all, 2);
+  });
+  expect(moved.displacement[0]).toBeGreaterThan(0);
+  expect(moved.displacement[1]).toBeCloseTo(0, 9);
   expect(seen.images).toEqual(Array(5).fill({ difference: 0, isZero: false }));
   expect(checksum(seen.design)).toBe(await natively(path('fixtures/jobs/bracket-symmetric.json')));
 });

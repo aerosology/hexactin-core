@@ -281,3 +281,27 @@ pub fn where_all(surface: &Surface, holds: impl Fn([f64; 3]) -> bool) -> Vec<u32
     })
     .collect()
 }
+
+/// 20 × 20 around a hole along z. The diagonals of its quadrilaterals all lean the same way, so its triangles are not
+/// mirrored.
+pub fn tile(middle: f64, radius: f64, height: f64) -> Vec<Triangle> {
+    finer_tile(middle, radius, height, 32)
+}
+
+/// The hole has so many `sides`.
+pub fn finer_tile(middle: f64, radius: f64, height: f64, sides: usize) -> Vec<Triangle> {
+    let at = |u: f64, hole: bool, z: f64| {
+        let angle = std::f64::consts::TAU * u;
+        let (x, y) = (angle.cos(), angle.sin());
+        let far = if hole { radius } else { 10.0 / x.abs().max(y.abs()) };
+        let rounded = |x: f64| (x * 1e6).round() / 1e6;
+        [rounded(middle + far * x), rounded(10.0 + far * y), z]
+    };
+    [
+        patch(sides, 1, |u, v| at(u, v == 1.0, height)),
+        patch(sides, 1, |u, v| at(u, v == 0.0, 0.0)),
+        turned(&patch(sides, 2, |u, v| at(u, true, height * v))),
+        patch(sides, 1, |u, v| at(u, false, height * v)),
+    ]
+    .concat()
+}

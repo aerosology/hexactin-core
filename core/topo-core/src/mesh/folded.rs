@@ -388,6 +388,37 @@ impl Folded {
         Ok(())
     }
 
+    /// The computed cell that stands for this one of the whole, and whether it is that itself.
+    pub fn computed_cell(&self, cell: usize) -> (usize, bool) {
+        let own = self.cells[cell] as usize;
+        (own, self.kept[own] as usize == cell)
+    }
+
+    pub fn density_at(&self, density: &[f64], node: usize) -> f64 {
+        density[self.nodes[node].0 as usize]
+    }
+
+    /// At a node of the whole mesh that belongs to a cell
+    pub fn displacement_at(&self, u: &[[f64; 3]], node: usize) -> [f64; 3] {
+        let (own, image) = self.nodes[node];
+        self.images[image as usize].vector(u[own as usize])
+    }
+
+    /// What all cells around a node of the whole mesh answer, from what the computed ones do. On a plane those behind it
+    /// add theirs.
+    pub fn answer_at(&self, answer: &[[f64; 3]], node: usize) -> [f64; 3] {
+        let (own, image) = self.nodes[node];
+        let force = answer[own as usize];
+        let all = match self.planes.binary_search_by_key(&own, |plane| plane.node) {
+            Ok(at) => self.planes[at].all.iter().fold([0.0; 3], |sum, image| {
+                let there = image.vector(force);
+                std::array::from_fn(|c| sum[c] + there[c])
+            }),
+            Err(_) => force,
+        };
+        self.images[image as usize].vector(all)
+    }
+
     /// From the computed nodes to all nodes of the whole mesh: one value each, or the three of a displacement. 0 for
     /// nodes without a cell.
     pub fn unfold<const N: usize>(&self, values: &[[f64; N]]) -> Result<Vec<[f64; N]>, JobError> {

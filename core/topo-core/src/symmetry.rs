@@ -351,20 +351,32 @@ impl Symmetry {
         values: &'a [T],
         mirrored: impl Fn(T, usize) -> T + 'a,
     ) -> impl Iterator<Item = T> + 'a {
-        let halved = self.halved;
-        let count = grid.cells.map(|c| c + 1);
-        let computed = self.computed(grid.cells).map(|c| c + 1);
+        let cells = grid.cells;
+        let of = self.clone();
         (0..grid.node_count()).map(move |node| {
-            let mut at = place(count, node);
-            let mut beyond = [false; 3];
-            for d in 0..3 {
-                beyond[d] = halved[d] && at[d] >= computed[d];
-                at[d] = if beyond[d] { count[d] - 1 - at[d] } else { at[d] };
-            }
-            let value = values[number(computed, at)];
-            (0..3).filter(|d| beyond[*d]).fold(value, &mirrored)
+            let (own, beyond) = of.computed_node(cells, node);
+            (0..3).filter(|d| beyond[*d]).fold(values[own], &mirrored)
         })
     }
+
+    /// The computed node that stands for this one of the whole grid, and beyond which of the halved axes that lies.
+    pub fn computed_node(&self, cells: [usize; 3], node: usize) -> (usize, [bool; 3]) {
+        fold(cells.map(|c| c + 1), self.computed(cells).map(|c| c + 1), node)
+    }
+
+    pub fn computed_cell(&self, cells: [usize; 3], cell: usize) -> (usize, [bool; 3]) {
+        fold(cells, self.computed(cells), cell)
+    }
+}
+
+/// Cells or nodes beyond the `computed` ones among `count` along x, y and z are mirrored back.
+fn fold(count: [usize; 3], computed: [usize; 3], one: usize) -> (usize, [bool; 3]) {
+    let mut at = place(count, one);
+    let beyond = std::array::from_fn(|d| at[d] >= computed[d]);
+    for d in 0..3 {
+        at[d] = if beyond[d] { count[d] - 1 - at[d] } else { at[d] };
+    }
+    (number(computed, at), beyond)
 }
 
 /// For each of the `computed` cells at the low end of `cells`, the first one onto which one of the turns lays it.

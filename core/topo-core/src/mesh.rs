@@ -774,6 +774,31 @@ impl Discretization for Free {
         Ok(self.stiffness * energy)
     }
 
+    fn answer(&self, u: &[f64]) -> Result<Vec<f64>, JobError> {
+        let (mesh, u) = (&self.mesh, u.as_chunks::<3>().0);
+        let mut forces = try_vec([0.0; 3], self.nodes())?;
+        for cell in 0..mesh.cells() {
+            let corners = mesh.corners(cell);
+            if !corners.iter().any(|n| self.held[*n as usize].contains(&true)) {
+                continue;
+            }
+            by_kind!(self.shapes, mesh.kinds[cell], |shape| {
+                shape.answer(
+                    &self.material,
+                    &mesh.points,
+                    corners,
+                    &self.physical,
+                    |place| u[mesh.node[place] as usize],
+                    |a, force| {
+                        let to = &mut forces[mesh.node[corners[a] as usize] as usize];
+                        (0..3).for_each(|c| to[c] += self.stiffness * force[c]);
+                    },
+                )
+            });
+        }
+        Ok(forces.into_flattened())
+    }
+
     fn von_mises(&self, cx: &Context<'_>, u: &[f64], to: &mut [f64]) -> Result<(), JobError> {
         assert!(u.len() == 3 * self.nodes() && to.len() == self.nodes());
         let (mesh, u) = (&self.mesh, u.as_chunks::<3>().0);

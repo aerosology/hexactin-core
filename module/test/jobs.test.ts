@@ -81,7 +81,14 @@ describe.each([
     expect(result).toMatchObject({ ended: 'max-iterations', state: { iterations: 12, beta: 2 } });
     expect(result.density).toEqual(new Float32Array(NODES).fill(12));
     expect(result.density.buffer).toBeInstanceOf(ArrayBuffer);
-    expect(result.deformation).toEqual({ stress: new Float32Array(NODES).fill(12), displacement: new Float32Array(3 * NODES).fill(-0.5) });
+    const effects = [
+      { type: 'none' },
+      { type: 'moved', center: [1, 2, 3], displacement: [4, 5, 6] },
+      { type: 'holds', center: [1, 2, 3], force: [4, 5, 6], moment: [7, 8, 9] },
+    ];
+    expect(result.deformation).toEqual({
+      stress: new Float32Array(NODES).fill(12), displacement: new Float32Array(3 * NODES).fill(-0.5), ...(kind === 'optimize-part' && { effects }),
+    });
     expect(standIn.alive()).toEqual(['OptimizationJob']);
   });
 

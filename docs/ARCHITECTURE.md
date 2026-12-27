@@ -144,6 +144,16 @@ iteration, and a run that goes on afterwards is the same bit for bit.
   is fitted to the strain at the points around it, each weighted with its stiffness (`stress.rs`). At the hole of a solid plate (Kirsch)
   the peak is then 14, 8 and 3 % too low with 4, 8 and 16 cells over the radius, where the plain mean gives 29, 17 and 9 %.
 
+**What each condition does to that part** (`place/acts.rs`, `Run::effects`): a load or an output moves its faces by the mean of the displacement
+over them, weighted as the load is spread; a support, spring or bolt holds the part with a force and a moment about the center of its faces.
+
+- The force of a spring or contact comes from its own stiffness and the movement of its faces, that of fixed nodes from the stiffness of the
+  cells around them (`Discretization::answer`) less the loads and springs there. So nothing is spread or estimated, and all
+  forces and moments balance the loads within the tolerance of the solver.
+- Where two conditions fix the same node in the same direction, each takes an equal share.
+- With symmetry they are those of the whole part, also where the loads are reversed. Both halves of a surface are rarely triangulated alike; the
+  computed one counts for both, as in the solution (`Acts::mirrored`).
+
 ## The graphics card (a trial)
 
 Only when the page asks for it (`graphics` in `init`), and only for grids of cubes, around a part as well. Free meshes are solved on the processor.

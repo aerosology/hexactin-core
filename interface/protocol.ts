@@ -407,7 +407,18 @@ export interface Deformation {
   readonly displacement: Float32Array;
   /** Of a mechanism: the movement of its output. Older projects lack it. */
   readonly output?: number;
+  /** One per condition of a part, in their order. Examples have none, and neither have older projects. */
+  readonly effects?: readonly Effect[];
 }
+
+/** What a condition does to the part. `center` is the middle of its faces. */
+export type Effect =
+  /** Of a zone. */
+  | { readonly type: 'none' }
+  /** Of a load or an output: the mean displacement of its faces. */
+  | { readonly type: 'moved'; readonly center: Vec3; readonly displacement: Vec3 }
+  /** Of a support, spring or bolt: what it does to the part, the moment about `center`. All forces on a part add up to 0. */
+  | { readonly type: 'holds'; readonly center: Vec3; readonly force: Vec3; readonly moment: Vec3 };
 
 export interface OptimizeResult {
   /** Also after a `resume`. */

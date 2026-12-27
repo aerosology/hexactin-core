@@ -185,6 +185,12 @@ pub trait Discretization {
     /// density decides how much each cell around a node counts.
     fn von_mises(&self, cx: &Context<'_>, u: &[f64], to: &mut [f64]) -> Result<(), JobError>;
 
+    /// What the material alone, without any springs, answers to the displacement `u`: three forces per node, right for
+    /// [fixed](crate::problem::Problem::fixed) nodes only. Empty where the supports of a part are springs on its faces.
+    fn answer(&self, _u: &[f64]) -> Result<Vec<f64>, JobError> {
+        Ok(vec![])
+    }
+
     /// Share of each node in the volume; they add up to 1. Volume fraction = shares · physical densities, so this is
     /// its derivative as well.
     fn volume_shares(&self) -> &[f64];

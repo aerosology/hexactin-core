@@ -13,6 +13,7 @@ extern "C" {
     #[wasm_bindgen(constructor, catch)]
     fn new(view: &js_sys::Float32Array) -> Result<Float32Array, JsValue>;
 
+    #[derive(Clone)]
     #[wasm_bindgen(typescript_type = "Float64Array")]
     pub type Float64Array;
     #[wasm_bindgen(constructor, catch)]

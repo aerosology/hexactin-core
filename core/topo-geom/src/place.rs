@@ -1,6 +1,7 @@
 //! A part in a grid of cubes: the grid around it, the share of each cell, and conditions on its faces as numbers per
 //! node and cell. The same conditions for a part on its own mesh, and its density read off on a grid.
 
+mod acts;
 mod bolt;
 mod clip;
 mod groups;
@@ -19,6 +20,9 @@ use crate::Surface;
 use crate::memory::{make_room, room_for};
 use crate::scan::bad;
 use crate::vector::{Vec3, cross, length, sub};
+use acts::On;
+pub(crate) use acts::Solved;
+pub use acts::{Acts, Effect};
 pub use bolt::{Hole, holes};
 use groups::Groups;
 pub use on_mesh::place_on_mesh;
@@ -99,6 +103,7 @@ pub enum FaceCondition {
 pub struct Placed {
     pub inside: Vec<[f32; 8]>,
     pub problem: Problem,
+    pub acts: Acts,
 }
 
 /// The solver needs about 850 bytes for each (measured), and a browser gives a page at most 4 GiB.
@@ -219,7 +224,9 @@ pub fn place(
     let nodes = grid.node_count();
     let mut problem = Problem::new(material, grid.cell_count(), nodes)?;
     let spread = Spread::new(grid, &inside, cx);
-    for one in &conditions {
+    let mut acts = Acts::new(material.young, &conditions, &shape);
+    for (n, one) in conditions.iter().enumerate() {
+        let before = (problem.face_springs.len(), problem.contacts.len());
         cx.check_cancelled()?;
         let Checked {
             condition,
@@ -269,8 +276,9 @@ pub fn place(
                 }
             }
         }
+        acts.add_new_springs(n, &problem, before, |cell| acts::corners_of(grid, cell))?;
     }
-    add_loads(&spread, &conditions, &shape, &mut problem, cx)?;
+    add_loads(&spread, &conditions, &shape, &mut problem, &mut acts, cx)?;
     if grid.cells[2] == 1 && problem.contacts.is_empty() && is_held_along_z(&shape, &conditions) {
         problem
             .fixed
@@ -282,9 +290,10 @@ pub fn place(
             .face_springs
             .iter_mut()
             .for_each(|spring| spring.stiffness[2] = 0.0);
+        acts.free_along_z();
         problem.face_springs.retain(|spring| spring.stiffness != [0.0; 3]);
     }
-    Ok(Placed { inside, problem })
+    Ok(Placed { inside, problem, acts })
 }
 
 /// The cosine of the angle to z below which a triangle counts as a part of an upright wall
@@ -427,12 +436,14 @@ fn add_loads(
     conditions: &[Checked<'_>],
     shape: &Shape,
     problem: &mut Problem,
+    acts: &mut Acts,
     cx: &Context<'_>,
 ) -> Result<(), JobError> {
     let loads = |output| {
         conditions
             .iter()
-            .filter_map(move |one| one.condition.load(output).map(|(load, per)| (one, load, per)))
+            .enumerate()
+            .filter_map(move |(n, one)| one.condition.load(output).map(|(load, per)| (n, one, load, per)))
     };
     if loads(false).chain(loads(true)).next().is_none() {
         return Ok(());
@@ -446,7 +457,7 @@ fn add_loads(
             }
         }
     }
-    let acts = |(one, load, _): (&Checked<'_>, &[f64; 3], &Per)| {
+    let does = |(_, one, load, _): (usize, &Checked<'_>, &[f64; 3], &Per)| {
         let axes = one.condition.aim().map_or(load.map(|f| f != 0.0), Aim::axes);
         let in_held_spot = |t: &u32, c: usize| {
             conditions
@@ -461,7 +472,7 @@ fn add_loads(
         let free = |t: &u32| (0..3).any(|c| axes[c] && !held[*t as usize][c] && !in_held_spot(t, c));
         one.reached().iter().any(|t| free(t) && shape.area(&[*t]) > 0.0)
     };
-    let in_vain = |output| loads(output).count() > 0 && !loads(output).any(acts);
+    let in_vain = |output| loads(output).count() > 0 && !loads(output).any(does);
     if in_vain(false) {
         return bad("all forces act on faces that are held in their direction, where they do nothing");
     }
@@ -484,7 +495,7 @@ fn add_loads(
         problem.output = try_vec(0.0, problem.load.len())?;
     }
     for (to, output) in [(&mut problem.load, false), (&mut problem.output, true)] {
-        for (one, load, per) in loads(output) {
+        for (n, one, load, per) in loads(output) {
             let Checked { condition, place, .. } = one;
             let share = one.share(shape, per);
             let carrier = |cell, p| {
@@ -503,9 +514,12 @@ fn add_loads(
                     Ok(())
                 })
             };
+            let mut spread = try_vec(0.0, grid.node_count())?;
+            each(&mut |node, weight| spread[node] += share * weight)?;
+            let reached = spread.iter().enumerate().filter(|(_, weight)| **weight != 0.0);
+            let mut weights = room_for(reached.clone().count())?;
+            weights.extend(reached.map(|(node, weight)| (node as u32, *weight)));
             if let Some(aim) = condition.aim() {
-                let mut spread = try_vec(0.0, grid.node_count())?;
-                each(&mut |node, weight| spread[node] += share * weight)?;
                 problem.turning.push(Turning {
                     spread,
                     force: *load,
@@ -518,6 +532,7 @@ fn add_loads(
                     }
                 })?;
             }
+            acts.set(n, acts::load(weights, *load));
         }
     }
     Ok(())

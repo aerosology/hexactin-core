@@ -1,15 +1,16 @@
 use super::shape::Shape;
 use super::tree::Tree;
 use super::zone::{ROUNDING, distance};
-use super::{Bolts, Checked, FaceCondition, Per, add_contacts, area, held};
+use super::{Acts, Bolts, Checked, FaceCondition, On, Per, acts, add_contacts, area, held};
 use crate::memory::{CHUNK, make_room, numbered, room_for};
-use crate::mesh::{key, side_of, sides};
+use crate::mesh::{key, measure, side_of, sides};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use crate::weld::join;
 use crate::{Surface, Volume};
 use topo_core::discretization::{CellKind, Mesh};
 use topo_core::job::{Context, JobError, try_vec};
+use topo_core::math;
 use topo_core::problem::{FaceSpring, Material, PAIRS, Problem, Turning};
 
 /// Puts conditions on the faces of a part onto its own mesh. Where a condition has one triangle of a side of a cell,
@@ -23,7 +24,7 @@ pub fn place_on_mesh(
     material: Material,
     conditions: &[FaceCondition],
     cx: &Context<'_>,
-) -> Result<Problem, JobError> {
+) -> Result<(Problem, Acts), JobError> {
     cx.check_cancelled()?;
     let own = OwnMesh::new(surface, volume)?;
     let mesh = &volume.mesh;
@@ -32,7 +33,9 @@ pub fn place_on_mesh(
 
     let nodes = mesh.points.len();
     let mut problem = Problem::new(material, mesh.kinds.len(), nodes)?;
-    for one in &conditions {
+    let mut all_acts = Acts::new(material.young, &conditions, &shape);
+    for (n, one) in conditions.iter().enumerate() {
+        let before = (problem.face_springs.len(), problem.contacts.len());
         let Checked {
             condition,
             triangles,
@@ -79,12 +82,29 @@ pub fn place_on_mesh(
                         *fixed |= held;
                     }
                 }
+                let mut nodes = room_for(sides.iter().map(|s| s.count).sum())?;
+                nodes.extend(
+                    sides
+                        .iter()
+                        .flat_map(|s| s.nodes())
+                        .map(|n| (*n, mesh.points[*n as usize])),
+                );
+                nodes.sort_by_key(|n| n.0);
+                nodes.dedup_by_key(|n| n.0);
+                let components = *components;
+                all_acts.set(n, On::Fixed { nodes, components });
             }
             FaceCondition::Spring { stiffness, per, .. } => {
                 if problem.springs.is_empty() {
                     problem.springs = try_vec(0.0, 3 * nodes)?;
                 }
-                spread(&mut problem.springs, stiffness, share(per));
+                let share = share(per);
+                spread(&mut problem.springs, stiffness, share);
+                let each = |(node, weight): &(u32, f64)| {
+                    let own = stiffness.map(|k| k * share * weight);
+                    (*node, mesh.points[*node as usize], own)
+                };
+                all_acts.set(n, On::Nodes(weights.iter().map(each).collect()));
             }
             FaceCondition::Bolt { head, ends, .. } => {
                 let bolts = Bolts::new(surface, &shape, triangles, *head, *ends, place, cx)?;
@@ -97,6 +117,8 @@ pub fn place_on_mesh(
             }
             FaceCondition::Force { force, per, aim, .. } => {
                 let share = share(per);
+                let shares = weights.iter().map(|(node, weight)| (*node, share * weight));
+                all_acts.set(n, acts::load(shares.collect(), *force));
                 if let Some(aim) = *aim {
                     let (mut spread, force) = (try_vec(0.0, nodes)?, *force);
                     weights
@@ -112,6 +134,7 @@ pub fn place_on_mesh(
                     problem.output = try_vec(0.0, 3 * nodes)?;
                 }
                 spread(&mut problem.output, direction, share(&Per::Total));
+                all_acts.set(n, acts::load(weights.clone(), [0.0; 3]));
             }
             FaceCondition::Zone { depth, zone, .. } => {
                 let mut touched = try_vec(false, nodes)?;
@@ -143,9 +166,10 @@ pub fn place_on_mesh(
             }
             FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
         }
+        all_acts.add_new_springs(n, &problem, before, |cell| own.corners(cell))?;
     }
     check_held(&own, &shape, &conditions, &problem, cx)?;
-    Ok(problem)
+    Ok((problem, all_acts))
 }
 
 /// Refuses a force or an output on a body that nothing holds. Only cells with a common side belong to one body: at an
@@ -255,6 +279,15 @@ impl<'a> OwnMesh<'a> {
 
     pub fn cell(&self, cell: usize) -> &[u32] {
         nodes_of(&self.volume.mesh.nodes, &self.start, cell)
+    }
+
+    /// Nodes and places as [`Acts::add_springs`] takes them, and the edge of a cube as large as the cell
+    fn corners(&self, cell: usize) -> ([u32; 8], [Vec3; 8], f64) {
+        let (mesh, own) = (&self.volume.mesh, self.cell(cell));
+        let nodes: [u32; 8] = std::array::from_fn(|c| *own.get(c).unwrap_or(&own[0]));
+        let (volume, _) = measure(mesh.kinds[cell], own, &mesh.points);
+        let places = nodes.map(|n| mesh.points[n as usize]);
+        (nodes, places, math::pow(volume, 1.0 / 3.0))
     }
 
     pub fn center(&self, cell: usize) -> Vec3 {
