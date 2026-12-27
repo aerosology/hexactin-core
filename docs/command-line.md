@@ -54,6 +54,9 @@ bit for bit on every number of threads, and the same design as in the browser.
 | `output` | `direction`: what a mechanism is to move |
 | `solid`, `void` | `depth` |
 
+All but `bolt` take `"within": { "center": [20, 25, 10], "radius": 6 }` as well: the condition then acts only on what lies that close to the center, on a
+flat face a circle. Several can lie on one face.
+
 [fixtures/jobs/](../fixtures/jobs) has four complete jobs.
 
 **What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold), and

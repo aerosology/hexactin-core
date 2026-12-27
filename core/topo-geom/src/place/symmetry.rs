@@ -2,7 +2,7 @@ use super::bolt::holes;
 use super::shape::Shape;
 use super::tree::Tree;
 use super::zone::distance;
-use super::{Checked, FaceCondition};
+use super::{Checked, FaceCondition, Spot};
 use crate::Surface;
 use crate::memory::room_for;
 use crate::scan::bad;
@@ -46,6 +46,9 @@ const SAME_AREA: f64 = 0.01;
 
 /// For forces, stiffnesses and lengths: the page rounds directions to four digits.
 const SAME_VALUE: f64 = 1e-6;
+
+/// Spots are numbers of the user, not triangles, so they agree better than [`SAME`]; this leaves room for rounded ones.
+const SAME_SPOT: f64 = 1e-4;
 
 /// Whether each of the [`turns`] is allowed. Refuses the same conditions as [`place`](super::place).
 pub fn symmetries(
@@ -222,7 +225,16 @@ fn normal([a, b, c]: [Vec3; 3], slim: f64) -> Option<Vec3> {
     (twice > slim * longest).then(|| scale(across, 1.0 / twice))
 }
 
-struct Loads<'a>(Vec<(FaceCondition, Pieces<'a>, Vec<usize>)>);
+struct Load<'a> {
+    condition: FaceCondition,
+    /// All of its faces, also around a spot.
+    pieces: Pieces<'a>,
+    spot: Option<Spot>,
+    /// Those of the holes of a bolt.
+    axes: Vec<usize>,
+}
+
+struct Loads<'a>(Vec<Load<'a>>);
 
 impl<'a> Loads<'a> {
     fn new(
@@ -233,7 +245,10 @@ impl<'a> Loads<'a> {
     ) -> Result<Self, JobError> {
         let mut loads = vec![];
         for Checked {
-            condition, triangles, ..
+            condition,
+            triangles,
+            spot,
+            ..
         } in Checked::new(conditions, shape, cx)?
         {
             let axes = match condition {
@@ -243,7 +258,12 @@ impl<'a> Loads<'a> {
                 }
                 _ => vec![],
             };
-            loads.push((condition.clone(), Pieces::new(shape, Some(&triangles), cx)?, axes));
+            loads.push(Load {
+                condition: condition.clone(),
+                pieces: Pieces::new(shape, Some(&triangles), cx)?,
+                spot: spot.map(|(spot, _)| spot),
+                axes,
+            });
         }
         Ok(Self(loads))
     }
@@ -251,10 +271,13 @@ impl<'a> Loads<'a> {
     /// Whether the image of each is another of them. Two that are the same count twice.
     fn fall_onto_themselves(&self, turn: Turn, cx: &Context<'_>) -> Result<bool, JobError> {
         let mut left: Vec<_> = self.0.iter().collect();
-        for (condition, pieces, axes) in &self.0 {
+        for one in &self.0 {
             let mut image = None;
-            for (n, (other, there, _)) in left.iter().enumerate() {
-                if same_values(condition, other, turn, axes) && pieces.falls_onto(there, turn, cx)? {
+            for (n, other) in left.iter().enumerate() {
+                if same_values(&one.condition, &other.condition, turn, &one.axes)
+                    && one.spot_falls_onto(other, turn)
+                    && one.pieces.falls_onto(&other.pieces, turn, cx)?
+                {
                     image = Some(n);
                     break;
                 }
@@ -265,6 +288,19 @@ impl<'a> Loads<'a> {
             left.swap_remove(image);
         }
         Ok(true)
+    }
+}
+
+impl Load<'_> {
+    fn spot_falls_onto(&self, other: &Self, turn: Turn) -> bool {
+        let (Some(one), Some(there)) = (&self.spot, &other.spot) else {
+            return self.spot.is_none() && other.spot.is_none();
+        };
+        let Shape { min, max, .. } = self.pieces.shape;
+        let middle = scale(add(*min, *max), 0.5);
+        let image = add(turn.vector(sub(one.center, middle)), middle);
+        let near = SAME_SPOT * length(sub(*max, *min));
+        length(sub(image, there.center)) <= near && (one.radius - there.radius).abs() <= near
     }
 }
 

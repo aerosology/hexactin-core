@@ -268,6 +268,7 @@ describe('a part in a grid', () => {
       { type: 'bolt', triangles: one, head: null, ends: [false, true] },
       { type: 'solid', triangles: two, depth: 0.5 },
       { type: 'void', triangles: one, depth: 0.25 },
+      { type: 'fixed', triangles: two, components: [true, true, true], within: { center: [1, 2, 3], radius: 4 } },
     ];
     const from = part(1);
     const spec = { ...from, conditions, symmetry: ['z', 'turn-z'] as const, parameters: { ...from.parameters, conservatism: 0.5 } };
@@ -286,6 +287,8 @@ describe('a part in a grid', () => {
       ['bolt', one, undefined, false, true],
       ['solid', two, 0.5],
       ['void', one, 0.25],
+      ['fix', two, true, true, true],
+      ['within', new Float64Array([1, 2, 3]), 4],
       ['symmetric', Uint8Array.of(2, 11)],
     ]);
   });

@@ -8,6 +8,7 @@ mod on_mesh;
 mod sampling;
 mod shape;
 mod shares;
+mod spot;
 mod spread;
 mod symmetry;
 mod thin;
@@ -17,12 +18,13 @@ pub(crate) mod zone;
 use crate::Surface;
 use crate::memory::{make_room, room_for};
 use crate::scan::bad;
-use crate::vector::{Vec3, sub};
+use crate::vector::{Vec3, cross, length, sub};
 pub use bolt::{Hole, holes};
 use groups::Groups;
 pub use on_mesh::place_on_mesh;
 pub use sampling::{Sampling, mesh_size, sampling_grid};
 use shape::{Layers, Shape};
+pub use spot::Spot;
 use spread::Spread;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub use symmetry::{Allowed, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns};
@@ -87,6 +89,8 @@ pub enum FaceCondition {
         depth: f64,
         zone: Zone,
     },
+    /// Any other but a bolt, on what lies in the spot only. Refused if it has nothing of the triangles.
+    Within { spot: Spot, condition: Box<Self> },
 }
 
 /// What [`Optimization::on_cut_grid`](topo_core::opt::Optimization::on_cut_grid) needs, in the numbering of the grid.
@@ -213,23 +217,24 @@ pub fn place(
 
     let nodes = grid.node_count();
     let mut problem = Problem::new(material, grid.cell_count(), nodes)?;
-    let spread = Spread::new(&shape, grid, &inside, cx);
+    let spread = Spread::new(grid, &inside, cx);
     for one in &conditions {
         cx.check_cancelled()?;
         let Checked {
             condition,
             triangles,
             place,
+            ..
         } = one;
         match condition {
             FaceCondition::Fixed { components, .. } => {
-                let corners = spread.corners(triangles);
+                let corners = one.corners(&shape);
                 add_springs(&spread, corners, place, held(*components), &mut problem.face_springs)?;
             }
             FaceCondition::Spring { stiffness, per, .. } => {
-                let share = share(&shape, triangles, per);
+                let share = one.share(&shape, per);
                 let stiffness = stiffness.map(|k| k * share);
-                let corners = spread.corners(triangles);
+                let corners = one.corners(&shape);
                 add_springs(&spread, corners, place, stiffness, &mut problem.face_springs)?;
             }
             FaceCondition::Bolt { head, ends, .. } => {
@@ -247,9 +252,10 @@ pub fn place(
             }
             // They need to know what is held.
             FaceCondition::Force { .. } | FaceCondition::Output { .. } => {}
+            FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
             FaceCondition::Zone { depth, zone, .. } => {
                 let mut reached = false;
-                zone::near(&shape, triangles, *depth, grid, cx, &mut |cell| {
+                zone::near(one.count(), &|n| one.piece(&shape, n), *depth, grid, cx, &mut |cell| {
                     if in_part(&inside[cell]) {
                         problem.zones[cell] = *zone;
                         reached = true;
@@ -265,14 +271,6 @@ pub fn place(
     }
     add_loads(&spread, &conditions, &shape, &mut problem, cx)?;
     Ok(Placed { inside, problem })
-}
-
-/// What a value counts for on each unit of area.
-fn share(shape: &Shape, triangles: &[u32], per: &Per) -> f64 {
-    match per {
-        Per::Total => 1.0 / shape.area(triangles),
-        Per::Area => 1.0,
-    }
 }
 
 fn held(components: [bool; 3]) -> [f64; 3] {
@@ -405,7 +403,7 @@ fn add_loads(
     // The solver cannot notice a force on a held face: no node is held.
     let mut held = try_vec([false; 3], shape.triangles.len())?;
     for one in conditions {
-        if let FaceCondition::Fixed { components, .. } = one.condition {
+        if let (FaceCondition::Fixed { components, .. }, None) = (one.condition, &one.spot) {
             for t in &one.triangles {
                 (0..3).for_each(|c| held[*t as usize][c] |= components[c]);
             }
@@ -413,8 +411,18 @@ fn add_loads(
     }
     let acts = |(one, load, _): (&Checked<'_>, &[f64; 3], &Per)| {
         let axes = one.condition.aim().map_or(load.map(|f| f != 0.0), Aim::axes);
-        let free = |t: &u32| (0..3).any(|c| axes[c] && !held[*t as usize][c]);
-        one.triangles.iter().any(|t| free(t) && shape.area(&[*t]) > 0.0)
+        let in_held_spot = |t: &u32, c: usize| {
+            conditions
+                .iter()
+                .any(|other| match (other.condition, &other.spot, &one.spot) {
+                    (FaceCondition::Fixed { components, .. }, Some((there, _)), Some((spot, _))) => {
+                        components[c] && there.covers(spot) && other.triangles.binary_search(t).is_ok()
+                    }
+                    _ => false,
+                })
+        };
+        let free = |t: &u32| (0..3).any(|c| axes[c] && !held[*t as usize][c] && !in_held_spot(t, c));
+        one.reached().iter().any(|t| free(t) && shape.area(&[*t]) > 0.0)
     };
     let in_vain = |output| loads(output).count() > 0 && !loads(output).any(acts);
     if in_vain(false) {
@@ -439,17 +447,9 @@ fn add_loads(
         problem.output = try_vec(0.0, problem.load.len())?;
     }
     for (to, output) in [(&mut problem.load, false), (&mut problem.output, true)] {
-        for (
-            Checked {
-                condition,
-                triangles,
-                place,
-            },
-            load,
-            per,
-        ) in loads(output)
-        {
-            let share = share(shape, triangles, per);
+        for (one, load, per) in loads(output) {
+            let Checked { condition, place, .. } = one;
+            let share = one.share(shape, per);
             let carrier = |cell, p| {
                 groups.carrier(cell, p).or_else(|axis| {
                     bad(format!(
@@ -458,18 +458,13 @@ fn add_loads(
                 })
             };
             let each = |visit: &mut dyn FnMut(usize, f64)| {
-                spread.over(
-                    spread.corners(triangles),
-                    place,
-                    &carrier,
-                    &mut |cell, weights, area| {
-                        for (corner, weight) in weights.iter().enumerate() {
-                            let node = number(nodes, [0, 1, 2].map(|d| cell[d] + (corner >> d & 1)));
-                            visit(node, area * weight);
-                        }
-                        Ok(())
-                    },
-                )
+                spread.over(one.corners(shape), place, &carrier, &mut |cell, weights, area| {
+                    for (corner, weight) in weights.iter().enumerate() {
+                        let node = number(nodes, [0, 1, 2].map(|d| cell[d] + (corner >> d & 1)));
+                        visit(node, area * weight);
+                    }
+                    Ok(())
+                })
             };
             if let Some(aim) = condition.aim() {
                 let mut spread = try_vec(0.0, grid.node_count())?;
@@ -495,7 +490,51 @@ fn add_loads(
 struct Checked<'a> {
     condition: &'a FaceCondition,
     triangles: Vec<u32>,
+    /// With what it leaves of the triangles.
+    spot: Option<(Spot, Pieces)>,
     place: String,
+}
+
+impl Checked<'_> {
+    fn count(&self) -> usize {
+        self.spot
+            .as_ref()
+            .map_or(self.triangles.len(), |(_, pieces)| pieces.len())
+    }
+
+    fn piece(&self, shape: &Shape, n: u32) -> [Vec3; 3] {
+        match &self.spot {
+            Some((_, pieces)) => pieces[n as usize].1,
+            None => shape.triangles[self.triangles[n as usize] as usize],
+        }
+    }
+
+    fn corners<'s>(&'s self, shape: &'s Shape) -> impl Iterator<Item = [Vec3; 3]> + Clone + 's {
+        (0..self.count() as u32).map(|n| self.piece(shape, n))
+    }
+
+    /// The triangles that it acts on, wholly or partly.
+    fn reached(&self) -> Vec<u32> {
+        let Some((_, pieces)) = &self.spot else {
+            return self.triangles.clone();
+        };
+        let mut reached: Vec<u32> = pieces.iter().map(|(t, _)| *t).collect();
+        reached.dedup();
+        reached
+    }
+
+    /// What a value counts for on each unit of area.
+    fn share(&self, shape: &Shape, per: &Per) -> f64 {
+        match per {
+            Per::Total => 1.0 / area(self.corners(shape)),
+            Per::Area => 1.0,
+        }
+    }
+}
+
+fn area(triangles: impl Iterator<Item = [Vec3; 3]>) -> f64 {
+    let twice = |[a, b, c]: [Vec3; 3]| length(cross(sub(b, a), sub(c, a)));
+    0.5 * triangles.map(twice).sum::<f64>()
 }
 
 impl<'a> Checked<'a> {
@@ -507,6 +546,10 @@ impl<'a> Checked<'a> {
         let one = |(number, condition): (usize, &'a FaceCondition)| {
             cx.check_cancelled()?;
             let good = |x: &f64| x.is_finite() && *x >= 0.0;
+            let (condition, spot) = match condition {
+                FaceCondition::Within { spot, condition } => (&**condition, Some(*spot)),
+                whole => (whole, None),
+            };
             let (what, triangles, wrong) = match condition {
                 FaceCondition::Fixed { triangles, components } => (
                     "support",
@@ -547,8 +590,20 @@ impl<'a> Checked<'a> {
                     triangles,
                     (!(good(depth) && *depth > 0.0)).then_some("the depth must be positive"),
                 ),
+                FaceCondition::Within { .. } => {
+                    return bad(format!("condition {}: a spot in a spot", number + 1));
+                }
             };
             let place = format!("condition {} ({what})", number + 1);
+            let wrong = wrong.or(spot.and_then(|Spot { center, radius }| {
+                if matches!(condition, FaceCondition::Bolt { .. }) {
+                    Some("a bolt needs the whole wall of its hole")
+                } else if !center.iter().all(|x| x.is_finite()) || !(good(&radius) && radius > 0.0) {
+                    Some("a circle needs a center and a positive radius")
+                } else {
+                    None
+                }
+            }));
             if let Some(wrong) = wrong {
                 return bad(format!("{place}: {wrong}"));
             }
@@ -568,9 +623,19 @@ impl<'a> Checked<'a> {
             if !shape.area(&own).is_normal() {
                 return bad(format!("{place}: its faces have no area"));
             }
+            let spot = match spot {
+                Some(spot) => Some((spot, spot.pieces(shape, &own)?)),
+                None => None,
+            };
+            if let Some((_, pieces)) = &spot
+                && !area(pieces.iter().map(|(_, corners)| *corners)).is_normal()
+            {
+                return bad(format!("{place}: its circle does not reach its faces"));
+            }
             Ok(Self {
                 condition,
                 triangles: own,
+                spot,
                 place,
             })
         };
