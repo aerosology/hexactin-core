@@ -5,11 +5,12 @@ use crate::fitted::{Fitted, closely_fitted};
 use crate::memory::room_for;
 use crate::place::tree::Tree;
 use crate::place::zone::closest;
-use crate::place::{Acts, Effect, FaceCondition, Solved, place_on_mesh};
+use crate::place::{Acts, Effect, FaceCondition, Sampling, Solved, place_on_mesh};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use crate::{Format, Part, Surface, surface};
 use std::cell::Cell;
+use topo_core::discretization::Grid;
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
 use topo_core::opt::{Optimization, Solid, State};
 use topo_core::problem::{Material, Parameters};
@@ -48,6 +49,8 @@ pub struct Recalculated {
     /// Von Mises, at its points
     pub stress: Vec<f64>,
     pub displacement: Vec<Vec3>,
+    /// The stress at the nodes of the grid of the result, 0 beyond the cells of the grid that the result reaches into
+    pub in_grid: Vec<f32>,
     pub values: Values,
     /// With larger cells: the stress at the same points, and the rest. `None` if only one size follows the surface.
     pub larger: Option<(Vec<f64>, Values)>,
@@ -76,6 +79,7 @@ pub struct Recalculation {
     of_part: Vec<Option<u32>>,
     material: Material,
     size: f64,
+    grid: Grid,
     /// Number of the first size to try for the mesh in work.
     first: usize,
     stage: Stage,
@@ -185,13 +189,14 @@ fn read_off(from: &Surface, stress: &[f64], points: &[Vec3], cx: &Context<'_>) -
 
 impl Recalculation {
     /// `result` is closed and has been cut with `part`, whose triangles the conditions refer to. Zones do not count: the
-    /// result has its shape. `size` is that of the cells to begin with.
+    /// result has its shape. `size` is that of the cells to begin with, and `grid` that of the density.
     pub fn new(
         mut result: Surface,
         part: &Surface,
         material: Material,
         conditions: Vec<FaceCondition>,
         size: f64,
+        grid: Grid,
         cx: &Context<'_>,
     ) -> Result<Self, JobError> {
         let known = |s: &Surface| {
@@ -219,6 +224,7 @@ impl Recalculation {
             of_part,
             material,
             size,
+            grid,
             first: 0,
             stage: Stage::Fit(0),
             done: None,
@@ -344,13 +350,19 @@ impl Recalculation {
             }
             None => None,
         };
+        let displacement = nodes.map(|n| moved[n]).collect();
+        let cells = volume.mesh.kinds.len();
+        let mut in_grid = try_vec(0.0, self.grid.node_count())?;
+        Sampling::new(&surface, volume, &self.grid, cx)?
+            .read(solid.stress.as_chunks::<1>().0, in_grid.as_chunks_mut::<1>().0);
         self.done = Some(Recalculated {
-            displacement: nodes.map(|n| moved[n]).collect(),
+            displacement,
             surface,
             stress,
+            in_grid,
             values: Values {
                 size: self.size_of(self.first),
-                cells: volume.mesh.kinds.len(),
+                cells,
                 effects,
             },
             larger,

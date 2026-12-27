@@ -16,6 +16,7 @@ function resultOf(values: Values): RecalculateResult {
     surface: { points: values.points(), triangles: values.triangles() },
     stress: values.stress(),
     displacement: values.displacement(),
+    inGrid: values.in_grid(),
     values: { cellSize: values.size(), cells: values.cells(), effects: effectsOf(values.effects()) },
     larger: cellSize && cells && stress && effects ? { cellSize, cells, stress, effects: effectsOf(effects) } : null,
   };
