@@ -27,7 +27,7 @@ export interface EngineWorker {
 
 export interface EngineOptions {
   readonly build?: 'single';
-  /** Without it two thirds of the logical processors. */
+  /** Without it an optimization finds out itself how many are fastest; everything else uses two thirds of the logical processors. */
   readonly threads?: number;
   /** Solves grids of cubes on the graphics card, if there is one: as exact, but not the same bit for bit. */
   readonly graphics?: boolean | 'software-too';
@@ -63,6 +63,8 @@ export interface Engine {
    * a job runs.
    */
   setGraphics(graphics: NonNullable<EngineOptions['graphics']>): void;
+  /** Starts the core anew with so many threads, or with a free choice, which loses the same. Throws `busy` while a job runs. */
+  setThreads(threads: number | undefined): void;
   dispose(): void;
 }
 
@@ -80,12 +82,14 @@ export class EngineClient implements Engine {
   private state: EngineStatus = { state: 'starting' };
   private readonly listeners = new Set<() => void>();
   private graphics: EngineOptions['graphics'];
+  private threads: number | undefined;
 
   constructor(
     private readonly createWorker: () => EngineWorker,
     private readonly options: EngineOptions = {},
   ) {
     this.graphics = options.graphics;
+    this.threads = options.threads;
     if (!options.lazy) this.start();
   }
 
@@ -156,6 +160,13 @@ export class EngineClient implements Engine {
     if (this.worker) this.start(); // a lazy one starts with it
   }
 
+  setThreads(threads: number | undefined): void {
+    if (this.current) throw new EngineError('busy', 'another job is running');
+    if (this.disposed || threads === this.threads) return;
+    this.threads = threads;
+    if (this.worker) this.start();
+  }
+
   dispose(): void {
     this.disposed = true;
     this.current?.settle(new EngineError('cancelled', 'the engine was closed'));
@@ -199,8 +210,8 @@ export class EngineClient implements Engine {
     worker.onerror = (e) => {
       this.crashed(e.message || 'the engine could not be loaded');
     };
-    const { build, threads } = this.options;
-    const { graphics } = this;
+    const { build } = this.options;
+    const { graphics, threads } = this;
     worker.postMessage({ type: 'init', ...(build && { build }), ...(threads !== undefined && { threads }), ...(graphics && { graphics }) });
   }
 

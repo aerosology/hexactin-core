@@ -43,6 +43,11 @@ fast and slow cores share the work. Waiting threads spin briefly, then sleep. A 
 By default two thirds of the logical processors compute; beyond that the solver waits for memory: on 12 logical
 processors 8 threads were as fast as 12.
 
+An optimization on the processor starts with these and then looks for the best number itself (`module/src/thread-choice.ts`), unless the page asks for a
+fixed one: the present number and the next one up or down take turns for four samples of at least 0.2 seconds each, the faster one stays, and after a
+while it looks again, as a warm computer may want another number than a cool one. This costs no extra work, because the result does not depend on the
+number of threads. Threads that are not in use sleep in the pool. With the graphics card the number stays.
+
 One nightly toolchain is pinned for all builds (`core/rust-toolchain.toml`), because the threaded build needs `build-std` and the kernels
 need `portable_simd`.
 

@@ -13,7 +13,7 @@ between them: no shared memory, no functions. Neither side has to know how the o
 A core is a folder of static files with a module script `worker.js` in it, served from the address of the page:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/0.9.1/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/0.10.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -24,6 +24,9 @@ second one on the files of the core as well). Without that the core computes on 
 With `graphics` in `init` a core may solve on the graphics card where the browser offers one (WebGPU); `ready` then names the card or says why none
 computes. The result is as exact, but not the same bit for bit, so a page asks for it only when its user has chosen that. `setGraphics` of
 `client.ts` starts the core anew with the other choice.
+
+With `threads` in `init` a core computes on exactly so many. Without it an optimization may change the number while it runs; each `Iteration` says how many
+computed it, and the result is the same. `setThreads` of `client.ts` starts the core anew with another number.
 
 ## The order of the messages
 

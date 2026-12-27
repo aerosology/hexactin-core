@@ -37,6 +37,8 @@ pub struct Pool {
     /// A region is open or being opened: nested and concurrent calls run serially instead.
     busy: AtomicBool,
     threads: AtomicUsize,
+    /// Threads that ever ran [`Pool::worker`].
+    workers: AtomicUsize,
     /// Not 0 after a panic (or, in WebAssembly, a trap) on a pool thread.
     failed: AtomicU32,
     /// Items computed by the pool threads.
@@ -45,6 +47,8 @@ pub struct Pool {
     sleepers: AtomicUsize,
     sleep: Mutex<()>,
     wake: Condvar,
+    /// For the threads beyond `threads`, which no region wakes.
+    more: Condvar,
 }
 
 // SAFETY: `region` is the only field that is not `Sync` by itself. It is written only by the thread that owns `busy`, while
@@ -70,18 +74,23 @@ impl Pool {
             region: UnsafeCell::new(None),
             busy: AtomicBool::new(false),
             threads: AtomicUsize::new(1),
+            workers: AtomicUsize::new(0),
             failed: AtomicU32::new(0),
             helped: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             sleepers: AtomicUsize::new(0),
             sleep: Mutex::new(()),
             wake: Condvar::new(),
+            more: Condvar::new(),
         }
     }
 
-    /// Including the caller. Set it once `threads - 1` threads run [`Pool::worker`].
+    /// Including the caller. It may change between two regions; threads beyond it rest without using the processor.
     pub fn set_threads(&self, threads: usize) {
-        self.threads.store(threads.max(1), Relaxed);
+        let guard = self.sleep.lock().unwrap_or_else(PoisonError::into_inner);
+        self.threads.store(threads.max(1), SeqCst);
+        drop(guard);
+        self.more.notify_all();
     }
 
     pub fn threads(&self) -> usize {
@@ -139,8 +148,9 @@ impl Pool {
 
     /// Returns after the pool was stopped.
     pub fn worker(&self) {
+        let number = 1 + self.workers.fetch_add(1, Relaxed);
         let mut done = 0;
-        while let Some(epoch) = self.wait_for_region(done) {
+        while let Some(epoch) = self.wait_for_region(number, done) {
             done = epoch;
             self.active.0.fetch_add(1, SeqCst);
             if self.epoch.0.load(SeqCst) == epoch {
@@ -159,31 +169,44 @@ impl Pool {
         }
     }
 
-    /// The epoch of an open region this thread has not seen yet, or `None` to end.
-    fn wait_for_region(&self, done: u32) -> Option<u32> {
+    /// The epoch of an open region this thread has not seen yet, or `None` to end. The caller of `run` has the number 0.
+    fn wait_for_region(&self, number: usize, done: u32) -> Option<u32> {
         let open = || Some(self.epoch.0.load(SeqCst)).filter(|e| e & 1 == 1 && *e != done);
-        for _ in 0..SPIN {
-            if self.stop.load(Relaxed) {
-                return None;
+        let is_extra = || number >= self.threads.load(SeqCst);
+        loop {
+            for _ in 0..SPIN {
+                if self.stop.load(Relaxed) {
+                    return None;
+                }
+                let found = open(); // first: who sees a region then also sees how many threads it may have
+                if is_extra() {
+                    break;
+                }
+                if found.is_some() {
+                    return found;
+                }
+                std::hint::spin_loop();
             }
-            if let Some(epoch) = open() {
-                return Some(epoch);
+            let mut guard = self.sleep.lock().unwrap_or_else(PoisonError::into_inner);
+            while is_extra() && !self.stop.load(SeqCst) {
+                guard = self.more.wait(guard).unwrap_or_else(PoisonError::into_inner);
             }
-            std::hint::spin_loop();
+            self.sleepers.fetch_add(1, SeqCst);
+            let found = loop {
+                let found = open();
+                if self.stop.load(SeqCst) || is_extra() {
+                    break None;
+                }
+                if found.is_some() {
+                    break found;
+                }
+                guard = self.wake.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            };
+            self.sleepers.fetch_sub(1, SeqCst);
+            if found.is_some() {
+                return found;
+            }
         }
-        let mut guard = self.sleep.lock().unwrap_or_else(PoisonError::into_inner);
-        self.sleepers.fetch_add(1, SeqCst);
-        let found = loop {
-            if self.stop.load(SeqCst) {
-                break None;
-            }
-            if let Some(epoch) = open() {
-                break Some(epoch);
-            }
-            guard = self.wake.wait(guard).unwrap_or_else(PoisonError::into_inner);
-        };
-        self.sleepers.fetch_sub(1, SeqCst);
-        found
     }
 }
 
@@ -241,6 +264,7 @@ impl Drop for NativePool {
         self.pool.stop.store(true, SeqCst);
         drop(self.pool.sleep.lock().unwrap_or_else(PoisonError::into_inner));
         self.pool.wake.notify_all();
+        self.pool.more.notify_all();
         for handle in self.handles.drain(..) {
             let _ = handle.join();
         }
@@ -333,6 +357,31 @@ mod tests {
                 std::hint::spin_loop();
             }
             assert!(pool.helped() > before);
+        }
+    }
+
+    #[test]
+    fn the_number_of_threads_may_change_between_regions() {
+        let pool = NativePool::new(4).unwrap();
+        for threads in [2, 4, 1, 3, 4] {
+            pool.set_threads(threads);
+            // A region returns only once as many threads as are allowed took part, and none that is not.
+            for _ in 0..if cfg!(miri) { 2 } else { 200 } {
+                let seen = Mutex::new(std::collections::HashSet::new());
+                let count = || seen.lock().unwrap().len();
+                pool.run(threads, 1, &|_| {
+                    seen.lock().unwrap().insert(std::thread::current().id());
+                    while count() < threads {
+                        std::thread::yield_now();
+                    }
+                });
+                assert_eq!(count(), threads);
+                let seen = Mutex::new(std::collections::HashSet::new());
+                pool.run(100, 1, &|_| {
+                    seen.lock().unwrap().insert(std::thread::current().id());
+                });
+                assert!(seen.lock().unwrap().len() <= threads);
+            }
         }
     }
 

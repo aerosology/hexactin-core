@@ -268,12 +268,26 @@ describe('the choice of the graphics card', () => {
     expect(worker().received).toEqual([{ type: 'init' }]);
   });
 
+  it('comes with another number of threads as well, and both choices stay', () => {
+    worker().ready();
+    client.setThreads(6);
+    client.setGraphics(true);
+    expect(worker().received).toEqual([{ type: 'init', threads: 6, graphics: true }]);
+    client.setThreads(6);
+    expect(workers).toHaveLength(3);
+    client.setThreads(undefined);
+    expect(worker().received).toEqual([{ type: 'init', graphics: true }]);
+  });
+
   it('is refused while a job runs', async () => {
     worker().ready();
     const run = client.run(SPEC);
     await flush();
     expect(() => {
       client.setGraphics(true);
+    }).toThrow('another job is running');
+    expect(() => {
+      client.setThreads(2);
     }).toThrow('another job is running');
     expect(workers).toHaveLength(1);
     worker().say({ type: 'done', id: 1, result: RESULT, ms: 1 });

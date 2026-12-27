@@ -72,6 +72,25 @@ test('stopping and going on gives the same design as running through', async ({ 
   expect(seen.rest).toEqual(seen.whole);
 });
 
+test('trying numbers of threads during a run leaves the design as one thread computes it', async ({ page }) => {
+  test.skip(!threaded(), 'one thread has nothing to try');
+  const seen = await page.evaluate(async () => {
+    const spec = { ...topo.beam, grid: { cells: [240, 80, 1], size: [0.25, 0.25, 1], origin: [0, 0, 0] }, parameters: { ...topo.beam.parameters, maxIterations: 100 } } as const;
+    const compute = async (options: { threads?: number }) => {
+      const used = new Set<number | undefined>();
+      const note = (iterations: readonly { threads?: number }[]) => { iterations.forEach((i) => used.add(i.threads)); };
+      const { result } = await topo.client(options).run(spec, { onProgress: (p) => { note(p.iterations); } });
+      note(result.iterations);
+      return { design: result.state.design, used: [...used] };
+    };
+    const [one, free] = [await compute({ threads: 1 }), await compute({})];
+    return { one: one.used, free: free.used, differ: one.design.filter((x, i) => x !== free.design[i]).length };
+  });
+  expect(seen.one).toEqual([1]);
+  expect(seen.free.length).toBeGreaterThan(1);
+  expect(seen.differ).toBe(0);
+});
+
 test('a cancel takes less than a second, also in the middle of a long step', async ({ page }) => {
   for (const stepMs of [20, 5000]) {
     const seen = await page.evaluate(async (stepMs) => {

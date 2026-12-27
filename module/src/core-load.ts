@@ -9,6 +9,8 @@ export interface LoadedCore {
   readonly memory: WebAssembly.Memory;
   readonly build: 'threaded' | 'single';
   readonly threads: number;
+  /** Where the core is free to choose: so many could compute. */
+  readonly mostThreads?: number;
   readonly cancelWord: Int32Array | null;
   readonly graphics?: Graphics;
 }
@@ -17,7 +19,7 @@ export interface LoadedCore {
 export const defaultThreads = (cores: number): number => Math.max(Math.min(cores, 2), Math.round((cores * 2) / 3));
 
 /** Clamped to what the computer has. */
-export const chosenThreads = (cores: number, wanted = defaultThreads(cores)): number => Math.min(Math.max(1, Math.trunc(wanted) || 1), cores);
+export const chosenThreads = (cores: number, wanted: number): number => Math.min(Math.max(1, Math.trunc(wanted) || 1), cores);
 
 export async function loadSingle(): Promise<LoadedCore> {
   const { default: init, ...api } = await import('./wasm/single/topo_wasm');
@@ -26,15 +28,16 @@ export async function loadSingle(): Promise<LoadedCore> {
   return { api, memory, build: 'single', threads: 1, cancelWord: null };
 }
 
-export async function loadThreaded(threads: number): Promise<LoadedCore> {
+/** With `mostThreads` so many are started, and those beyond `threads` rest. */
+export async function loadThreaded(threads: number, mostThreads?: number): Promise<LoadedCore> {
   const { default: init, ...api } = await import('./wasm/threaded/topo_wasm');
   const module = await WebAssembly.compileStreaming(fetch(threadedUrl));
   const { memory } = await init({ module_or_path: module });
   api.setup();
   const start: PoolStart = { module, memory, failedPtr: api.pool_failed_ptr() };
-  await Promise.all(Array.from({ length: threads - 1 }, () => startPoolWorker(start)));
+  await Promise.all(Array.from({ length: (mostThreads ?? threads) - 1 }, () => startPoolWorker(start)));
   api.set_threads(threads);
-  return { api, memory, build: 'threaded', threads, cancelWord: new Int32Array(memory.buffer, api.cancel_ptr(), 1) };
+  return { api, memory, build: 'threaded', threads, ...(mostThreads !== undefined && { mostThreads }), cancelWord: new Int32Array(memory.buffer, api.cancel_ptr(), 1) };
 }
 
 /** Without a reference a worker may be collected. */

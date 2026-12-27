@@ -147,5 +147,5 @@ it('leaves a third of the processors to the page', () => {
 });
 
 it('takes the number of threads the page asks for, within what the computer has', () => {
-  expect([undefined, 1, 3, 0, -2, NaN, 2.7, 99].map((wanted) => chosenThreads(8, wanted))).toEqual([5, 1, 3, 1, 1, 1, 2, 8]);
+  expect([1, 3, 0, -2, NaN, 2.7, 99].map((wanted) => chosenThreads(8, wanted))).toEqual([1, 3, 1, 1, 1, 2, 8]);
 });
