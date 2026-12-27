@@ -11,7 +11,7 @@ mod tests;
 
 use crate::discretization::{CellKind, Discretization, Mesh};
 use crate::faces::{Face, Layers, Place};
-use crate::gradients::Gradients;
+use crate::gradients::{Gradients, LIMIT, Preconditioner};
 use crate::job::{Context, JobError, try_vec};
 use crate::math;
 use crate::pool::{Parts, Pool};
@@ -411,6 +411,8 @@ impl Free {
         add_product(-1.0, x, r);
         self.gradients.solve(
             cx,
+            Preconditioner::Rough,
+            LIMIT,
             |p, q| {
                 change(pool, slices_mut(q), |_, [q]| q.fill(0.0));
                 add_product(1.0, p, q);

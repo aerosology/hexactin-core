@@ -75,17 +75,18 @@ impl View {
         }
     }
 
-    /// One value per node, or three of a vector.
+    /// One value per node, or the three of a displacement
     fn read<const N: usize>(&self, values: &[[f64; N]], shown: &mut [[f32; N]]) -> Result<(), JobError> {
         match self {
             Self::Nodes => single(values.as_flattened(), shown.as_flattened_mut()),
             Self::Sampled(sampling) => sampling.read(values, shown),
             Self::Unfolded(grid, symmetry) => {
-                let mirrored = |mut value: [f64; N], axis: usize| {
-                    if N == 3 {
-                        value[axis] = -value[axis];
+                let mirrored = |value: [f64; N], axis: usize| match value.as_slice() {
+                    [x, y, z] => {
+                        let image = symmetry.displacement([*x, *y, *z], axis);
+                        std::array::from_fn(|c| image[c])
                     }
-                    value
+                    _ => value,
                 };
                 for (to, value) in shown.iter_mut().zip(symmetry.unfold(grid, values, mirrored)) {
                     *to = value.map(|x| x as f32);
@@ -344,7 +345,7 @@ impl Run {
         }
     }
 
-    /// Of the nodes that are computed, one value each or three of a vector.
+    /// Of the nodes that are computed, one value each or the three of a displacement.
     pub fn read<const N: usize>(&self, values: &[[f64; N]], shown: &mut [[f32; N]]) -> Result<(), JobError> {
         self.view.read(values, shown)
     }

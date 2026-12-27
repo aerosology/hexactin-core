@@ -9,7 +9,7 @@ use crate::grid::{Cubes, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, try_collect, try_vec};
 use crate::mesh::{self, Free};
 use crate::problem::{Parameters, Problem, Zone};
-use crate::symmetry::{Symmetry, average};
+use crate::symmetry::{Loads, Symmetry, average};
 use crate::vector::{change, dot, lanes, sum};
 use directions::Directions;
 use projection::project;
@@ -139,7 +139,7 @@ impl Optimization {
         parameters: Parameters,
         from: Option<State>,
     ) -> Result<Self, JobError> {
-        Self::on_cubes(grid, None, problem, parameters, from, [false; 3])
+        Self::on_cubes(grid, None, problem, parameters, from, [None; 3])
     }
 
     /// [`Optimization::on_grid`] for a free mesh. Nodes without a cell have no equation and the density 0; a support on
@@ -182,7 +182,7 @@ impl Optimization {
         parameters: Parameters,
         from: Option<State>,
     ) -> Result<Self, JobError> {
-        Self::on_cubes(grid, Some(inside), problem, parameters, from, [false; 3])
+        Self::on_cubes(grid, Some(inside), problem, parameters, from, [None; 3])
     }
 
     /// Keeps the design symmetric, and computes only the half, quarter or eighth of the grid that [`Symmetry`] names.
@@ -206,7 +206,7 @@ impl Optimization {
         }
         let half = symmetry.reduce(grid, &mut inside, &mut problem)?;
         let inside = cut.then_some(&inside[..]);
-        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, symmetry.halved())?;
+        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, symmetry.mirrored())?;
         job.orbits = symmetry.orbits(grid)?;
         job.copies = symmetry.copies() as f64;
         Ok(job)
@@ -219,7 +219,7 @@ impl Optimization {
         mut problem: Problem,
         parameters: Parameters,
         from: Option<State>,
-        mirrored: [bool; 3],
+        mirrored: [Option<Loads>; 3],
     ) -> Result<Self, JobError> {
         grid.check()?;
         problem.check(grid.cell_count(), grid.node_count())?;

@@ -217,6 +217,64 @@ test('half of the symmetric bracket is computed, with the same design here and n
   expect(checksum(seen.design)).toBe(await natively(path('fixtures/jobs/bracket-symmetric.json')));
 });
 
+test('half of a flat plate in a single layer has the same design here and natively', async ({ page }) => {
+  test.setTimeout(180_000);
+  const size = [60, 40, 1] as const;
+  /** Two triangles on each side, 60 × 40 × 1, counterclockwise as seen from outside. */
+  const triangles = [0, 1, 2].flatMap((axis) => [0, 1].flatMap((end) => {
+    const corner = (a: number, b: number) => {
+      const at = [0, 0, 0];
+      at[axis] = end * (size[axis] ?? 0);
+      at[(axis + 1) % 3] = a * (size[(axis + 1) % 3] ?? 0);
+      at[(axis + 2) % 3] = b * (size[(axis + 2) % 3] ?? 0);
+      return at;
+    };
+    const around = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+    if (end === 0) around.reverse();
+    return [[0, 1, 2], [0, 2, 3]].map((of) => of.map((n) => around[n] ?? []));
+  }));
+  const facets = triangles.map((of) => `facet normal 0 0 0\nouter loop\n${of.map((p) => `vertex ${p.join(' ')}`).join('\n')}\nendloop\nendfacet`);
+  const stl = `solid plate\n${facets.join('\n')}\nendsolid plate\n`;
+  const material = { young: 2000, poisson: 0.3 };
+  const parameters = {
+    volumeFraction: 0.4, penalty: 3, epsilon: 1e-6, filterRadius: 1.5, moveLimit: 0.05, betaInterval: 10, betaMax: 128, maxIterations: 20, tolerance: 1e-5,
+  };
+  const seen = await page.evaluate(async ({ stl, material, parameters }) => {
+    const engine = topo.client();
+    const { surface, faces: { ofTriangle } } = (await engine.run({ kind: 'open-file', name: 'plate.stl', bytes: new TextEncoder().encode(stl).buffer, angle: 30 })).result;
+    const { grid } = (await engine.run({ kind: 'plan-grid', cellSize: 1, symmetry: ['y'] })).result;
+    const faceAt = (axis: number, x: number) => {
+      const triangle = ofTriangle.findIndex((_, t) => [0, 1, 2].every((c) => surface.points[3 * (surface.triangles[3 * t + c] ?? 0) + axis] === x));
+      return ofTriangle[triangle] ?? -1;
+    };
+    const [held, pulled, flat] = [faceAt(0, 0), faceAt(0, 60), [faceAt(2, 0), faceAt(2, 1)]];
+    const on = (faces: number[]) => Uint32Array.from([...ofTriangle.keys()].filter((t) => faces.includes(ofTriangle[t] ?? -1)));
+    const { result } = await engine.run({
+      kind: 'optimize-part', surface, grid, material, parameters, symmetry: ['y'],
+      conditions: [
+        { type: 'fixed', triangles: on([held]), components: [true, true, true] },
+        { type: 'fixed', triangles: on(flat), components: [false, false, true] },
+        { type: 'force', triangles: on([pulled]), force: [0, 10, 0], per: 'total' },
+      ],
+    });
+    return { cells: [...grid.cells], held, pulled, flat, design: [...result.state.design] };
+  }, { stl, material, parameters });
+  expect(seen.cells).toEqual([60, 40, 1]);
+  // The mirroring reverses the force.
+  expect(seen.design.length).toBe(60 * 20);
+  const folder = await mkdtemp(join(tmpdir(), 'hexactine-'));
+  await writeFile(join(folder, 'plate.stl'), stl);
+  await writeFile(join(folder, 'plate.json'), JSON.stringify({
+    file: 'plate.stl', angle: 30, cell: 1, material, parameters, symmetry: ['y'],
+    conditions: [
+      { type: 'fixed', faces: [seen.held], components: [true, true, true] },
+      { type: 'fixed', faces: seen.flat, components: [false, false, true] },
+      { type: 'force', faces: [seen.pulled], force: [0, 10, 0], per: 'total' },
+    ],
+  }));
+  expect(checksum(seen.design)).toBe(await natively(join(folder, 'plate.json')));
+});
+
 test('mesh continuation gives the same design here and natively, also when it is stopped on the large cells', async ({ page }) => {
   test.setTimeout(180_000);
   const seen = await page.evaluate(async (cellSize) => {

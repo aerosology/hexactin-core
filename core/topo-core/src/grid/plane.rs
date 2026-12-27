@@ -1,0 +1,279 @@
+//! Grids with a single layer of cells, whose two planes of nodes move alike: along x and y by the same, along z by
+//! opposite displacements. One plane then stands for both, and [`Fronts`] solves for it.
+
+use super::elasticity::{Density, Elasticity, cell_matrices, stored_row};
+use super::fronts::{Fronts, corners};
+use super::layout::{Field, Layout};
+use super::multigrid::{Held, field};
+use crate::discretization::number;
+use crate::faces::Face;
+use crate::job::{Context, JobError};
+use crate::pool::Pool;
+use crate::vector::{slices, slices_mut};
+use std::ops::Range;
+use std::simd::f64x4;
+
+/// What differs by less than this share between the planes is the same on both, and counts with its mean.
+const SAME: f64 = 1e-6;
+/// For springs over faces and forces in the plane. On a curved wall both differ a little, as they are sums over points
+/// that do not lie the same way in the upper and the lower half. The energy changes with the square of it.
+const NEARLY_SAME: f64 = 1e-2;
+
+/// Of a displacement along `component`, at a corner of a cell compared with the lower plane.
+fn sign(component: usize, corner: usize) -> f64 {
+    if component == 2 && corner >= 4 { -1.0 } else { 1.0 }
+}
+
+pub struct Plane {
+    layout: Layout,
+    fronts: Fronts,
+    unknowns: usize,
+    x: Vec<f32>,
+}
+
+impl Plane {
+    /// `unknowns` of each node, along x, y and z in this order. `None` for more than one layer, or if the memory is not
+    /// enough.
+    pub fn new(layout: Layout, unknowns: usize, used: impl Fn(usize) -> bool) -> Option<Self> {
+        let [nx, ny, nz] = layout.cells;
+        if nz != 1 {
+            return None;
+        }
+        Some(Self {
+            layout,
+            fronts: Fronts::new([nx + 1, ny + 1], unknowns, used)?,
+            unknowns,
+            x: vec![0.0; unknowns * (nx + 1) * (ny + 1)],
+        })
+    }
+
+    /// As [`Fronts::factorize`]. The matrix of a cell is that of its four edges along z.
+    pub fn factorize(
+        &mut self,
+        cx: &Context<'_>,
+        matrix: &(dyn Fn(usize, &mut [f64]) -> bool + Sync),
+    ) -> Result<bool, JobError> {
+        self.fronts.factorize(cx, matrix)
+    }
+
+    /// Gives the nodes of both planes their mean value.
+    pub fn level(&self, values: &mut [f64]) {
+        for j in 0..=self.layout.cells[1] {
+            for i in 0..=self.layout.cells[0] {
+                let [low, high] = [0, 1].map(|k| self.layout.node(i, j, k));
+                let mean = 0.5 * (values[low] + values[high]);
+                (values[low], values[high]) = (mean, mean);
+            }
+        }
+    }
+
+    /// `b` and `x` have at most the unknowns of a node, in the padded numbering; `x` is 0 for any more.
+    pub fn solve<const N: usize>(&mut self, pool: &Pool, b: [&[f32]; N], x: [&mut [f32]; N]) {
+        let Self {
+            layout,
+            fronts,
+            x: both,
+            ..
+        } = self;
+        for ([low, high], at) in nodes(layout, fronts) {
+            for (c, (to, b)) in both[at].iter_mut().zip(b).enumerate() {
+                *to = b[low] + sign(c, 4) as f32 * b[high];
+            }
+        }
+        fronts.solve(pool, both);
+        for (c, x) in x.into_iter().enumerate() {
+            x.fill(0.0);
+            for ([low, high], at) in nodes(layout, fronts) {
+                if let Some(value) = both[at].get(c) {
+                    (x[low], x[high]) = (*value, sign(c, 4) as f32 * value);
+                }
+            }
+        }
+    }
+}
+
+/// The places of those with a cell in both planes, and of their unknowns
+fn nodes(layout: &Layout, fronts: &Fronts) -> impl Iterator<Item = ([usize; 2], Range<usize>)> {
+    let columns = layout.cells[0] + 1;
+    (0..columns * (layout.cells[1] + 1)).filter_map(move |node| {
+        let both = [0, 1].map(|k| layout.node(node % columns, node / columns, k));
+        Some((both, fronts.place(node)?))
+    })
+}
+
+/// K of such a layer.
+pub struct Sheet {
+    plane: Plane,
+    /// The matrices of the Gauss points of the lower half of a cell and of those above them, for stiffness 1.
+    shares: [Vec<f64>; 4],
+    /// By unknown
+    fixed: Vec<bool>,
+    /// By unknown: what each cell around it has of the springs at a node.
+    springs: Vec<f64>,
+    /// The cells that have some of the faces, in order, and which.
+    faces: Vec<(u32, u32)>,
+    solution: Field<f32>,
+}
+
+impl Sheet {
+    /// `None` where the planes are not held alike, and as for [`Plane::new`].
+    pub fn new(layout: Layout, size: [f64; 3], poisson: f64, held: &Held<f64>, inside: &[f32]) -> Option<Self> {
+        if layout.cells[2] != 1 {
+            return None;
+        }
+        let nx = layout.cells[0] + 1;
+        let cells = layout.cells[0] * layout.cells[1];
+        let row = stored_row(&layout);
+        let used = |cell: usize| {
+            let (i, j) = (cell % (nx - 1), cell / (nx - 1));
+            inside.is_empty() || (0..8).any(|q| inside[(8 * j + q) * row + i] > 0.0)
+        };
+        let mut around = vec![0.0; nx * (layout.cells[1] + 1)];
+        for node in (0..cells).filter(|cell| used(*cell)).flat_map(|cell| corners(nx, cell)) {
+            around[node] += 1.0;
+        }
+        // Both planes, by node and component
+        let mut fixed = [vec![[false; 3]; around.len()], vec![[false; 3]; around.len()]];
+        let mut springs = [vec![[0.0; 3]; around.len()], vec![[0.0; 3]; around.len()]];
+        let at = |place: u32| {
+            let [i, j, k] = layout.position(place as usize);
+            (k, i + nx * j)
+        };
+        for c in 0..3 {
+            for place in &held.fixed[c] {
+                let (k, node) = at(*place);
+                fixed[k][node][c] = true;
+            }
+            for (place, stiffness) in &held.springs[c] {
+                let (k, node) = at(*place);
+                springs[k][node][c] = *stiffness;
+            }
+        }
+        let same = |(a, b): (&f64, &f64)| (a - b).abs() <= SAME * (a + b);
+        let [low, high] = springs.each_ref().map(|springs| springs.as_flattened());
+        if fixed[0] != fixed[1] || !low.iter().zip(high).all(same) {
+            return None;
+        }
+        // Where nothing moves along z, two unknowns do.
+        let flat = around
+            .iter()
+            .zip(&fixed[0])
+            .all(|(around, held)| *around == 0.0 || held[2]);
+        let d = if flat { 2 } else { 3 };
+        let stiffness = cell_matrices(size, poisson);
+        let mut faces: Vec<_> = held
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(f, face)| (number(layout.cells, face.cell) as u32, f as u32))
+            .collect();
+        faces.sort_unstable();
+        Some(Self {
+            plane: Plane::new(layout, d, used)?,
+            shares: std::array::from_fn(|q| {
+                let mut share = vec![0.0; 16 * d * d];
+                for a in (0..24).filter(|a| a % 3 < d) {
+                    for b in (0..24).filter(|b| b % 3 < d) {
+                        let ((corner, r), (other, c)) = ((a / 3, a % 3), (b / 3, b % 3));
+                        let to = &mut share[(d * (corner & 3) + r) * 4 * d + d * (other & 3) + c];
+                        *to += sign(r, corner) * sign(c, other) * (stiffness[q][a][b] + stiffness[q + 4][a][b]) / 2.0;
+                    }
+                }
+                share
+            }),
+            fixed: fixed[0].iter().flat_map(|held| &held[..d]).copied().collect(),
+            springs: low
+                .chunks(3)
+                .zip(high.chunks(3))
+                .zip(&around)
+                .flat_map(|((a, b), around)| (0..d).map(move |c| (a[c] + b[c]) / f64::max(*around, 1.0)))
+                .collect(),
+            faces,
+            solution: field(0.0, layout.len).ok()?,
+        })
+    }
+
+    /// Returns whether [`Sheet::solve`] can be used: not where the planes differ in density, share or springs.
+    pub fn update(
+        &mut self,
+        cx: &Context<'_>,
+        material: &Elasticity<f64x4>,
+        density: &Density<f64>,
+        faces: &[Face<f64>],
+    ) -> Result<bool, JobError> {
+        let Self {
+            plane,
+            shares,
+            fixed,
+            springs,
+            faces: order,
+            ..
+        } = self;
+        let (layout, d) = (plane.layout, plane.unknowns);
+        let nx = layout.cells[0] + 1;
+        plane.factorize(cx, &|cell, matrix| {
+            let (i, j) = (cell % (nx - 1), cell / (nx - 1));
+            let e = material.stiffness(&layout, density, j, 0, i - i % 4).map(|e| e[i % 4]);
+            let mean: [f64; 4] = std::array::from_fn(|q| e[q] + e[q + 4]);
+            let mut same = (0..4).all(|q| (e[q] - e[q + 4]).abs() <= SAME * mean[q]);
+            for (n, to) in matrix.iter_mut().enumerate() {
+                *to = (0..4).map(|q| mean[q] * shares[q][n]).sum();
+            }
+            let first = order.partition_point(|(c, _)| (*c as usize) < cell);
+            let here = order[first..].iter().take_while(|(c, _)| *c as usize == cell);
+            for c in 0..if first < order.len() { d } else { 0 } {
+                // How the forces on both planes follow from the same movement of both, and from the opposite one
+                let (mut with, mut against) = ([[0.0; 4]; 4], [[0.0; 4]; 4]);
+                for face in here.clone().map(|(_, f)| &faces[*f as usize]) {
+                    for (a, row) in face.shape.iter().enumerate() {
+                        for (b, share) in row.iter().enumerate() {
+                            let force = face.stiffness[c] * share * sign(c, a) * sign(c, b);
+                            with[a & 3][b & 3] += force;
+                            against[a & 3][b & 3] += if b < 4 { force } else { -force };
+                        }
+                    }
+                }
+                let most = (0..4).map(|a| with[a][a]).fold(0.0, f64::max);
+                same &= against.as_flattened().iter().all(|x| x.abs() <= NEARLY_SAME * most);
+                for (a, row) in with.iter().enumerate() {
+                    for (b, x) in row.iter().enumerate() {
+                        matrix[(d * a + c) * 4 * d + d * b + c] += x;
+                    }
+                }
+            }
+            for (corner, node) in corners(nx, cell).into_iter().enumerate() {
+                for c in 0..d {
+                    let (at, unknown) = (d * corner + c, d * node + c);
+                    matrix[at * (4 * d + 1)] += springs[unknown];
+                    if fixed[unknown] {
+                        for other in 0..4 * d {
+                            matrix[at * 4 * d + other] = 0.0;
+                            matrix[other * 4 * d + at] = 0.0;
+                        }
+                        matrix[at * (4 * d + 1)] = 1.0;
+                    }
+                }
+            }
+            same
+        })
+    }
+
+    /// Whether a load moves both planes alike.
+    pub fn carries(&self, load: &Field<f64>) -> bool {
+        let layout = &self.plane.layout;
+        let largest = load.iter().flatten().fold(0.0, |most: f64, f| most.max(f.abs()));
+        load.iter().enumerate().all(|(c, load)| {
+            let near = largest * if c == 2 { SAME } else { NEARLY_SAME };
+            (0..=layout.cells[1]).all(|j| {
+                let [low, high] = [0, 1].map(|k| &load[layout.node(0, j, k)..][..=layout.cells[0]]);
+                let differ = |(low, high): (&f64, &f64)| (low - sign(c, 4) * high).abs();
+                low.iter().zip(high).all(|both| differ(both) <= near)
+            })
+        })
+    }
+
+    pub fn solve(&mut self, pool: &Pool, b: &Field<f32>) -> &Field<f32> {
+        self.plane.solve(pool, slices(b), slices_mut(&mut self.solution));
+        &self.solution
+    }
+}

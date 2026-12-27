@@ -72,10 +72,7 @@ fn outcome(mut job: Optimization, grid: &Grid, symmetry: &Symmetry, threads: usi
         }
         let solid = job.solid(cx, 0.5).unwrap().unwrap();
         rows.push([solid.output.unwrap_or(1.0); 4]);
-        let mirrored = |mut u: [f64; 3], axis: usize| {
-            u[axis] = -u[axis];
-            u
-        };
+        let mirrored = |u, axis| symmetry.displacement(u, axis);
         let displacement = symmetry.unfold(grid, solid.displacement.as_chunks::<3>().0, mirrored);
         Outcome {
             rows,
@@ -94,10 +91,18 @@ fn difference(a: &[f64], b: &[f64]) -> f64 {
     largest(&mut a.iter().zip(b).map(|(a, b)| a - b)) / largest(&mut a.iter().copied())
 }
 
-fn compare(grid: &Grid, inside: Option<&Vec<[f32; 8]>>, problem: &Problem, parameters: Parameters, axes: &[usize]) {
+/// By half along the `axes`, across which the loads are the same or [`reversed`](Symmetry::with_reversed)
+fn compare(
+    grid: &Grid,
+    inside: Option<&Vec<[f32; 8]>>,
+    problem: &Problem,
+    parameters: Parameters,
+    axes: &[usize],
+    reversed: [bool; 3],
+) {
     let chosen: Vec<Turn> = axes.iter().map(|axis| Turn::mirror(*axis)).collect();
     let run = |halved: [bool; 3], chosen: &[Turn], threads| {
-        let symmetry = Symmetry::new(chosen, halved);
+        let symmetry = Symmetry::new(chosen, halved).with_reversed(reversed);
         let (inside, problem) = (inside.cloned(), problem.clone());
         let job = Optimization::on_symmetric_grid(grid, inside, problem, &symmetry, parameters, None).unwrap();
         outcome(job, grid, &symmetry, threads)
@@ -169,7 +174,7 @@ fn half_of_a_cut_part_agrees_with_the_whole() {
     }
     for penalty in [3.0, 2.5] {
         let parameters = Parameters { penalty, ..PARAMETERS };
-        compare(&grid, Some(&inside), &problem, parameters, &[1]);
+        compare(&grid, Some(&inside), &problem, parameters, &[1], [false; 3]);
     }
 }
 
@@ -203,8 +208,8 @@ fn an_eighth_of_a_box_agrees_with_the_whole() {
             *spring += if held { 3.0 } else { 0.0 };
         }
     }
-    compare(&grid, None, &problem, PARAMETERS, &[0, 1, 2]);
-    compare(&grid, None, &problem, PARAMETERS, &[2, 0]);
+    compare(&grid, None, &problem, PARAMETERS, &[0, 1, 2], [false; 3]);
+    compare(&grid, None, &problem, PARAMETERS, &[2, 0], [false; 3]);
 }
 
 /// A mechanism whose actuator and effector lie on both planes, with the limit of the whole.
@@ -245,7 +250,7 @@ fn a_quarter_of_a_mechanism_agrees_with_the_whole() {
         most_compliance: Some(0.3 * 1.6 * 1.6 / 5.0),
         ..PARAMETERS
     };
-    compare(&grid, None, &problem, parameters, &[1, 2]);
+    compare(&grid, None, &problem, parameters, &[1, 2], [false; 3]);
 
     // Averaged over the images where it is not halved
     let chosen = [Turn::mirror(1), Turn::diagonal([1, 2], false)];
@@ -257,6 +262,81 @@ fn a_quarter_of_a_mechanism_agrees_with_the_whole() {
         let [i, j, k] = place(grid.cells, cell);
         assert_eq!(*x, design[number(grid.cells, [i, 7 - j, k])]);
         assert_eq!(*x, design[number(grid.cells, [i, k, j])]);
+    }
+}
+
+/// The part of the first test with a load across it, and a mechanism whose actuator and effector move across a plane.
+#[test]
+fn a_half_agrees_with_the_whole_where_the_loads_are_reversed() {
+    let grid = grid([16, 8, 6], 1.0);
+    let mut inside = vec![[1.0; 8]; grid.cell_count()];
+    for (cell, shares) in inside.iter_mut().enumerate() {
+        let [_, j, k] = place(grid.cells, cell);
+        *shares = [(7.3 - (j as f32 + 0.5 - 4.0).abs() - k as f32).clamp(0.0, 1.0); 8];
+    }
+    let base = |conditions: &[Condition]| {
+        let mut problem = problem(&grid, conditions);
+        for (cell, _) in inside.iter().enumerate().filter(|(_, s)| s[0] > 0.0) {
+            if place(grid.cells, cell)[0] == 0 {
+                problem.face_springs.push(FaceSpring {
+                    cell,
+                    shape: [1.0 / 64.0; 36],
+                    stiffness: [f64::INFINITY, 40.0, 60.0],
+                });
+            }
+        }
+        problem
+    };
+    let across = Condition::Load {
+        blocks: block([16.0, 1.0, 0.0], [16.0, 7.0, 3.0]),
+        traction: [0.0, 0.4, 0.0],
+    };
+    let part = base(std::slice::from_ref(&across));
+    compare(&grid, Some(&inside), &part, PARAMETERS, &[1], [false, true, false]);
+
+    let middle = || block([6.0, 3.0, 0.0], [10.0, 5.0, 0.0]);
+    let end = || block([16.0, 3.0, 0.0], [16.0, 5.0, 2.0]);
+    let spring = |blocks| Condition::Spring {
+        blocks,
+        stiffness: [0.0, 1.0, 0.0],
+    };
+    let output = Condition::Output {
+        blocks: end(),
+        direction: [0.0, -1.0, 0.0],
+    };
+    let input = Condition::Load {
+        blocks: middle(),
+        traction: [0.0, 0.4, 0.0],
+    };
+    let mechanism = base(&[input, output, spring(middle()), spring(end())]);
+    let parameters = Parameters {
+        most_compliance: Some(0.5),
+        ..PARAMETERS
+    };
+    compare(&grid, Some(&inside), &mechanism, parameters, &[1], [false, true, false]);
+}
+
+/// One axis with the same loads on both sides and one with reversed ones, whatever the unit and the mesh
+#[test]
+fn a_quarter_agrees_with_the_whole_where_the_loads_are_reversed_across_one_plane() {
+    for (n, size) in [(1, 1.0), (1, 1e-3), (2, 0.5)] {
+        let grid = grid([8 * n, 4 * n, 4 * n], size);
+        let at = |p: [f64; 3]| p.map(|x| x * n as f64 * size);
+        let load = Condition::Load {
+            blocks: block(at([8.0, 1.0, 0.0]), at([8.0, 3.0, 4.0])),
+            traction: [0.0, 0.0, -1.0],
+        };
+        let held = Condition::Fixed {
+            blocks: block([0.0; 3], at([0.0, 4.0, 4.0])),
+            components: [true; 3],
+        };
+        let parameters = Parameters {
+            filter_radius: 1.2 * n as f64 * size,
+            volume_fraction: 0.6,
+            ..PARAMETERS
+        };
+        let problem = problem(&grid, &[load, held]);
+        compare(&grid, None, &problem, parameters, &[1, 2], [false, false, true]);
     }
 }
 

@@ -9,6 +9,7 @@
 use super::coarsen::Coarsening;
 use super::elasticity::stored_row;
 use super::layout::{Lanes, Layout};
+use super::plane::Plane;
 use crate::job::{Context, JobError, try_vec};
 use crate::pool::{Parts, Pool};
 use crate::vector::{change, chebyshev, convert, dot, lanes, sum, to_single};
@@ -190,6 +191,53 @@ fn cycle(pool: &Pool, levels: &mut [Level], steps: &[Coarsening], b: &[f32]) {
     level.smooth(pool, b, false, false);
 }
 
+/// The factors for a single layer of cells. They stay the same during a whole optimization.
+struct Direct {
+    plane: Plane,
+    factorized: bool,
+    b: Vec<f32>,
+    x: Vec<f32>,
+}
+
+impl Direct {
+    fn new(layout: Layout, weights: &[f64]) -> Option<Self> {
+        let nx = layout.cells[0];
+        let row = stored_row(&layout);
+        Some(Self {
+            plane: Plane::new(layout, 1, |cell| weights[cell / nx * row + cell % nx] > 0.0)?,
+            factorized: false,
+            b: try_vec(0.0, layout.len).ok()?,
+            x: try_vec(0.0, layout.len).ok()?,
+        })
+    }
+
+    fn factorize(
+        &mut self,
+        cx: &Context<'_>,
+        layout: &Layout,
+        eigen: &[f64; 8],
+        weights: &[f64],
+    ) -> Result<bool, JobError> {
+        let mut full = [0.0; 16];
+        for corner in 0..8 {
+            let mut v = std::array::from_fn(|c| f64x4::splat(if c == corner { 1.0 } else { 0.0 }));
+            v = transform(v);
+            v.iter_mut()
+                .zip(eigen)
+                .for_each(|(v, eigen)| *v *= f64x4::splat(*eigen));
+            for (other, v) in transform(v).iter().enumerate() {
+                full[4 * (corner & 3) + (other & 3)] += v[0];
+            }
+        }
+        let (nx, row) = (layout.cells[0], stored_row(layout));
+        self.plane.factorize(cx, &|cell, matrix| {
+            let weight = weights[cell / nx * row + cell % nx];
+            matrix.iter_mut().zip(full).for_each(|(to, x)| *to = weight * x);
+            true
+        })
+    }
+}
+
 pub struct Filter {
     layout: Layout,
     eigen: [f64; 8],
@@ -202,6 +250,8 @@ pub struct Filter {
     /// Empty when the diagonal preconditions alone.
     levels: Vec<Level>,
     steps: Vec<Coarsening>,
+    /// For a single layer of cells
+    direct: Option<Direct>,
     b: Vec<f64>,
     r: Vec<f64>,
     z: Vec<f64>,
@@ -264,6 +314,7 @@ impl Filter {
         let vector = || try_vec(0.0, layout.len);
         let diagonal = eigen.iter().sum::<f64>();
         let inverse = inverse_diagonal(&layout, |cell| diagonal * weights[cell])?;
+        let direct = Direct::new(layout, &weights);
         Ok(Self {
             layout,
             eigen,
@@ -273,6 +324,7 @@ impl Filter {
             inverse,
             levels,
             steps,
+            direct,
             b: vector()?,
             r: vector()?,
             z: vector()?,
@@ -326,11 +378,22 @@ impl Filter {
         });
     }
 
+    #[cfg(test)]
+    pub fn forget_factors(&mut self, really: bool) {
+        self.direct.take_if(|_| really);
+    }
+
     pub fn right_hand_side(&mut self) -> &mut [f64] {
         &mut self.b
     }
 
     fn precondition(&mut self, pool: &Pool) {
+        if let Some(Direct { plane, b, x, .. }) = &mut self.direct {
+            let size = to_single(pool, [&self.r], [b]);
+            plane.solve(pool, [b], [x]);
+            convert(pool, [x], [&mut self.z], |x| f64::from(x) * size);
+            return;
+        }
         if self.levels.is_empty() {
             let (r, inverse) = (&self.r, &self.inverse);
             change(pool, [&mut self.z], |piece, [z]| {
@@ -351,6 +414,18 @@ impl Filter {
     /// of iterations.
     pub fn solve(&mut self, cx: &Context<'_>, x: &mut [f64]) -> Result<usize, JobError> {
         let pool = cx.pool;
+        if let Some(direct) = &mut self.direct {
+            // Every cell takes the mean of both planes, so that alone counts.
+            direct.plane.level(&mut self.b);
+            direct.factorized = direct.factorized || direct.factorize(cx, &self.layout, &self.eigen, &self.weights)?;
+            if !direct.factorized {
+                self.direct = None;
+            }
+        }
+        if self.direct.is_some() {
+            // Nearly exact, so a start would not save a step.
+            x.fill(0.0);
+        }
         let size = |r: &[f64], inverse: &[f64]| {
             sum(pool, r.len(), |piece| {
                 let (r, inverse) = (&r[piece.clone()], &inverse[piece]);
@@ -370,7 +445,7 @@ impl Filter {
             }
         });
         let mut rest = size(&self.r, &self.inverse);
-        let mut energy = 0.0;
+        let (mut energy, mut before) = (0.0, 0.0);
         for iteration in 0..LIMIT {
             cx.check_cancelled()?;
             if rest <= goal {
@@ -383,6 +458,14 @@ impl Filter {
                 return Ok(iteration);
             }
             self.precondition(pool);
+            if self.direct.is_some() && rest * (rest / before) <= 0.01 * goal {
+                // The next step will be as good as the last one was: `rest` is a square.
+                change(pool, [&mut *x], |piece, [x]| {
+                    x.iter_mut().zip(&self.z[piece]).for_each(|(x, z)| *x += z);
+                });
+                return Ok(iteration);
+            }
+            before = rest;
             let new = dot(pool, &self.r, &self.z);
             let beta = if iteration == 0 { 0.0 } else { new / energy };
             energy = new;

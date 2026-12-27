@@ -1082,7 +1082,7 @@ mod tests {
                 conservatism: None,
                 bending_modes: false,
             };
-            let mut on = Cubes::new(&grid, None, &problem, &parameters, [false; 3]).unwrap();
+            let mut on = Cubes::new(&grid, None, &problem, &parameters, [None; 3]).unwrap();
             let (pool, cancel) = (Pool::new(), CancelWord::new());
             let cx = Context {
                 pool: &pool,
@@ -1096,6 +1096,7 @@ mod tests {
                 density[(corner & 1) + nx * ((corner >> 1 & 1) + ny * (corner >> 2))] = -0.01;
             }
             on.set_density(&cx, &density).unwrap();
+            on.update_grids(&cx).unwrap();
 
             // The springs in series with the layer for the density at their point
             for (face, &cell) in on.held.faces.iter().zip(&numbers) {
