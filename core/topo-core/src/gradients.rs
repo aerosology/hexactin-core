@@ -7,7 +7,18 @@ use crate::vector::{change, dots, slices, slices_mut};
 /// Relative residual of the displacements, in the norm of the preconditioner.
 pub const TOLERANCE: f64 = 1e-8;
 /// Far more than a problem that is held properly needs, even at the highest contrast.
-const LIMIT: usize = 1000;
+pub const LIMIT: usize = 1000;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Preconditioner {
+    /// It needs a good start: the one in `x`, to which `r` belongs.
+    Rough,
+    /// It needs no start, as each answer has several more digits right.
+    NearlyExact,
+}
+
+/// With this much less left after a step, the next one is as good.
+const GREAT_STEP: f64 = 0.01;
 
 /// For K x = b, in `N` arrays each.
 pub struct Gradients<const N: usize> {
@@ -38,11 +49,14 @@ impl<const N: usize> Gradients<N> {
         })
     }
 
-    /// Improves `x`, once `b` and `r` are set. `multiply(p, q)` sets q = K p, and `precondition(r, z)` makes z an
-    /// approximate solution for r. Returns the number of iterations.
+    /// Improves `x`, once `b` is set, and for a [rough](Preconditioner) preconditioner `r` as well. `multiply(p, q)` sets
+    /// q = K p, and `precondition(r, z)` makes z an approximate solution for r. Returns the number of iterations; more
+    /// than `limit` are an error.
     pub fn solve(
         &mut self,
         cx: &Context<'_>,
+        kind: Preconditioner,
+        limit: usize,
         multiply: impl Fn(&[Vec<f64>; N], &mut [Vec<f64>; N]),
         mut precondition: impl FnMut(&[Vec<f64>; N], &mut [Vec<f64>; N]),
     ) -> Result<usize, JobError> {
@@ -55,14 +69,28 @@ impl<const N: usize> Gradients<N> {
             x.iter_mut().for_each(|x| x.fill(0.0));
             return Ok(0);
         }
-        precondition(r, z);
+        match kind {
+            Preconditioner::Rough => precondition(r, z),
+            Preconditioner::NearlyExact => {
+                x.iter_mut().for_each(|x| x.fill(0.0));
+                r.iter_mut().zip(b).for_each(|(r, b)| r.copy_from_slice(b));
+            }
+        }
         let mut energy = dot(r, z);
-        let mut beta = 0.0;
-        for iteration in 0..LIMIT {
+        let (mut beta, mut before) = (0.0, 0.0);
+        for iteration in 0..limit {
             cx.check_cancelled()?;
-            if dot(z, z).sqrt() <= goal {
+            let left = dot(z, z).sqrt();
+            if left <= goal {
                 return Ok(iteration);
             }
+            // z is about what x lacks, and lacks itself what the step before suggests.
+            let shrinks = left / before;
+            if kind == Preconditioner::NearlyExact && shrinks < GREAT_STEP && left * shrinks <= 0.1 * goal {
+                add(pool, 1.0, z, x);
+                return Ok(iteration);
+            }
+            before = left;
             change(pool, slices_mut(p), |piece, p| {
                 for (p, z) in p.into_iter().zip(&*z) {
                     p.iter_mut()
@@ -84,7 +112,7 @@ impl<const N: usize> Gradients<N> {
             beta = if beta > 0.0 { beta } else { 0.0 };
             energy = dot(r, z);
         }
-        Err(JobError::NotConverged { iterations: LIMIT })
+        Err(JobError::NotConverged { iterations: limit })
     }
 }
 
@@ -96,4 +124,37 @@ fn add<const N: usize>(pool: &Pool, factor: f64, x: &[Vec<f64>; N], to: &mut [Ve
                 .for_each(|(to, x)| *to += factor * x);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::job::CancelWord;
+    use crate::pool::NativePool;
+
+    #[test]
+    fn a_nearly_exact_preconditioner_ends_with_a_step_that_needs_no_check() {
+        let (pool, cancel) = (NativePool::new(1).unwrap(), CancelWord::new());
+        let cx = Context {
+            pool: &pool,
+            cancel: &cancel,
+            id: 1,
+        };
+        let stiffness = |i: usize| 1.0 + i as f64;
+        for (error, expected) in [(1e-5, 1), (1e-3, 2)] {
+            let mut on = Gradients::<1>::new(100).unwrap();
+            on.b[0].fill(1.0);
+            on.x[0].fill(f64::NAN);
+            let multiply = |p: &[Vec<f64>; 1], q: &mut [Vec<f64>; 1]| {
+                (0..100).for_each(|i| q[0][i] = stiffness(i) * p[0][i]);
+            };
+            let precondition = |r: &[Vec<f64>; 1], z: &mut [Vec<f64>; 1]| {
+                (0..100).for_each(|i| z[0][i] = r[0][i] / stiffness(i) * (1.0 + error * (i as f64).sin()));
+            };
+            let iterations = on.solve(&cx, Preconditioner::NearlyExact, 10, multiply, precondition);
+            assert_eq!(iterations.unwrap(), expected);
+            let wrong = (0..100).map(|i| (on.x[0][i] - 1.0 / stiffness(i)).abs());
+            assert!(wrong.fold(0.0, f64::max) < TOLERANCE);
+        }
+    }
 }

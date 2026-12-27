@@ -52,7 +52,7 @@ need `portable_simd`.
 core/topo-core/src/
   problem.rs        what is solved: material, nodal loads, fixed components, springs, zones, parameters
   discretization.rs the trait below
-  grid/             cubes: matrix-free operator, geometric multigrid, filter, cut cells, springs
+  grid/             cubes: matrix-free operator, geometric multigrid, filter, cut cells, springs; a direct solver for a single layer
   mesh/             free meshes: half-stored block matrix, algebraic multigrid
   gradients.rs      conjugate gradients, for the solver of both
   faces.rs          springs over faces and contacts, for both
@@ -71,6 +71,20 @@ update, boundary conditions and results. What it settles:
 - **Start vectors belong to the caller,** also those of the transposed filter, one for each quantity.
 - **Zones** are pinned at nodes all of whose cells lie in the zone. Only the discretization knows the neighbors: `nodes_inside`.
 - **Volume** is linear in the physical density, so `volume_shares` is value and derivative at once.
+
+**A single layer of cells** (`grid/plane.rs`, `grid/fronts.rs`) is what a plane problem is. Both planes of nodes then move alike along x and y and
+opposite along z, so one of them stands for both, with two or three unknowns per node.
+- Cholesky's method solves for it: a multifrontal factorization, in the order that comes from cutting the grid in halves again and again. It is in
+  single precision and preconditions the conjugate gradients, which so need two or three iterations up to the same tolerance.
+- The density filter does the same, with a matrix that stays the same during a run.
+- It is not a setting, as the result is the same up to the tolerance. The multigrid method, or the graphics card, takes over where the planes differ in
+  load, supports, density or share of the cells, where the matrix is not positive definite in single precision, where 30 iterations do not suffice, and
+  where the factors would need more than 1 GB.
+- Around a part, springs over a curved wall and forces on it differ by up to 0.1 % between the planes, as they are sums over points. Up to 1 % counts as the same.
+- Where every face apart from upright walls is held along z, the nodes hold that exactly (`is_held_along_z` in `place.rs`), which is plane strain. The
+  soft layer of a support over a face is missing then: Disk 2D is 1.3 % stiffer with 28,000 cells and 0.9 % with 230,400.
+- Measured in Chromium in the cloud with 3 threads, median time per iteration: Beam 2D 93 ms before, 37 ms now, 18 ms with the half that reversed
+  loads allow; Disk 2D by half 525 ms before (28,000 cells), 33 ms now.
 
 **Contacts** (`Problem::contacts`) are springs over pieces of a face that hold only where the part pushes on them: the head and nut of a bolt.
 The first steps of a job search which ones hold in the design it starts with; from then on each iteration sets them for the next one from
@@ -166,16 +180,20 @@ axes, three quarter turns, all through the middle of the bounding box.
   joins each with its image.
 - **In a box of cubes** without a part (`optimize` in `protocol.ts`) the loads and supports on the nodes are compared, and a mirror plane has to lie
   between two cells, so a plane problem has none across its only layer.
-- **A chosen symmetry is one of the design.** Where loads and supports share a mirror plane normal to an axis, `Optimization::on_symmetric_grid` computes
+- **Reversed loads.** Where a mirroring turns all loads into their opposite and keeps the supports, all displacements become their opposite as well, and the
+  energy stays: the design is as symmetric as with loads that stay (`Loads` in `symmetry.rs`). So a cantilever with a load across it has one plane more. Not
+  with a bolt, which only pushes. Of a mechanism, force and output both have to stay or both be reversed.
+- **A chosen symmetry is one of the design.** Where a mirroring normal to an axis keeps the supports and keeps or reverses the loads, `Optimization::on_symmetric_grid` computes
   half of the grid for each such plane, and the result is that of the whole grid up to the tolerance of the solver. In every other case the grid stays
   whole and the derivatives are averaged over the images before each update, which makes the design symmetric and nothing faster.
 - **A force of uncertain direction** shares no symmetry, because most of its directions are not symmetric: the grid stays whole.
 - **The core decides which of both,** each time a run starts. The page only says what is chosen.
 - **The grid** gets an even number of cells across a plane, so that the plane lies between cells, and equal numbers along axes that change places.
-- On a plane the component across it is fixed, loads, outputs, springs and shares count half, and the stress takes the mirrored cells into
+- On a plane the component across it is fixed, with reversed loads the two along it. Loads, outputs, springs and shares count half, and the stress takes the mirrored cells into
   account. Compliance, movement of an output, its limit on the compliance, and volume are those of the whole part.
 - Measured in the cloud with 4 threads, time per iteration: 1.9 to 2.3 times as fast with one plane and 3.2 to 4 times with two at 96³ cells; 1.8 times
   with one at 331,776 cells (Beam 3D) and 1.4 times at 41,472, where the ends of the shorter rows take up more of the time.
+  The second plane of Beam 3D, across which the load is reversed, makes it 2.3 times as fast again (3 threads in Chromium, 883 and 377 ms).
 - Density, stress and displacement leave the engine for the whole grid; only `DesignState.design` has the computed cells.
 
 ## Mesh continuation

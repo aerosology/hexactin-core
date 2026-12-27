@@ -145,11 +145,13 @@ test.describe('the core itself', () => {
   test('stops, goes on and cancels an optimization', async ({ page }) => {
     const seen = await page.evaluate(async () => {
       const engine = topo.client();
-      const first = (await engine.run(topo.beam)).result;
-      const half = (await engine.run(topo.beam, { onProgress: () => { engine.stop(); } })).result;
-      const { result: rest } = await engine.run({ kind: 'resume', maxIterations: 30 });
+      // Long enough that the stop arrives before the end.
+      const beam = { ...topo.beam, parameters: { ...topo.beam.parameters, maxIterations: 400 } };
+      const first = (await engine.run(beam)).result;
+      const half = (await engine.run(beam, { onProgress: () => { engine.stop(); } })).result;
+      const { result: rest } = await engine.run({ kind: 'resume', maxIterations: 400 });
       const abort = new AbortController();
-      const cancelled = topo.ending(engine.run(topo.beam, { signal: abort.signal }));
+      const cancelled = topo.ending(engine.run(beam, { signal: abort.signal }));
       const start = performance.now();
       abort.abort();
       return { half: half.ended, whole: [...first.state.design], rest: [...rest.state.design], code: await cancelled, ms: performance.now() - start };

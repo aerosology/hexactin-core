@@ -496,7 +496,7 @@ export type FindSymmetrySpec =
 
 export interface FindSymmetryResult {
   readonly kind: 'find-symmetry';
-  /** Of the shape; `loaded`: the loads and supports have it as well. Zones do not count. */
+  /** Of the shape; `loaded`: the supports have it as well, and the loads have it or are reversed by it. Zones do not count. */
   readonly found: readonly { readonly symmetry: Symmetry; readonly loaded: boolean }[];
 }
 

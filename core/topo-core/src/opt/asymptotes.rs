@@ -217,6 +217,10 @@ fn root(start: f64, mut at: impl FnMut(f64) -> (f64, f64)) -> f64 {
         }
         // Where nothing gives way, the slope is 0 and this ends at 0 or DEAREST.
         let newton = (x + value / slope.abs()).clamp(0.0, DEAREST);
+        // The value is a sum over all cells, whose rounding keeps the steps from becoming much shorter.
+        if (newton - x).abs() <= ROUNDING * x {
+            break;
+        }
         let next = if newton > low && newton < high && (newton - x).abs() <= 0.5 * last {
             newton
         } else {
@@ -232,6 +236,7 @@ fn root(start: f64, mut at: impl FnMut(f64) -> (f64, f64)) -> f64 {
 }
 const MOST_STEPS: usize = 200;
 const PRECISION: f64 = 1e-12;
+const ROUNDING: f64 = 1e-10;
 
 #[cfg(test)]
 mod tests {
@@ -291,6 +296,19 @@ mod tests {
         .unwrap();
         assert!(change <= 0.1 && design.iter().all(|x| *x == design[0]), "{design:?}");
         design[0]
+    }
+
+    #[test]
+    fn rounding_does_not_prolong_the_search() {
+        let mut calls = 0;
+        // A sum over many cells, which gets 0 nowhere
+        let found = root(1.3, |x| {
+            calls += 1;
+            let value = 2.0 / (x * x) - 1.0;
+            (value + 2e-11 * if value > 0.0 { 1.0 } else { -1.0 }, -4.0 / (x * x * x))
+        });
+        assert!((found - 2f64.sqrt()).abs() < 1e-9);
+        assert!(calls < 10, "{calls}");
     }
 
     #[test]

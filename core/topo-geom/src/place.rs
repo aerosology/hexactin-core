@@ -270,7 +270,43 @@ pub fn place(
         }
     }
     add_loads(&spread, &conditions, &shape, &mut problem, cx)?;
+    if grid.cells[2] == 1 && problem.contacts.is_empty() && is_held_along_z(&shape, &conditions) {
+        problem
+            .fixed
+            .iter_mut()
+            .skip(2)
+            .step_by(3)
+            .for_each(|held| *held = true);
+        problem
+            .face_springs
+            .iter_mut()
+            .for_each(|spring| spring.stiffness[2] = 0.0);
+        problem.face_springs.retain(|spring| spring.stiffness != [0.0; 3]);
+    }
     Ok(Placed { inside, problem })
+}
+
+/// The cosine of the angle to z below which a triangle counts as a part of an upright wall
+const UPRIGHT: f64 = 1e-6;
+
+/// Whether every face is held along z, apart from upright walls. Then nothing in a single layer of cells moves along z,
+/// which the nodes can hold exactly.
+fn is_held_along_z(shape: &Shape, conditions: &[Checked<'_>]) -> bool {
+    let mut held = vec![false; shape.triangles.len()];
+    for one in conditions {
+        if let (FaceCondition::Fixed { components, .. }, None) = (one.condition, &one.spot)
+            && components[2]
+        {
+            one.triangles.iter().for_each(|t| held[*t as usize] = true);
+        }
+    }
+    let upright = |[a, b, c]: [Vec3; 3]| {
+        let across = cross(sub(b, a), sub(c, a));
+        across[2].abs() <= UPRIGHT * length(across)
+    };
+    held.iter()
+        .zip(&shape.triangles)
+        .all(|(held, corners)| *held || upright(*corners))
 }
 
 fn held(components: [bool; 3]) -> [f64; 3] {

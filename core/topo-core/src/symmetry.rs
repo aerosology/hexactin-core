@@ -8,6 +8,24 @@ use crate::problem::{Contact, FaceSpring, Problem, Zone};
 /// Two values closer than this share of the largest one are the same: they are sums of the same numbers in another order.
 const SAME_VALUE: f64 = 1e-9;
 
+/// What a turn makes of the loads of a problem whose supports fall onto themselves. Either way the design may fall onto
+/// itself as well: with all loads reversed all displacements are, and the energy stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loads {
+    Kept,
+    Reversed,
+}
+
+impl Loads {
+    /// Of the image of a force, a displacement or a direction
+    pub fn of(self, image: [f64; 3]) -> [f64; 3] {
+        match self {
+            Self::Kept => image,
+            Self::Reversed => image.map(|x| -x),
+        }
+    }
+}
+
 /// A map of space that lays a box of cubes over itself and leaves its middle where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Turn {
@@ -82,35 +100,38 @@ impl Turn {
         })
     }
 
-    /// Whether the loads and supports on the nodes of a grid fall onto themselves. Zones do not count: each
-    /// is joined with its image. False with springs on faces, contacts or forces of uncertain direction.
-    pub fn keeps_loads(self, grid: &Grid, problem: &Problem) -> bool {
+    /// `None` if the loads or supports on the nodes of a grid do not fall onto themselves. Zones do not count: each
+    /// is joined with its image. Also `None` with springs on faces, contacts or forces of uncertain direction.
+    pub fn loads(self, grid: &Grid, problem: &Problem) -> Option<Loads> {
         let count = grid.cells.map(|c| c + 1);
         if !self.keeps_grid(grid)
             || !(problem.face_springs.is_empty() && problem.contacts.is_empty() && problem.turning.is_empty())
         {
-            return false;
+            return None;
         }
         let image = |node: usize| number(count, self.place(count, place(count, node)));
-        let same = |values: &[f64], turned: fn(Self, [f64; 3]) -> [f64; 3]| {
+        let same = |values: &[f64], turned: &dyn Fn([f64; 3]) -> [f64; 3]| {
             let near = SAME_VALUE * values.iter().fold(0.0, |most: f64, v| most.max(v.abs()));
             let values = values.as_chunks::<3>().0;
             values.iter().enumerate().all(|(node, value)| {
                 let there = values[image(node)];
-                turned(self, *value)
-                    .iter()
-                    .zip(there)
-                    .all(|(a, b)| (a - b).abs() <= near)
+                turned(*value).iter().zip(there).all(|(a, b)| (a - b).abs() <= near)
             })
         };
         let fixed = problem.fixed.as_chunks::<3>().0;
-        same(&problem.load, Self::vector)
-            && same(&problem.output, Self::vector)
-            && same(&problem.springs, Self::along_axes)
+        let held = same(&problem.springs, &|k| self.along_axes(k))
             && fixed
                 .iter()
                 .enumerate()
-                .all(|(node, held)| self.along_axes(*held) == fixed[image(node)])
+                .all(|(node, held)| self.along_axes(*held) == fixed[image(node)]);
+        let become_of = |loads: &Loads| {
+            let turned = |f| loads.of(self.vector(f));
+            same(&problem.load, &turned) && same(&problem.output, &turned)
+        };
+        [Loads::Kept, Loads::Reversed]
+            .into_iter()
+            .find(become_of)
+            .filter(|_| held)
     }
 
     pub fn keeps_grid(self, grid: &Grid) -> bool {
@@ -129,10 +150,12 @@ pub struct Symmetry {
     turns: Vec<Turn>,
     /// The axes along which only the half with the smaller coordinates is computed.
     halved: [bool; 3],
+    /// Those of them whose mirroring reverses the loads
+    reversed: [bool; 3],
 }
 
 impl Symmetry {
-    /// `halved` may hold only for a chosen mirroring that loads and supports share.
+    /// `halved` may hold only for a chosen mirroring that keeps the loads and supports.
     pub fn new(chosen: &[Turn], halved: [bool; 3]) -> Self {
         let mut turns = vec![Turn::SAME];
         let mut next = 0;
@@ -146,7 +169,16 @@ impl Symmetry {
             next += 1;
         }
         let halved = [0, 1, 2].map(|d| halved[d] && chosen.contains(&Turn::mirror(d)));
-        Self { turns, halved }
+        Self {
+            turns,
+            halved,
+            reversed: [false; 3],
+        }
+    }
+
+    /// The halved axes whose mirroring [reverses](Loads::Reversed) the loads
+    pub fn with_reversed(self, reversed: [bool; 3]) -> Self {
+        Self { reversed, ..self }
     }
 
     /// How often the whole has what is computed.
@@ -154,8 +186,22 @@ impl Symmetry {
         1 << self.halved.iter().filter(|h| **h).count()
     }
 
-    pub(crate) fn halved(&self) -> [bool; 3] {
-        self.halved
+    /// What lies beyond the end of the computed grid along each axis: nothing, or its image with these loads.
+    pub(crate) fn mirrored(&self) -> [Option<Loads>; 3] {
+        std::array::from_fn(|d| self.halved[d].then(|| self.loads(d)))
+    }
+
+    fn loads(&self, axis: usize) -> Loads {
+        if self.reversed[axis] {
+            Loads::Reversed
+        } else {
+            Loads::Kept
+        }
+    }
+
+    /// The displacement on the other side of a halved axis, as [`Symmetry::unfold`] needs it
+    pub fn displacement(&self, u: [f64; 3], axis: usize) -> [f64; 3] {
+        self.loads(axis).of(Turn::mirror(axis).vector(u))
     }
 
     pub fn is_halved(&self) -> bool {
@@ -204,7 +250,7 @@ impl Symmetry {
             ));
         }
         for axis in (0..3).filter(|d| self.halved[*d]) {
-            half = halve(&half, axis, inside, problem)?;
+            half = halve(&half, axis, self.loads(axis), inside, problem)?;
         }
         Ok(half)
     }
@@ -280,8 +326,14 @@ pub(crate) fn average(orbits: &[u32], values: &mut [f64]) -> Result<(), JobError
 }
 
 /// Leaves the half with the smaller coordinates along `axis`. On the plane between both, a node carries half of its load
-/// and cannot leave the plane.
-fn halve(grid: &Grid, axis: usize, inside: &mut Vec<[f32; 8]>, problem: &mut Problem) -> Result<Grid, JobError> {
+/// and cannot leave the plane; with reversed loads it cannot move within the plane.
+fn halve(
+    grid: &Grid,
+    axis: usize,
+    loads: Loads,
+    inside: &mut Vec<[f32; 8]>,
+    problem: &mut Problem,
+) -> Result<Grid, JobError> {
     let mut half = *grid;
     half.cells[axis] /= 2;
     let cells = half.cells;
@@ -309,7 +361,7 @@ fn halve(grid: &Grid, axis: usize, inside: &mut Vec<[f32; 8]>, problem: &mut Pro
         for (node, half) in half.iter_mut().enumerate() {
             let at = place(count, node);
             let (own, other) = (number(all, at), number(all, mirror.place(all, at)));
-            let images = mirror.vector(values[other]);
+            let images = loads.of(mirror.vector(values[other]));
             // On the plane both are the same node, of which this half has one half.
             let share = if at[axis] == cells[axis] { 0.25 } else { 0.5 };
             *half = std::array::from_fn(|c| share * (values[own][c] + images[c]));
@@ -325,7 +377,9 @@ fn halve(grid: &Grid, axis: usize, inside: &mut Vec<[f32; 8]>, problem: &mut Pro
         let on_plane = at[axis] == cells[axis];
         let own = number(all, at);
         *fixed = problem.fixed.as_chunks::<3>().0[own];
-        fixed[axis] |= on_plane;
+        for (c, fixed) in fixed.iter_mut().enumerate() {
+            *fixed |= on_plane && (c == axis) == (loads == Loads::Kept);
+        }
         if let Some(spring) = springs.get_mut(node) {
             let share = if on_plane { 0.5 } else { 1.0 };
             *spring = problem.springs.as_chunks::<3>().0[own].map(|k| share * k);

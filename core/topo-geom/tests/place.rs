@@ -6,11 +6,12 @@ mod support;
 use std::time::{Duration, Instant};
 use support::*;
 use topo_core::discretization::Grid;
-use topo_core::job::{CancelWord, Context, JobError};
+use topo_core::job::{CancelWord, Context, Job, JobError};
+use topo_core::opt::Optimization;
 use topo_core::pool::{NativePool, Pool};
-use topo_core::problem::{Aim, FaceSpring, Material, Problem, Zone};
+use topo_core::problem::{Aim, FaceSpring, Material, Parameters, Problem, Zone};
 use topo_geom::Surface;
-use topo_geom::place::{FaceCondition, Per, Placed, Plan, place, plan};
+use topo_geom::place::{FaceCondition, Per, Placed, Plan, Spot, place, plan};
 
 const STEEL: Material = Material {
     young: 210_000.0,
@@ -1287,5 +1288,87 @@ fn a_center_exactly_at_the_depth_belongs_to_the_zone() {
             .problem
             .zones;
         assert_eq!(zones.iter().filter(|z| **z == Zone::Solid).count(), 81 * layers);
+    }
+}
+
+/// Pulled along x between flat faces that hold it along z: (1 - ν²) σ / E is the strain, also at the first node.
+#[test]
+fn a_single_layer_between_held_faces_does_not_move_along_z() {
+    for (n, unit) in [(2, 1.0), (4, 1.0), (2, 1e-3)] {
+        let size = [4.0, 2.0, 1.0].map(|x| x * unit);
+        let surface = surface(&cuboid([0.0; 3], size, 1));
+        let grid = |layers: usize| Grid {
+            cells: [4 * n, 2 * n, layers],
+            size: [unit / n as f64, unit / n as f64, unit / layers as f64],
+            origin: [0.0; 3],
+        };
+        let side = |axis, sign| facing(&surface, Some(axis), sign);
+        let sides = [side(0, -1.0), side(1, -1.0), [side(2, -1.0), side(2, 1.0)].concat()];
+        let [mut x, y, z] = [0, 1, 2].map(|d| fixed(&sides[d], [d == 0, d == 1, d == 2]));
+        let force = FaceCondition::Force {
+            triangles: side(0, 1.0),
+            force: [1.0, 0.0, 0.0],
+            per: Per::Area,
+            aim: None,
+        };
+        let all = [x.clone(), y.clone(), z, force.clone()];
+        let held = placed(&surface, &grid(1), &all);
+        assert!(held.problem.fixed.chunks(3).all(|held| held == [false, false, true]));
+        assert!(
+            held.problem
+                .face_springs
+                .iter()
+                .all(|spring| spring.stiffness[2] == 0.0)
+        );
+        assert_eq!(held.problem.face_springs.len(), 6 * n);
+
+        let parameters = Parameters {
+            volume_fraction: 1.0,
+            penalty: 3.0,
+            epsilon: 1e-6,
+            filter_radius: unit,
+            move_limit: 0.1,
+            beta_interval: 50,
+            beta_max: 1.0,
+            max_iterations: 1,
+            tolerance: 1e-5,
+            most_compliance: None,
+            conservatism: None,
+            bending_modes: false,
+        };
+        let (young, poisson) = (STEEL.young, STEEL.poisson);
+        let mut job = Optimization::on_cut_grid(&grid(1), &held.inside, held.problem, parameters, None).unwrap();
+        let solid = with(|cx| {
+            job.step(cx).unwrap();
+            job.solid(cx, 0.0).unwrap().unwrap()
+        });
+        let u = solid.displacement.as_chunks::<3>().0;
+        let strain = (u[4 * n][0] - u[0][0]) / (4.0 * unit);
+        let exact = (1.0 - poisson * poisson) / young;
+        assert!((strain / exact - 1.0).abs() < 1e-4, "{n} {unit}: {strain} {exact}");
+
+        // Springs over the faces stay where something may move along z.
+        let one_face = fixed(&side(2, 1.0), [false, false, true]);
+        let spot = FaceCondition::Within {
+            spot: Spot {
+                center: [2.0 * unit, unit, unit],
+                radius: 0.6 * unit,
+            },
+            condition: Box::new(one_face.clone()),
+        };
+        let below = fixed(&side(2, -1.0), [false, false, true]);
+        if let FaceCondition::Fixed { components, .. } = &mut x {
+            components[2] = true;
+        }
+        for (layers, more) in [
+            (1, vec![one_face.clone()]),
+            (1, vec![below.clone(), spot]),
+            (2, vec![below, one_face]),
+        ] {
+            let conditions = [&[x.clone(), y.clone(), force.clone()], &more[..]].concat();
+            let problem = placed(&surface, &grid(layers), &conditions).problem;
+            assert!(!problem.fixed.contains(&true));
+            assert!(problem.face_springs.iter().any(|spring| spring.stiffness[2] > 0.0));
+        }
     }
 }

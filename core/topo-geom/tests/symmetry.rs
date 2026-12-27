@@ -116,8 +116,9 @@ fn a_part_is_compared_with_its_image_and_then_its_loads() {
         *aim = Some(Aim::Any);
     }
     assert_eq!(found(&surface, &uncertain), mirrors(ByPart, ByPart, ByPart));
-    // Along the normal of a plane a force is not symmetric about it.
-    assert_eq!(with_force([0.0, 0.0, 1.0]), mirrors(ByPart, ByAll, ByPart));
+    // Along the normal of a plane, its image is reversed.
+    assert_eq!(with_force([0.0, 0.0, 1.0]), mirrors(ByPart, ByAll, ByAll));
+    assert_eq!(with_force([0.0, 1.0, 0.5]), mirrors(ByPart, ByPart, ByPart));
 
     // A hole a little off on one side
     let off = moved(&surface, |[x, y, z]| [x + 0.002 * x * (40.0 - x), y, z]);
@@ -165,14 +166,21 @@ fn two_forces_can_be_the_images_of_each_other() {
     );
     let all_four = vec![out, back, pull(1, 4.0, [0.0, 1.0, 0.0]), pull(1, 0.0, [0.0, -1.0, 0.0])];
     assert_eq!(shared(all_four), [true; 5]);
-    // Four forces that twist the part: nothing mirrors them, a quarter turn does not change them.
+    // Four forces that twist the part: every mirror reverses them, a quarter turn does not change them.
     let twist = vec![
         pull(0, 4.0, [0.0, 1.0, 0.0]),
         pull(1, 4.0, [-1.0, 0.0, 0.0]),
         pull(0, 0.0, [0.0, -1.0, 0.0]),
         pull(1, 0.0, [1.0, 0.0, 0.0]),
     ];
-    assert_eq!(shared(twist), [false, false, false, false, true]);
+    assert_eq!(shared(twist.clone()), [true; 5]);
+    // One mirror reverses the first two and keeps the others.
+    let mixed = [
+        &twist[..],
+        &[pull(0, 4.0, [1.0, 0.0, 0.0]), pull(0, 0.0, [-1.0, 0.0, 0.0])],
+    ]
+    .concat();
+    assert_eq!(shared(mixed), [false; 5]);
     let corner = vec![pull(0, 4.0, [1.0, 0.0, 0.0]), pull(1, 4.0, [0.0, 1.0, 0.0])];
     assert_eq!(shared(corner), [false, false, true, false, false]);
 }
@@ -212,7 +220,22 @@ fn springs_bolts_and_zones_are_compared_as_well() {
     };
     let along = |direction| found(&surface, &[output(direction)]);
     assert_eq!(along([1.0, 0.0, 0.0]), mirrors(ByPart, ByAll, ByAll));
-    assert_eq!(along([0.0, 1.0, 0.0]), mirrors(ByPart, ByPart, ByAll));
+    assert_eq!(along([0.0, 1.0, 0.0]), mirrors(ByPart, ByAll, ByAll));
+    // A reversed force would lift the part off a bolt.
+    let force = FaceCondition::Force {
+        triangles: triangles.clone(),
+        force: [0.0, 1.0, 0.0],
+        per: Per::Total,
+        aim: None,
+    };
+    assert_eq!(
+        found(&surface, std::slice::from_ref(&force)),
+        mirrors(ByPart, ByAll, ByAll)
+    );
+    assert_eq!(
+        found(&surface, &[force, bolt([true, true], None)]),
+        mirrors(ByPart, ByPart, ByAll)
+    );
     // The solver mirrors a zone.
     let zone = FaceCondition::Zone {
         triangles,
@@ -390,17 +413,16 @@ fn a_box_is_compared_with_its_image_and_then_its_loads() {
         let (grid, problem) = cantilever(n, unit, traction, &[]);
         symmetries_of_box(&grid, &problem)
     };
-    let mut down = mirrors(ByPart, ByAll, ByPart);
+    // The load is reversed across z.
+    let mut down = mirrors(ByPart, ByAll, ByAll);
     // The ends are square, but the load is not as wide as high.
     (down[5], down[6], down[9]) = (ByPart, ByPart, ByPart);
     for (n, unit) in [(1, 1.0), (3, 1.0), (1, 1e-3), (2, 1000.0)] {
         assert_eq!(found(n, unit, [0.0, 0.0, -0.7]), down, "{n} {unit}");
     }
-    let mut along = down;
-    along[2] = ByAll;
-    assert_eq!(found(2, 1.0, [0.7, 0.0, 0.0]), along);
+    assert_eq!(found(2, 1.0, [0.7, 0.0, 0.0]), down);
     let mut slanting = down;
-    slanting[1] = ByPart;
+    (slanting[1], slanting[2]) = (ByPart, ByPart);
     assert_eq!(found(2, 1.0, [0.0, 0.1, -0.7]), slanting);
 }
 
@@ -432,23 +454,28 @@ fn a_support_a_spring_or_an_output_on_one_side_breaks_the_symmetry_of_a_box() {
 
 #[test]
 fn a_box_is_halved_only_between_cells_and_where_its_loads_allow() {
-    let (mut grid, problem) = cantilever(1, 1.0, [0.0, 0.0, -1.0], &[]);
+    let (mut grid, mut problem) = cantilever(1, 1.0, [0.0, 0.0, -1.0], &[]);
     let computed = |turn| symmetry_of_box(&grid, &problem, &[turn]).unwrap().computed(grid.cells);
     assert_eq!(computed(Turn::mirror(1)), [8, 2, 4]);
-    assert_eq!(computed(Turn::mirror(2)), [8, 4, 4]);
-    let refused = |grid: &Grid, turn| symmetry_of_box(grid, &problem, &[turn]).is_err();
-    assert!(refused(&grid, Turn::quarter(2)));
+    assert_eq!(computed(Turn::mirror(2)), [8, 4, 2]);
+    assert_eq!(computed(Turn::mirror(0)), [8, 4, 4]);
+    assert!(symmetry_of_box(&grid, &problem, &[Turn::quarter(2)]).is_err());
     grid.cells[1] = 3;
+    problem = grid.problem(problem.material, &[]).unwrap();
     assert_eq!(symmetries_of_box(&grid, &problem)[1], No);
-    assert!(refused(&grid, Turn::mirror(1)));
+    assert!(symmetry_of_box(&grid, &problem, &[Turn::mirror(1)]).is_err());
 }
 
 #[test]
-fn half_of_a_box_agrees_with_the_whole() {
+fn half_and_quarter_of_a_box_agree_with_the_whole() {
+    let parameters = Parameters {
+        volume_fraction: 0.6,
+        ..PARAMETERS
+    };
     let (grid, problem) = cantilever(3, 1.0, [0.0, 0.0, -1.0], &[]);
     let run = |chosen: &[Turn]| {
         with(|cx| {
-            let mut stage = Stage::of_box(&grid, problem.clone(), chosen, PARAMETERS, None).unwrap();
+            let mut stage = Stage::of_box(&grid, problem.clone(), chosen, parameters, None).unwrap();
             let Stage::Running(run) = &mut stage else {
                 panic!("a box needs no steps before its first iteration")
             };
@@ -456,16 +483,28 @@ fn half_of_a_box_agrees_with_the_whole() {
             let mut shown = vec![0.0; run.nodes()];
             let physical = run.job().physical().as_chunks::<1>().0;
             run.read(physical, shown.as_chunks_mut::<1>().0).unwrap();
+            let solid = run.job_mut().solid(cx, 0.3).unwrap().unwrap();
+            let mut moved = vec![0.0; 3 * run.nodes()];
+            run.read(solid.displacement.as_chunks::<3>().0, moved.as_chunks_mut::<3>().0)
+                .unwrap();
             (
                 run.job().last().unwrap().compliance,
                 shown,
                 run.job().state().design.len(),
+                moved,
             )
         })
     };
-    let (half, whole) = (run(&[Turn::mirror(1)]), run(&[]));
-    assert_eq!((half.2, whole.2), (grid.cell_count() / 2, grid.cell_count()));
-    assert!((half.0 / whole.0 - 1.0).abs() < 1e-6);
-    assert_eq!((half.1.len(), whole.1.len()), (grid.node_count(), grid.node_count()));
-    assert!(half.1.iter().zip(&whole.1).all(|(a, b)| (a - b).abs() < 1e-4));
+    let whole = run(&[]);
+    assert_eq!((whole.1.len(), whole.2), (grid.node_count(), grid.cell_count()));
+    let most = whole.3.iter().fold(0.0, |most: f32, u| most.max(u.abs()));
+    // The load is the same on both sides of the first and reversed across the second.
+    let (y, z) = (Turn::mirror(1), Turn::mirror(2));
+    for (chosen, share) in [(&[y][..], 2), (&[z], 2), (&[y, z], 4)] {
+        let half = run(chosen);
+        assert_eq!((half.1.len(), half.2), (grid.node_count(), grid.cell_count() / share));
+        assert!((half.0 / whole.0 - 1.0).abs() < 1e-6);
+        assert!(half.1.iter().zip(&whole.1).all(|(a, b)| (a - b).abs() < 1e-4));
+        assert!(half.3.iter().zip(&whole.3).all(|(a, b)| (a - b).abs() < 1e-4 * most));
+    }
 }

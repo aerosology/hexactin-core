@@ -71,7 +71,7 @@ fn cubes(grid: &Grid, fixed: Vec<bool>, change: impl FnOnce(&mut Parameters)) ->
     };
     let mut parameters = PARAMETERS;
     change(&mut parameters);
-    Cubes::new(grid, None, &problem, &parameters, [false; 3]).unwrap()
+    Cubes::new(grid, None, &problem, &parameters, [None; 3]).unwrap()
 }
 
 fn free(grid: &Grid) -> Cubes {
@@ -185,6 +185,7 @@ fn the_operator_and_the_preconditioner_are_symmetric() {
         with_threads(2, |cx| {
             let mut on = cubes(&grid, clamped(&grid), |_| ());
             on.set_density(cx, &noise(grid.node_count(), 1)).unwrap();
+            on.update_grids(cx).unwrap();
             let (a, b) = (noise(3 * grid.node_count(), 2), noise(3 * grid.node_count(), 3));
             let (ab, ba) = (dot(&a, &forces(&on, cx, &b)), dot(&b, &forces(&on, cx, &a)));
             assert!((ab / ba - 1.0).abs() < 1e-13, "{grid:?}");
@@ -477,4 +478,175 @@ fn a_broken_graphics_card_does_not_change_the_solution() {
         let u = solve(Some(Broken { fails_at, asked: 0 }));
         assert!(largest_difference(&u, &right) < 1e-7 * size, "{fails_at}");
     }
+}
+
+/// A cantilever in one layer of cells with a hole that cuts them, held at its nodes or over its end, on springs below.
+struct Layered {
+    grid: Grid,
+    inside: Vec<[f32; 8]>,
+    problem: Problem,
+}
+
+fn layered(unit: f64, flat: bool, over_faces: bool) -> Layered {
+    let cells = [90, 70, 1];
+    let grid = grid(cells, [0.5 * unit, 0.5 * unit, 0.7 * unit]);
+    let material = Material {
+        young: YOUNG,
+        poisson: POISSON,
+    };
+    let mut problem = Problem::new(material, grid.cell_count(), grid.node_count()).unwrap();
+    problem.springs = vec![0.0; 3 * grid.node_count()];
+    for node in 0..grid.node_count() {
+        let [x, y, z] = place(&grid, node).map(|x| x / unit);
+        let node = 3 * node;
+        problem.fixed[node + 2] = flat;
+        if x == 0.0 && !over_faces {
+            problem.fixed[node..node + 3].fill(true);
+        }
+        if x == 45.0 {
+            problem.load[node] = 0.2;
+            problem.load[node + 1] = -1.0;
+            problem.load[node + 2] = if z == 0.0 { -0.1 } else { 0.1 };
+        }
+        if y == 0.0 {
+            problem.springs[node + 1] = 0.01 * YOUNG * unit;
+        }
+    }
+    let mut inside = vec![[1.0; 8]; grid.cell_count()];
+    for (cell, shares) in inside.iter_mut().enumerate() {
+        let [i, j, _] = crate::discretization::place(cells, cell);
+        for (eighth, share) in shares.iter_mut().enumerate() {
+            let x = 0.5 * i as f64 + 0.125 + 0.25 * (eighth & 1) as f64 - 20.0;
+            let y = 0.5 * j as f64 + 0.125 + 0.25 * (eighth >> 1 & 1) as f64 - 15.0;
+            *share = (4.0 * (x.hypot(y) - 6.0)).clamp(0.0, 1.0) as f32;
+        }
+        if i == 0 && over_faces {
+            // Halfway into the cell
+            let along = |a: usize, b: usize, d: usize| if a >> d & 1 == b >> d & 1 { 1.0 / 3.0 } else { 1.0 / 6.0 };
+            let matrix = |(a, b)| 0.25 * 0.35 * unit * unit * along(a, b, 1) * along(a, b, 2);
+            problem.face_springs.push(crate::problem::FaceSpring {
+                cell,
+                shape: crate::problem::PAIRS.map(matrix),
+                stiffness: [f64::INFINITY, f64::INFINITY, 30.0 / unit],
+            });
+        }
+    }
+    Layered { grid, inside, problem }
+}
+
+impl Layered {
+    fn cubes(&self, unit: f64, penalty: f64) -> Cubes {
+        let parameters = Parameters {
+            penalty,
+            filter_radius: 1.3 * unit,
+            ..PARAMETERS
+        };
+        Cubes::new(&self.grid, Some(&self.inside), &self.problem, &parameters, [None; 3]).unwrap()
+    }
+
+    /// Void in many places, and the same on both planes
+    fn density(&self) -> Vec<f64> {
+        let plane = self.grid.node_count() / 2;
+        let all = noise(plane, 5).into_iter().map(|x| (2.0 * x - 0.8).clamp(0.0, 1.0));
+        all.clone().chain(all).collect()
+    }
+}
+
+#[test]
+fn a_single_layer_is_solved_directly_and_as_exactly() {
+    for (unit, flat, over_faces, penalty) in [
+        (1.0, false, false, 3.0),
+        (1.0, true, false, 2.5),
+        (1.0, false, true, 3.0),
+        (1e-3, true, true, 3.0),
+    ] {
+        let case = layered(unit, flat, over_faces);
+        let solve = |threads: usize, directly: bool| {
+            with_threads(threads, |cx| {
+                let mut on = case.cubes(unit, penalty);
+                on.sheet.take_if(|_| !directly);
+                let mut solve = |density: &[f64]| {
+                    on.set_density(cx, density).unwrap();
+                    let mut u = vec![0.0; case.problem.load.len()];
+                    let iterations = on.solve(cx, &case.problem.load, &mut u).unwrap();
+                    assert!(on.on_grids != directly);
+                    (iterations, u)
+                };
+                let density = case.density();
+                let first = solve(&density);
+                solve(&vec![1.0; density.len()]);
+                let again = solve(&density);
+                // The multigrid method goes on with its estimates of the eigenvalues.
+                assert!(if directly {
+                    again == first
+                } else {
+                    again.0 <= first.0 + 2
+                });
+                first
+            })
+        };
+        let ((few, one), (_, three), (many, other)) = (solve(1, true), solve(3, true), solve(3, false));
+        assert!(one == three, "threads change the result");
+        assert!(few <= 5 && many > 8, "{few} {many}");
+        let most = largest_difference(&one, &vec![0.0; one.len()]);
+        let difference = largest_difference(&one, &other) / most;
+        assert!(difference < 2e-7, "{unit} {flat} {over_faces}: {difference}");
+    }
+}
+
+/// A load across the layer, a spring on one plane, a density or a cell that differ between the planes: one plane cannot
+/// stand for both.
+#[test]
+fn a_layer_whose_planes_move_differently_is_solved_as_a_whole() {
+    let spoilers: [fn(&mut Layered, &mut Vec<f64>); 4] = [
+        |case, _| {
+            let last = case.problem.load.len() - 1;
+            case.problem.load[last] += 1e-3;
+        },
+        |case, _| case.problem.springs[3 * 40 + 1] *= 1.1,
+        |_, density| density[70] += 1e-3,
+        |case, _| case.inside[89][0] = 0.9,
+    ];
+    for (n, spoil) in spoilers.into_iter().enumerate() {
+        let mut case = layered(1.0, false, false);
+        let mut density = case.density();
+        spoil(&mut case, &mut density);
+        with_threads(3, |cx| {
+            let solve = |directly: bool| {
+                let mut on = case.cubes(1.0, 3.0);
+                on.sheet.take_if(|_| !directly);
+                on.set_density(cx, &density).unwrap();
+                let mut u = vec![0.0; case.problem.load.len()];
+                on.solve(cx, &case.problem.load, &mut u).unwrap();
+                assert!(on.on_grids, "{n}");
+                u
+            };
+            assert!(solve(true) == solve(false), "{n}");
+        });
+    }
+}
+
+#[test]
+fn a_filter_of_a_single_layer_is_solved_directly_and_as_exactly() {
+    let case = layered(1.0, false, false);
+    with_threads(2, |cx| {
+        let solve = |directly: bool| {
+            let Cubes { mut filter, shares, .. } = case.cubes(1.0, 3.0);
+            // Also what differs between the planes, as derivatives do; 0 for nodes without a cell
+            let of_part = shares.iter().zip(noise(shares.len(), 3));
+            let node: Vec<f64> = of_part.map(|(share, x)| if *share > 0.0 { x } else { 0.0 }).collect();
+            filter.forget_factors(!directly);
+            let layout = Layout::new(case.grid.cells);
+            layout.gather(cx.pool, 1, 0, 1.0, &node, filter.right_hand_side());
+            let mut x = vec![0.0; layout.len];
+            let iterations = filter.solve(cx, &mut x).unwrap();
+            let mut cell = vec![0.0; case.grid.cell_count()];
+            filter.spread(cx.pool, &x, &mut cell);
+            (iterations, cell)
+        };
+        let ((few, direct), (many, other)) = (solve(true), solve(false));
+        assert!(few <= 4 && many > few, "{few} {many}");
+        let most = largest_difference(&other, &vec![0.0; other.len()]);
+        assert!(largest_difference(&direct, &other) < 1e-7 * most);
+    });
 }

@@ -3,25 +3,29 @@
 mod coarsen;
 mod elasticity;
 mod filter;
+mod fronts;
 mod layout;
 mod multigrid;
+mod plane;
 #[cfg(test)]
 mod tests;
 
 use crate::accelerator::{Accelerator, System, Weights};
 use crate::discretization::{Discretization, Grid, VOID, number, place, stiffness_above};
 use crate::faces::{Face, Layers, Place};
-use crate::gradients::{Gradients, TOLERANCE};
+use crate::gradients::{Gradients, LIMIT, Preconditioner, TOLERANCE};
 use crate::job::{Context, JobError, room_for, try_vec};
 use crate::math;
 use crate::pool::Pool;
 use crate::problem::{Parameters, Problem};
 use crate::stress::Fit;
+use crate::symmetry::Loads;
 use crate::vector::{change, change_by, convert, slices, slices_mut, to_single};
 use elasticity::{Density, Elasticity, FAR, NEAR, arrange, slopes, stored_row};
 use filter::Filter;
 use layout::{Field, Layout};
 use multigrid::{Estimate, Held, Multigrid, field};
+use plane::Sheet;
 use std::simd::f64x4;
 use std::sync::Arc;
 
@@ -39,7 +43,13 @@ pub struct Cubes {
     elasticity: Elasticity<f64x4>,
     density: Density<f64>,
     density32: Density<f32>,
+    /// For a single layer of cells whose two planes of nodes move alike
+    sheet: Option<Sheet>,
+    /// Whether `sheet` can solve for the current density; `None` before the first try.
+    on_sheet: Option<bool>,
     multigrid: Multigrid,
+    /// It and the graphics card have the current density.
+    on_grids: bool,
     /// Those of the multigrid method for the design, while it has the solid part.
     estimates: Option<Vec<Estimate>>,
     held: Held<f64>,
@@ -47,8 +57,8 @@ pub struct Cubes {
     filter: Filter,
     filtered: Vec<f64>,
     shares: Vec<f64>,
-    /// The axes at whose end the grid is mirrored: only half of the whole is computed.
-    mirrored: [bool; 3],
+    /// The axes at whose end the grid is mirrored, as only half of the whole is computed.
+    mirrored: [Option<Loads>; 3],
     gradients: Gradients<3>,
     r32: Field<f32>,
     accelerator: Option<Accelerated>,
@@ -78,6 +88,8 @@ fn cell_at(layout: &Layout, place: usize) -> (usize, usize) {
 const REDUCTION: f64 = 1e-4;
 /// Three are usual.
 const ROUNDS: usize = 12;
+/// Iterations of a single layer of cells. Three are usual; with many more the coarser grids are faster.
+const MOST_ON_SHEET: usize = 30;
 
 impl Accelerated {
     fn new(device: Box<dyn Accelerator>, layout: &Layout, held: &Held<f64>) -> Result<Self, JobError> {
@@ -213,7 +225,7 @@ impl Cubes {
         inside: Option<&[[f32; 8]]>,
         problem: &Problem,
         parameters: &Parameters,
-        mirrored: [bool; 3],
+        mirrored: [Option<Loads>; 3],
     ) -> Result<Self, JobError> {
         let layout = Layout::new(grid.cells);
         let edge = grid.size.into_iter().fold(0.0, |a, b| if b > a { b } else { a });
@@ -288,6 +300,9 @@ impl Cubes {
                 stored: vec![],
                 inside: inside.clone(),
             },
+            sheet: Sheet::new(layout, size, poisson, &held, &inside),
+            on_sheet: None,
+            on_grids: false,
             multigrid: Multigrid::new(layout, size, poisson, parameters.epsilon, &held, &inside)?,
             estimates: None,
             held,
@@ -329,6 +344,12 @@ impl Cubes {
             convert(pool, [&self.density.stored], [&mut self.density32.stored], |x| x as f32);
         }
         self.layers.update(&mut self.held.faces, &self.density.nodal);
+        (self.on_sheet, self.on_grids) = (None, false);
+        Ok(())
+    }
+
+    fn update_grids(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
+        let layout = &self.layout;
         self.multigrid.update(cx, &self.density32, &self.held.faces)?;
         if let Some(accelerated) = &mut self.accelerator {
             accelerated.set_springs(layout, &self.held);
@@ -352,6 +373,7 @@ impl Cubes {
             };
             accelerated.ready = accelerated.device.set(&system);
         }
+        self.on_grids = true;
         Ok(())
     }
 
@@ -363,9 +385,48 @@ impl Cubes {
         Ok(to)
     }
 
+    /// Solves for `gradients.b`; `NotConverged` where one plane cannot stand for both.
+    fn solve_on_sheet(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
+        let pool = cx.pool;
+        let cannot = Err(JobError::NotConverged { iterations: 0 });
+        let Some(sheet) = self.sheet.as_mut().filter(|s| s.carries(&self.gradients.b)) else {
+            return cannot;
+        };
+        let on_sheet = match self.on_sheet {
+            Some(known) => known,
+            None => sheet.update(cx, &self.elasticity, &self.density, &self.held.faces)?,
+        };
+        self.on_sheet = Some(on_sheet);
+        if !on_sheet {
+            return cannot;
+        }
+        let multiply = |u: &Field<f64>, f: &mut Field<f64>| {
+            self.elasticity.apply(pool, &self.layout, &self.density, u, f);
+            self.held.apply(u, f);
+        };
+        self.gradients
+            .solve(cx, Preconditioner::NearlyExact, MOST_ON_SHEET, multiply, |r, z| {
+                let size = to_single(pool, slices(r), slices_mut(&mut self.r32));
+                let solution = sheet.solve(pool, &self.r32);
+                convert(pool, slices(solution), slices_mut(z), |z| f64::from(z) * size);
+            })
+    }
+
     /// Solves for `gradients.b` from the start vector in `gradients.x`. Returns the number of iterations.
     fn solve_padded(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
         let pool = cx.pool;
+        self.held.clear(&mut self.gradients.x);
+        self.held.clear(&mut self.gradients.b);
+        if self.sheet.is_some() {
+            match self.solve_on_sheet(cx) {
+                Err(JobError::NotConverged { iterations: 0 }) => {}
+                Err(JobError::NotConverged { .. }) => self.gradients.x.iter_mut().for_each(|x| x.fill(0.0)),
+                done => return done,
+            }
+        }
+        if !self.on_grids {
+            self.update_grids(cx)?;
+        }
         let multiply = |u: &Field<f64>, f: &mut Field<f64>| {
             self.elasticity.apply(pool, &self.layout, &self.density, u, f);
             self.held.apply(u, f);
@@ -379,19 +440,18 @@ impl Cubes {
             });
         };
         let Gradients { b, x, r, .. } = &mut self.gradients;
-        self.held.clear(x);
-        self.held.clear(b);
         residual(b, x, r);
         if let Some(accelerated) = self.accelerator.as_mut().filter(|a| a.ready)
             && let Some(iterations) = accelerated.solve(cx, &mut self.gradients, &mut self.r32, residual)?
         {
             return Ok(iterations);
         }
-        self.gradients.solve(cx, multiply, |r, z| {
-            let size = to_single(pool, slices(r), slices_mut(&mut self.r32));
-            let solution = self.multigrid.solve(pool, &self.density32, &self.r32);
-            convert(pool, slices(solution), slices_mut(z), |z| f64::from(z) * size);
-        })
+        self.gradients
+            .solve(cx, Preconditioner::Rough, LIMIT, multiply, |r, z| {
+                let size = to_single(pool, slices(r), slices_mut(&mut self.r32));
+                let solution = self.multigrid.solve(pool, &self.density32, &self.r32);
+                convert(pool, slices(solution), slices_mut(z), |z| f64::from(z) * size);
+            })
     }
 
     fn solve_filter(&mut self, cx: &Context<'_>, x: &mut [f64]) -> Result<(), JobError> {
@@ -584,8 +644,10 @@ impl Discretization for Cubes {
                 for side in 0..8 {
                     let mut cell: [usize; 3] = std::array::from_fn(|d| (at[d] + (side >> d & 1)).wrapping_sub(1));
                     // Beyond a mirror lies the image of the cell before it.
-                    let image: [bool; 3] = std::array::from_fn(|d| mirrored[d] && cell[d] == layout.cells[d]);
+                    let image: [bool; 3] = std::array::from_fn(|d| mirrored[d].is_some() && cell[d] == layout.cells[d]);
                     (0..3).filter(|d| image[*d]).for_each(|d| cell[d] -= 1);
+                    let reversed = (0..3).filter(|d| image[*d] && mirrored[*d] == Some(Loads::Reversed));
+                    let reversed = reversed.count() % 2 == 1;
                     if (0..3).any(|d| cell[d] >= layout.cells[d]) {
                         continue;
                     }
@@ -607,7 +669,11 @@ impl Discretization for Cubes {
                         });
                         for (a, slope) in slope.iter_mut().enumerate() {
                             for (b, slope) in slope.iter_mut().enumerate() {
-                                *slope = if image[a] == image[b] { *slope } else { -*slope };
+                                *slope = if (image[a] == image[b]) != reversed {
+                                    *slope
+                                } else {
+                                    -*slope
+                                };
                             }
                         }
                         fit.add(stiffness[q][lane], from, slope);

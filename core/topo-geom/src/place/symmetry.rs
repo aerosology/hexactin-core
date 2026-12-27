@@ -10,7 +10,7 @@ use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use topo_core::discretization::Grid;
 use topo_core::job::{Context, JobError};
 use topo_core::problem::Problem;
-use topo_core::symmetry::{Symmetry, Turn};
+use topo_core::symmetry::{Loads as Kind, Symmetry, Turn};
 
 /// Mirrored across the planes normal to x, y and z, across those between two axes (x = y, x = -y, then the same for y
 /// and z, and for z and x), and turned by 90° about x, y and z.
@@ -30,7 +30,7 @@ pub enum Allowed {
     No,
     /// The part falls onto itself, but its loads or supports do not.
     ByPart,
-    /// Loads and supports do as well. Zones do not count: the solver mirrors them.
+    /// Its supports do as well, and its loads do or are reversed. Zones do not count: the solver mirrors them.
     ByAll,
 }
 
@@ -62,7 +62,7 @@ pub fn symmetries(
     let mut all = [Allowed::No; 12];
     for (turn, allowed) in turns().into_iter().zip(&mut all) {
         if part.falls_onto(&part, turn, cx)? {
-            *allowed = if loads.fall_onto_themselves(turn, cx)? {
+            *allowed = if loads.after(turn, cx)?.is_some() {
                 Allowed::ByAll
             } else {
                 Allowed::ByPart
@@ -72,7 +72,7 @@ pub fn symmetries(
     Ok(all)
 }
 
-/// What the solver may make of the chosen turns: mirrorings that loads and supports share halve the grid.
+/// What the solver may make of the chosen turns: mirrorings that keep or reverse the loads halve the grid.
 pub fn symmetry(
     surface: &Surface,
     conditions: &[FaceCondition],
@@ -82,16 +82,21 @@ pub fn symmetry(
     let shape = Shape::new(surface, cx)?;
     let loads = Loads::new(surface, &shape, conditions, cx)?;
     let part = Pieces::new(&shape, None, cx)?;
-    let mut halved = [false; 3];
+    let mut image = [None; 3];
     for turn in chosen {
         if !part.falls_onto(&part, *turn, cx)? {
             return bad("the part does not have the symmetry that was chosen for its design");
         }
         if let Some(axis) = (0..3).find(|axis| *turn == Turn::mirror(*axis)) {
-            halved[axis] = loads.fall_onto_themselves(*turn, cx)?;
+            image[axis] = loads.after(*turn, cx)?;
         }
     }
-    Ok(Symmetry::new(chosen, halved))
+    Ok(halved(chosen, image))
+}
+
+fn halved(chosen: &[Turn], image: [Option<Kind>; 3]) -> Symmetry {
+    Symmetry::new(chosen, image.map(|loads| loads.is_some()))
+        .with_reversed(image.map(|loads| loads == Some(Kind::Reversed)))
 }
 
 /// Like [`symmetries`] for a box of cubes. A mirror plane has to lie between two of its cells.
@@ -100,7 +105,7 @@ pub fn symmetries_of_box(grid: &Grid, problem: &Problem) -> [Allowed; 12] {
         let lies_in_cells = (0..3).any(|d| turn == Turn::mirror(d) && !grid.cells[d].is_multiple_of(2));
         if lies_in_cells || !turn.keeps_grid(grid) {
             Allowed::No
-        } else if turn.keeps_loads(grid, problem) {
+        } else if turn.loads(grid, problem).is_some() {
             Allowed::ByAll
         } else {
             Allowed::ByPart
@@ -120,10 +125,11 @@ pub fn symmetry_of_box(grid: &Grid, problem: &Problem, chosen: &[Turn]) -> Resul
     if chosen.iter().any(|turn| of(*turn) == Allowed::No) {
         return bad("the grid does not have the symmetry that was chosen for its design");
     }
-    Ok(Symmetry::new(
-        chosen,
-        [0, 1, 2].map(|d| of(Turn::mirror(d)) == Allowed::ByAll),
-    ))
+    let image = |d| {
+        let mirror = Turn::mirror(d);
+        (of(mirror) == Allowed::ByAll).then(|| mirror.loads(grid, problem))?
+    };
+    Ok(halved(chosen, [0, 1, 2].map(image)))
 }
 
 /// The cells along each axis that a grid needs so that it falls onto itself, with a border between cells in the middle
@@ -268,13 +274,23 @@ impl<'a> Loads<'a> {
         Ok(Self(loads))
     }
 
+    /// What the turn makes of them; `None` if they and the supports do not fall onto themselves.
+    fn after(&self, turn: Turn, cx: &Context<'_>) -> Result<Option<Kind>, JobError> {
+        for kind in [Kind::Kept, Kind::Reversed] {
+            if self.fall_onto_themselves(turn, kind, cx)? {
+                return Ok(Some(kind));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether the image of each is another of them. Two that are the same count twice.
-    fn fall_onto_themselves(&self, turn: Turn, cx: &Context<'_>) -> Result<bool, JobError> {
+    fn fall_onto_themselves(&self, turn: Turn, kind: Kind, cx: &Context<'_>) -> Result<bool, JobError> {
         let mut left: Vec<_> = self.0.iter().collect();
         for one in &self.0 {
             let mut image = None;
             for (n, other) in left.iter().enumerate() {
-                if same_values(&one.condition, &other.condition, turn, &one.axes)
+                if same_values(&one.condition, &other.condition, turn, kind, &one.axes)
                     && one.spot_falls_onto(other, turn)
                     && one.pieces.falls_onto(&other.pieces, turn, cx)?
                 {
@@ -305,7 +321,8 @@ impl Load<'_> {
 }
 
 /// Whether `other` does what the image of `one` would do. `axes` are those of the holes of a bolt.
-fn same_values(one: &FaceCondition, other: &FaceCondition, turn: Turn, axes: &[usize]) -> bool {
+fn same_values(one: &FaceCondition, other: &FaceCondition, turn: Turn, kind: Kind, axes: &[usize]) -> bool {
+    let vector = |v| kind.of(turn.vector(v));
     use FaceCondition::{Bolt, Fixed, Force, Output, Spring};
     match (one, other) {
         (Fixed { components: a, .. }, Fixed { components: b, .. }) => turn.along_axes(*a) == *b,
@@ -323,8 +340,8 @@ fn same_values(one: &FaceCondition, other: &FaceCondition, turn: Turn, axes: &[u
                 aim: None,
                 ..
             },
-        ) => per == p && close(turn.vector(*a), *b),
-        (Output { direction: a, .. }, Output { direction: b, .. }) => close(turn.vector(*a), *b),
+        ) => per == p && close(vector(*a), *b),
+        (Output { direction: a, .. }, Output { direction: b, .. }) => close(vector(*a), *b),
         (
             Spring { stiffness: a, per, .. },
             Spring {
@@ -336,7 +353,7 @@ fn same_values(one: &FaceCondition, other: &FaceCondition, turn: Turn, axes: &[u
             Bolt {
                 head: h, ends: there, ..
             },
-        ) => {
+        ) if kind == Kind::Kept => {
             let image = |axis: &usize| {
                 let [low, high] = *ends;
                 if turn.axis(*axis).1 { [high, low] } else { [low, high] }
