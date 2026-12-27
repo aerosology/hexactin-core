@@ -51,6 +51,8 @@ pub struct Recalculated {
     pub displacement: Vec<Vec3>,
     /// The stress at the nodes of the grid of the result, 0 beyond the cells of the grid that the result reaches into
     pub in_grid: Vec<f32>,
+    /// The displacement there
+    pub moved_in_grid: Vec<[f32; 3]>,
     pub values: Values,
     /// With larger cells: the stress at the same points, and the rest. `None` if only one size follows the surface.
     pub larger: Option<(Vec<f64>, Values)>,
@@ -353,13 +355,16 @@ impl Recalculation {
         let displacement = nodes.map(|n| moved[n]).collect();
         let cells = volume.mesh.kinds.len();
         let mut in_grid = try_vec(0.0, self.grid.node_count())?;
-        Sampling::new(&surface, volume, &self.grid, cx)?
-            .read(solid.stress.as_chunks::<1>().0, in_grid.as_chunks_mut::<1>().0);
+        let mut moved_in_grid = try_vec([0.0; 3], self.grid.node_count())?;
+        let sampling = Sampling::new(&surface, volume, &self.grid, cx)?;
+        sampling.read(solid.stress.as_chunks::<1>().0, in_grid.as_chunks_mut::<1>().0);
+        sampling.read(moved, &mut moved_in_grid);
         self.done = Some(Recalculated {
             displacement,
             surface,
             stress,
             in_grid,
+            moved_in_grid,
             values: Values {
                 size: self.size_of(self.first),
                 cells,

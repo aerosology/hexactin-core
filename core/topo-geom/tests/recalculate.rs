@@ -122,7 +122,7 @@ fn neither_the_unit_nor_the_number_of_threads_matters() {
     let (part, conditions) = hollow(1.0);
     let one = recalculate(1, &part, &part, conditions.clone(), 0.5).unwrap();
     assert_eq!(one, recalculate(4, &part, &part, conditions, 0.5).unwrap());
-    let before = largest(&one.larger.unwrap().0);
+    let before = largest(&one.larger.as_ref().unwrap().0);
     for unit in [1e-3, 12_345.67] {
         let (part, conditions) = hollow(unit);
         // About as far off as in a file.
@@ -135,9 +135,16 @@ fn neither_the_unit_nor_the_number_of_threads_matters() {
         let other = recalculate(4, &result, &part, conditions, 0.5 * unit).unwrap();
         assert_eq!(other.values.cells, one.values.cells);
         close(largest(&other.stress), largest(&one.stress), 1e-3);
-        close(largest(&other.larger.unwrap().0), before, 1e-3);
+        close(largest(&other.larger.as_ref().unwrap().0), before, 1e-3);
         for (a, b) in other.in_grid.iter().zip(&one.in_grid) {
             assert!((a - b).abs() < 2e-2 * b.max(1.0), "{a} {b}");
+        }
+        let moved = [&one, &other].map(|of| of.moved_in_grid.as_flattened());
+        let farthest = moved[0].iter().fold(0.0, |a: f32, b| a.max(b.abs()));
+        assert!(farthest > 0.0);
+        // In the hollow a node takes over the nearest of several points equally near, less than a cell apart: 6e-2.
+        for (a, b) in moved[1].iter().zip(moved[0]) {
+            assert!((a / unit as f32 - b).abs() < 4e-2 * farthest, "{a} {b}");
         }
     }
 }
