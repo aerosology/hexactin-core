@@ -1,11 +1,12 @@
 //! Any closed part: cubes inside, and around them a layer of cells drawn onto the surface wherever the cubes make
 //! stairs. Holes get two rows.
 
+use super::ledges::{Ledge, ledges};
 use super::shapes::{Cylinder, Shapes, across};
 use super::skin::{Question, Skin};
 use super::smooth::{side_middle, side_normal, smooth};
 use super::voxels::Voxels;
-use super::{Cells, Sides, corners, normalized, tidy};
+use super::{Cells, Sides, corners, count, normalized, tidy};
 use crate::angle::{angle_of, cos, sin};
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use crate::{Faces, Surface};
@@ -13,17 +14,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI};
 use topo_core::job::{Context, JobError};
 
-/// Cells of the grid around the part, empty ones too
-const MOST_CELLS: f64 = 2e7;
 /// How deep the two rows around a hole reach into the cubes, in cells: the layer is drawn out from there.
 const ROWS: f64 = 0.6;
 
-/// `narrow` are the faces that the mesh leaves out.
+/// `narrow` are the faces that the mesh leaves out. With `rows` walls get straight rows over their whole height, also those
+/// with a slight draft or a ledge.
 pub fn mesh(
     surface: &Surface,
     faces: &Faces,
     shapes: &Shapes,
     narrow: &[bool],
+    rows: bool,
     size: f64,
     cx: &Context<'_>,
 ) -> Result<(Cells, Sides), JobError> {
@@ -39,7 +40,14 @@ pub fn mesh(
     for c in &mut shapes.cylinders {
         (c.axis, c.center) = (turn(c.axis), turn(c.center));
     }
-    let voxels = Voxels::new(surface, &shapes, size, MOST_CELLS, cx);
+    let ledges = if rows {
+        ledges(surface, faces, &shapes.widths, size)
+    } else {
+        vec![]
+    };
+    let mut narrow = narrow.to_vec();
+    ledges.iter().for_each(|l| narrow[l.face as usize] = false);
+    let voxels = Voxels::new(surface, faces, &narrow, &shapes, rows.then_some(&ledges), size, cx);
     cx.check_cancelled()?;
     let mut voxels = voxels.map_err(no)?;
     let holes: Vec<_> = shapes
@@ -50,22 +58,33 @@ pub fn mesh(
     voxels.widen(&holes, ROWS * size, size);
     let mut made = voxels.cells();
     drop(voxels);
-    let skin = Skin::new(surface, faces, narrow, size, cx)?;
+    let skin = Skin::new(surface, faces, &narrow, size, cx)?;
 
     let (outer, owner) = outer_sides(&made.cells);
     let mut sides = Sides {
-        faces: name(&made.points, &outer, &skin, size, cx)?,
+        faces: name(&made.points, &outer, &skin, &ledges, size, cx)?,
         corners: outer,
     };
-    let on = layered(&made.points, &sides, &owner, &skin, faces.areas.len(), size, cx);
+    let mut along = vec![false; faces.areas.len()];
+    for p in &shapes.planes {
+        along[p.face as usize] = p.normal.iter().any(|x| x.abs() > 1.0 - 1e-6);
+    }
+    let on = layered(&made.points, &sides, &owner, &skin, &along, size, cx);
     cx.check_cancelled()?;
-    extrude(&mut made, &mut sides, |face| on[face as usize], [0.6 * size, 0.0]);
+    extrude(&mut made, &mut sides, |face| on[face as usize], [0.6 * size, 0.0], None);
+    for ledge in &ledges {
+        for rows_left in (1..=count(ledge.width, size)).rev() {
+            let wall = Some((ledge, &skin, rows_left));
+            extrude(&mut made, &mut sides, |face| face == ledge.outer, [0.0; 2], wall);
+        }
+    }
     let round: BTreeSet<u32> = holes.iter().map(|(c, _)| c.face).collect();
     extrude(
         &mut made,
         &mut sides,
         |face| round.contains(&face),
         [0.3 * size, 0.3 * size],
+        None,
     );
     smooth(&mut made, &sides, &skin, size, cx)?;
     for p in &mut made.points {
@@ -214,6 +233,7 @@ fn name(
     points: &[Vec3],
     sides: &[[u32; 4]],
     skin: &Skin<'_>,
+    ledges: &[Ledge],
     size: f64,
     cx: &Context<'_>,
 ) -> Result<Vec<u32>, JobError> {
@@ -236,7 +256,19 @@ fn name(
         .ask(&questions, cx)
         .iter()
         .zip(&questions)
-        .map(|(a, q)| a.off / size + FACING * (1.0 - dot(a.normal, q.normal)))
+        .map(|(a, q)| {
+            let mut off = a.off / size;
+            for l in ledges {
+                // Each wall stays on its side of the ledge between them, and the row to the outer one is still missing.
+                let beyond = (q.place[2] - l.at) * l.way > 0.0;
+                if q.face == l.outer && !beyond && q.normal[2].abs() < 0.5 {
+                    off = (off - l.width / size).max(0.0);
+                } else if q.face == l.face || q.face == if beyond { l.outer } else { l.inner } {
+                    off += 3.0;
+                }
+            }
+            off + FACING * (1.0 - dot(a.normal, q.normal))
+        })
         .collect();
     let mut neighbors = vec![vec![]; sides.len()];
     for Edge { sides: [a, b], .. } in edges(sides) {
@@ -268,13 +300,14 @@ fn name(
     Ok(names)
 }
 
-/// Faces that get a layer: those where a cube has two sides on them, and what they run into without an outer edge.
+/// Faces that get a layer: those where a cube has two sides on them, never one `along` the cubes, and what they run into
+/// without an outer edge.
 fn layered(
     points: &[Vec3],
     sides: &Sides,
     owner: &[u32],
     skin: &Skin<'_>,
-    faces: usize,
+    along: &[bool],
     size: f64,
     cx: &Context<'_>,
 ) -> Vec<bool> {
@@ -282,10 +315,11 @@ fn layered(
     const SMOOTH: f64 = 0.766;
     /// Share of the edge between two faces that has to be so.
     const MUCH: f64 = 0.3;
-    let mut on = vec![false; faces];
+    let mut on = vec![false; along.len()];
     let mut pairs: Vec<(u32, u32)> = owner.iter().copied().zip(sides.faces.iter().copied()).collect();
     pairs.sort_unstable();
-    for pair in pairs.windows(2).filter(|p| p[0] == p[1]) {
+    // On a face along the cubes two such sides are only a name gone wrong at its rim.
+    for pair in pairs.windows(2).filter(|p| p[0] == p[1] && !along[p[0].1 as usize]) {
         on[pair[0].1 as usize] = true;
     }
     let between: Vec<Edge> = edges(&sides.corners)
@@ -333,7 +367,16 @@ fn layered(
 
 /// Puts a layer of cells on the sides whose faces are `on`: their points move inwards by the first of `shift`, the new
 /// ones lie outwards by the second.
-fn extrude(made: &mut Cells, sides: &mut Sides, on: impl Fn(u32) -> bool, shift: [f64; 2]) {
+///
+/// At a ledge the new points lie towards its outer wall instead, with room for that many rows, and the new sides beside
+/// its inner wall lie on it.
+fn extrude(
+    made: &mut Cells,
+    sides: &mut Sides,
+    on: impl Fn(u32) -> bool,
+    shift: [f64; 2],
+    ledge: Option<(&Ledge, &Skin<'_>, usize)>,
+) {
     let covered: Vec<bool> = sides.faces.iter().map(|f| on(*f)).collect();
     let mut normals = vec![[0.0; 3]; made.points.len()];
     for (side, _) in sides.corners.iter().zip(&covered).filter(|(_, on)| **on) {
@@ -354,7 +397,17 @@ fn extrude(made: &mut Cells, sides: &mut Sides, on: impl Fn(u32) -> bool, shift:
             above[p] = made.points.len() as u32;
             let (at, sum) = (made.points[p], normals[p]);
             let normal = scale(sum, 1.0 / length(sum).max(1e-30));
-            made.points.push(add(at, scale(normal, shift[1])));
+            made.points.push(match ledge {
+                Some((ledge, skin, rows)) => {
+                    let wall = skin.answer(Question {
+                        place: at,
+                        face: ledge.outer,
+                        normal,
+                    });
+                    add(at, scale(sub(wall.place, at), 1.0 / rows as f64))
+                }
+                None => add(at, scale(normal, shift[1])),
+            });
             made.points[p] = sub(at, scale(normal, shift[0]));
         }
     }
@@ -376,6 +429,8 @@ fn extrude(made: &mut Cells, sides: &mut Sides, on: impl Fn(u32) -> bool, shift:
             _ => continue,
         };
         sides.corners.push([a, b, above[b as usize], above[a as usize]]);
-        sides.faces.push(sides.faces[beside as usize]);
+        let beside = sides.faces[beside as usize];
+        let on_ledge = ledge.filter(|(l, ..)| l.inner == beside);
+        sides.faces.push(on_ledge.map_or(beside, |(l, ..)| l.face));
     }
 }

@@ -227,6 +227,73 @@ fn a_hole_has_even_rows_around_it() {
     assert!(off[2 * count - 1] - off[count] < 0.3 && off[count] > 0.6, "{off:?}");
 }
 
+/// A wall with a slight draft under a brim, around a hole. `by` scales it.
+fn hat(by: f64) -> Part {
+    let wall = [
+        [4.0, 0.0],
+        [15.0, 0.0],
+        [16.0, 8.0],
+        [18.0, 8.0],
+        [18.0, 10.0],
+        [4.0, 10.0],
+    ];
+    open("hat.stl", &text(&turned(&wall.map(|p| p.map(|x| x * by))))).unwrap()
+}
+
+#[test]
+fn a_wall_with_a_draft_and_the_ledge_on_it_get_even_rows() {
+    for (by, size, across) in [(1.0, 1.0, 2), (0.01, 0.01, 2), (1.0, 0.7, 3)] {
+        let fitted = fit(&hat(by), size);
+        let mesh = &fitted.part.volume.as_ref().unwrap().mesh;
+        let points = mesh.points.iter().map(|p| p.map(|x| x / by));
+        let polar: Vec<[f64; 2]> = points.map(|[x, y, z]| [x.hypot(y), z]).collect();
+        // The rows on the ledge are rings, and each has as many points as the wall has at every height.
+        let mut rings = vec![0; across + 1];
+        for [r, _] in polar.iter().filter(|[r, z]| *r > 15.9 && (z - 8.0).abs() < 0.05) {
+            let row = (r - 16.0) / 2.0 * across as f64;
+            assert!((row - row.round()).abs() < 0.25, "{r} is on no row of cells of {size}");
+            rings[row.round() as usize] += 1;
+        }
+        let on_wall = |[r, z]: &&[f64; 2]| (r - 15.0 - z / 8.0).abs() < 0.03 && *z < 8.1;
+        let mut heights: Vec<f64> = polar.iter().filter(on_wall).map(|p| p[1]).collect();
+        heights.sort_by(f64::total_cmp);
+        let levels: Vec<usize> = heights
+            .chunk_by(|a, b| b - a < 0.2 * size / by)
+            .map(<[f64]>::len)
+            .collect();
+        assert!(
+            levels.len() >= 8 && levels.iter().chain(&rings).all(|n| *n == levels[0]),
+            "{levels:?} {rings:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rounding_finer_than_a_cell_ends_in_an_edge() {
+    // Steps of 10 degrees: the slope, the rounding and the top are one face.
+    let arc = (0..=6).map(|i| f64::from(i * 10 + 30).to_radians().sin_cos());
+    let mut wall = vec![[4.0, 0.0], [16.0, 0.0]];
+    wall.extend(arc.map(|(s, c)| [9.0 + 0.4 * c, 11.6 + 0.4 * s]));
+    wall.push([4.0, 12.0]);
+    for by in [1.0, 0.01] {
+        let scaled: Vec<_> = wall.iter().map(|p| p.map(|x| x * by)).collect();
+        let part = open("rounded.stl", &text(&turned(&scaled))).unwrap();
+        assert_eq!(part.faces(30.0).unwrap().areas.len(), 3);
+        for size in [1.0, 0.7] {
+            let fitted = fit(&part, size * by);
+            let names = fitted.part.faces(30.0).unwrap();
+            assert_eq!(names.areas.len(), 3, "the faces are those of the part");
+            // Close to the edge between slope and top, and none of them on the slope
+            let points = fitted.part.surface.points.iter().map(|p| p.map(|x| x / by));
+            let top: Vec<f64> = points
+                .filter(|p| p[2] > 11.4 && p[0].hypot(p[1]) < 9.3)
+                .map(|p| p[2])
+                .collect();
+            assert!(top.len() > 50 && top.iter().all(|z| (z - 12.0).abs() < 0.02), "{top:?}");
+        }
+    }
+}
+
 #[test]
 fn threads_change_nothing() {
     let pool = NativePool::new(4).unwrap();

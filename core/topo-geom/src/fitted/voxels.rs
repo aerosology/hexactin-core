@@ -1,11 +1,14 @@
 //! The cubes inside a part, chosen so that a layer of cells fits around them.
 
+use super::ledges::Ledge;
 use super::shapes::{Cylinder, Shapes};
 use super::{corners, count, in_cells, spaced};
-use crate::Surface;
-use crate::vector::{Vec3, bounds, dot, length, scale, sub};
+use crate::vector::{Vec3, bounds, cross, dot, length, scale, sub};
+use crate::{Faces, Surface};
 use topo_core::job::Context;
 
+/// Cells of the grid around the part, empty ones too
+const MOST_CELLS: f64 = 2e7;
 /// Samples along each edge of a cell
 const FINE: usize = 4;
 /// Around the grid lies an empty layer.
@@ -45,8 +48,27 @@ fn lines(points: &[Vec3], shapes: &Shapes, size: f64) -> [Vec<f64>; 3] {
     })
 }
 
-/// Share of each cell inside the closed surface, by lines along z.
-fn shares(surface: &Surface, lines: &[Vec<f64>; 3]) -> Vec<f32> {
+/// What the lines along z meet at a triangle
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Plain,
+    /// Neither flat across the lines nor a wall
+    Slope,
+    /// What a line goes through from or to it does not count.
+    Ledge,
+}
+
+struct Shares {
+    /// Of each cell, how much is inside the closed surface
+    inside: Vec<f32>,
+    /// Whether a slope is in the cell
+    slopes: Vec<bool>,
+    /// For each column of cells the heights of the ledges in it
+    ledges: Vec<Vec<f64>>,
+}
+
+/// By lines along z
+fn shares(surface: &Surface, lines: &[Vec<f64>; 3], kinds: &[Kind]) -> Shares {
     let [xs, ys, zs] = [0, 1, 2].map(|d| {
         let between = |ends: &[f64]| {
             let (a, b) = (ends[0], ends[1]);
@@ -80,7 +102,7 @@ fn shares(surface: &Surface, lines: &[Vec<f64>; 3]) -> Vec<f32> {
                     let whole: f64 = beside.iter().map(|b| b.0.abs()).sum();
                     if whole > 0.0 {
                         let z: f64 = (0..3).map(|k| at[k][2] * beside[k].0.abs() / whole).sum();
-                        heights.push(((i * ys.len() + j) as u32, z));
+                        heights.push(((i * ys.len() + j) as u32, z, kinds[t as usize]));
                     }
                 }
             }
@@ -89,10 +111,19 @@ fn shares(surface: &Surface, lines: &[Vec<f64>; 3]) -> Vec<f32> {
     heights.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let [_, ny, nz] = [0, 1, 2].map(|d| lines[d].len() - 1);
     let mut shares = vec![0.0; (lines[0].len() - 1) * ny * nz];
+    let mut slopes = vec![false; shares.len()];
+    let mut ledges = vec![vec![]; (lines[0].len() - 1) * ny];
     for column in heights.chunk_by(|a, b| a.0 == b.0) {
         let (i, j) = (column[0].0 as usize / ys.len(), column[0].0 as usize % ys.len());
         let start = (i / FINE * ny + j / FINE) * nz;
-        for inside in column.as_chunks::<2>().0 {
+        for (_, z, _) in column.iter().filter(|c| c.2 == Kind::Slope) {
+            let k = zs.partition_point(|x| x < z) / FINE;
+            slopes[start + k.min(nz - 1)] = true;
+        }
+        let here = column.iter().filter(|c| c.2 == Kind::Ledge).map(|c| c.1);
+        ledges[i / FINE * ny + j / FINE].extend(here);
+        let ledge = |ends: &&[(u32, f64, Kind); 2]| ends.iter().any(|e| e.2 == Kind::Ledge);
+        for inside in column.as_chunks::<2>().0.iter().filter(|ends| !ledge(ends)) {
             let from = zs.partition_point(|z| *z < inside[0].1);
             let to = zs.partition_point(|z| *z < inside[1].1);
             for k in from..to {
@@ -100,7 +131,74 @@ fn shares(surface: &Surface, lines: &[Vec<f64>; 3]) -> Vec<f32> {
             }
         }
     }
-    shares
+    Shares {
+        inside: shares,
+        slopes,
+        ledges,
+    }
+}
+
+/// Evens out the shares of cells above each other between two flat faces, at the heights `flat`, unless that moves the
+/// surface by a cell or there are slopes: a wall with a slight draft gets straight columns instead of a step here and
+/// there.
+fn upright(shares: Shares, lines: &[Vec<f64>; 3], flat: &[f64]) -> Vec<f32> {
+    let Shares {
+        inside: shares,
+        slopes,
+        ledges,
+    } = shares;
+    let [nx, ny, nz] = [0, 1, 2].map(|d| lines[d].len() - 1);
+    let mut even = shares.clone();
+    for i in 0..nx {
+        for j in 0..ny {
+            // A wall goes on straight past the ledge on it.
+            let on_wall = |at: f64| ledges[i * ny + j].iter().any(|l| (l - at).abs() < 1e-3);
+            let is_flat = |k: usize| flat.iter().any(|at| (at - lines[2][k]).abs() < 1e-3 && !on_wall(*at));
+            let levels: Vec<usize> = (0..=nz).filter(|k| *k == 0 || *k == nz || is_flat(*k)).collect();
+            for ends in levels.windows(2) {
+                let own = &shares[(i * ny + j) * nz..][ends[0]..ends[1]];
+                let mean = own.iter().sum::<f32>() / own.len() as f32;
+                let full = mean > 0.5;
+                // A cell that changes has the surface in it or in a cell beside it.
+                let close = |k: usize| {
+                    let gone = if full { 0.0 } else { 1.0 };
+                    let mut around = (i.max(1) - 1..=(i + 1).min(nx - 1))
+                        .flat_map(|i| (j.max(1) - 1..=(j + 1).min(ny - 1)).map(move |j| (i * ny + j) * nz + k));
+                    around.any(|n| shares[n] != gone)
+                };
+                let steep = !slopes[(i * ny + j) * nz..][ends[0]..ends[1]].contains(&true);
+                if steep && (ends[0]..ends[1]).all(|k| (own[k - ends[0]] > 0.5) == full || close(k)) {
+                    even[(i * ny + j) * nz..][ends[0]..ends[1]].fill(mean);
+                }
+            }
+        }
+    }
+    // Beside a ledge the wall is full up to the ledge, also where its draft leaves less than half of the cells.
+    const SOME: f32 = 0.2;
+    for i in 0..nx {
+        for j in 0..ny {
+            let column = i * ny + j;
+            let around = (i.max(1) - 1..=(i + 1).min(nx - 1))
+                .flat_map(|i| (j.max(1) - 1..=(j + 1).min(ny - 1)).map(move |j| i * ny + j));
+            for at in around.filter(|_| ledges[column].is_empty()).flat_map(|c| &ledges[c]) {
+                let Some(k) = (1..nz).find(|k| (at - lines[2][*k]).abs() < 1e-3) else {
+                    continue;
+                };
+                let own = &mut even[column * nz..][..nz];
+                let share = own[k - 1].min(own[k]);
+                if share > SOME && share <= 0.5 && own[k - 1].max(own[k]) > 0.5 {
+                    let (below, above) = own.split_at_mut(k);
+                    let same = |x: &&mut f32| **x == share;
+                    if below[k - 1] == share {
+                        below.iter_mut().rev().take_while(same).for_each(|x| *x = 1.0);
+                    } else {
+                        above.iter_mut().take_while(same).for_each(|x| *x = 1.0);
+                    }
+                }
+            }
+        }
+    }
+    even
 }
 
 /// The eight cells around a corner, as bits: whether the full or the empty ones among them touch only in an edge or a
@@ -156,13 +254,41 @@ fn removable(around: &[bool; 27]) -> bool {
 }
 
 impl Voxels {
-    pub fn new(surface: &Surface, shapes: &Shapes, size: f64, most: f64, cx: &Context<'_>) -> Result<Self, String> {
+    /// For `rows` along walls: straight columns, without the cells over or under the ledges.
+    pub fn new(
+        surface: &Surface,
+        faces: &Faces,
+        narrow: &[bool],
+        shapes: &Shapes,
+        rows: Option<&Vec<Ledge>>,
+        size: f64,
+        cx: &Context<'_>,
+    ) -> Result<Self, String> {
         let lines = lines(&surface.points, shapes, size);
         let inner = [0, 1, 2].map(|d| lines[d].len() - 1);
-        if inner.iter().map(|n| *n as f64).product::<f64>() > most {
+        if inner.iter().map(|n| *n as f64).product::<f64>() > MOST_CELLS {
             return Err("the cells are too small for this part".into());
         }
-        let shares = shares(surface, &lines);
+        let kinds = (0..).zip(&faces.of_triangle).map(|(t, face)| {
+            let [a, b, c] = corners(surface, t);
+            let normal = cross(sub(b, a), sub(c, a));
+            let up = normal[2].abs() / length(normal).max(1e-300);
+            if rows.is_some_and(|ledges| ledges.iter().any(|l| l.face == *face)) {
+                Kind::Ledge
+            } else if up > 0.2 && up < 0.98 && !narrow[*face as usize] {
+                Kind::Slope
+            } else {
+                Kind::Plain
+            }
+        });
+        let shares = shares(surface, &lines, &kinds.collect::<Vec<_>>());
+        let flat = shapes.planes.iter().filter(|p| p.normal[2].abs() > 1.0 - 1e-6);
+        let flat: Vec<f64> = flat.map(|p| p.at * p.normal[2].signum()).collect();
+        let shares = if rows.is_some() {
+            upright(shares, &lines, &flat)
+        } else {
+            shares.inside
+        };
         let size = inner.map(|n| n + 2 * RIM);
         let mut voxels = Self {
             lines,

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub struct Plane {
+    pub face: u32,
     pub normal: Vec3,
     /// Of its points along the normal.
     pub at: f64,
@@ -106,6 +107,7 @@ pub fn shapes(surface: &Surface, faces: &Faces, size: f64) -> Shapes {
             let mut along: Vec<f64> = points.iter().map(|p| dot(*p, normal)).collect();
             along.sort_by(f64::total_cmp);
             found.planes.push(Plane {
+                face: face as u32,
                 normal,
                 at: along[along.len() / 2],
                 area,

@@ -211,12 +211,15 @@ the same for mirrored rows; then the points in between are evened out.
 *All other parts* (`overlay.rs`), and those that the first two cannot mesh:
 
 1. `voxels.rs`: cubes along the largest flat faces, with lines through them; those at least half inside stay. Cubes that touch only in an edge or a corner are
-   joined or parted. Around a hole cubes come out, as far as nothing breaks.
+   joined or parted. Around a hole cubes come out, as far as nothing breaks. A wall with a slight draft keeps the same cubes over its whole height.
 2. Each outer side gets the face of the part it lies on. Faces where the cubes make stairs get a layer of cells, holes two rows.
+   Over a ledge up to a few cells wide (`ledges.rs`) there are no cubes at all, but rows from the wall below it to the wall beyond.
 3. `smooth.rs`: the points are moved until the sides lie on their faces and the cells are close to cubes. Cells turned inside out are turned back. Where a
    cell stays bad, its points may leave the face a little.
 
-Faces narrower than a cell, such as chamfers, are left out. A mesh whose volume is off by more than 3 %, that misses a face, leaves the surface in more than 1 %
+Faces narrower than a cell, such as chamfers, are left out. So are roundings finer than a cell that join two faces into one
+(`Links::without_blends`): the mesh gets an edge there. Where walls are too thin for the rows or for these edges, the mesh is made without them.
+A mesh whose volume is off by more than 3 %, that misses a face, leaves the surface in more than 1 %
 of its sides, or with a corner far from a right angle is refused with the reason. For a layer that means: the cells are too large for the thin walls.
 Each side of the mesh knows the triangle of the part it lies on (`liesOn` of the job `fit-mesh`): conditions and faces are carried over by it, while the
 page goes on showing and cutting the part itself. Choices ignore a thousandth of a cell,
