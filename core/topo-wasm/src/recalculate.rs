@@ -77,6 +77,10 @@ impl RecalculatedResult {
         float32(&self.0.in_grid)
     }
 
+    pub fn moved_in_grid(&self) -> Result<Float32Array, Failure> {
+        float32(self.0.moved_in_grid.as_flattened())
+    }
+
     pub fn size(&self) -> f64 {
         self.0.values.size
     }

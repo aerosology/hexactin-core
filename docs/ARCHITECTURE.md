@@ -309,7 +309,7 @@ a solid part:
    beside them, and faces begin at 60°. A mesh is refused if any place of it is farther than 0.6 cells from the surface, or the other way around:
    `body_fitted` lets a few folds and lost tips pass, which here would be a wrong stress. Then the next size is tried, 7 % smaller, up to nine times.
 3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
-4. For a look inside, the stress is also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
+4. For a look inside, stress and displacement are also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
 
 At a spherical hollow the highest stress is 12 % too low with 3 cells over the radius and 6 % with 4. Eight results of four parts, smoothed before the
 cut, all got two meshes; between these the median change where stress is highest was below 1 %. At sharp inner corners and at the border of a support
