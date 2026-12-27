@@ -1,4 +1,4 @@
-//! Runs that start with cubes twice as large.
+//! Runs that start with cubes twice as large, and those that compute a share of a mesh.
 
 mod support;
 
@@ -12,7 +12,8 @@ use topo_core::pool::NativePool;
 use topo_core::problem::{Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::Surface;
-use topo_geom::place::{FaceCondition, Per, coarser, plan};
+use topo_geom::body_fitted;
+use topo_geom::place::{FaceCondition, Per, coarser, plan, sampling_grid};
 use topo_geom::run::{PartInGrid, Run, Stage, Start};
 
 fn on<T>(threads: usize, run: impl FnOnce(&Context<'_>) -> T) -> T {
@@ -388,4 +389,86 @@ fn what_cannot_be_meant_is_refused() {
     let refused = |case: Case| on(1, |cx| case.start(cx).err().unwrap().to_string());
     assert!(refused(Case::new(Some(0))).contains("at least one"));
     assert!(refused(Case::new(Some(24))).contains("at least one"));
+}
+
+/// Compliances, cells computed and the density that the page sees, on the mesh along the surface of a round cantilever.
+fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<(Vec<f64>, usize, Vec<f32>), JobError> {
+    on(threads, |cx| {
+        let part = open("", &fixture("geometry/round_cantilever.stl")).unwrap();
+        let corners = |t: &[u32; 3]| t.map(|p| part.surface.points[p as usize].map(|x| x * unit));
+        let scaled: Vec<Triangle> = part.surface.triangles.iter().map(corners).collect();
+        let part = body_fitted(&open("", &binary(&scaled)).unwrap(), 30.0, size * unit, cx)?.part;
+        let volume = part.volume.unwrap();
+        let end = |inside: &dyn Fn(f64) -> bool| where_all(&part.surface, |p| inside(p[0] / unit));
+        let conditions = vec![
+            FaceCondition::Fixed {
+                triangles: end(&|x| x < 1e-3),
+                components: [true; 3],
+            },
+            FaceCondition::Force {
+                triangles: end(&|x| x > 42.0),
+                force: [0.0, 0.0, -100.0],
+                per: Per::Total,
+                aim: None,
+            },
+        ];
+        let stage = Stage::Part(
+            PartInGrid {
+                grid: sampling_grid(&part.surface, &volume)?,
+                surface: part.surface,
+                volume: Some(volume),
+                material: Material {
+                    young: 1000.0,
+                    poisson: 0.3,
+                },
+                conditions,
+                chosen: chosen.to_vec(),
+            },
+            Start {
+                parameters: Parameters {
+                    filter_radius: 3.0 * unit,
+                    max_iterations: 8,
+                    ..PARAMETERS
+                },
+                from: None,
+                coarse: None,
+            },
+        );
+        let mut stage = stage;
+        let mut run = loop {
+            stage = match stage.next(cx)? {
+                Stage::Running(run) => break run,
+                next => next,
+            };
+        };
+        let compliances = go(&mut run, cx, 8).iter().map(|i| i.compliance).collect();
+        Ok((compliances, state(&run).design.len(), density(&run)))
+    })
+}
+
+#[test]
+fn a_share_of_a_mesh_along_the_surface_gives_the_same_part() {
+    // The force lies in the plane normal to y and points across the one normal to z.
+    let both = [Turn::mirror(1), Turn::mirror(2)];
+    for size in [2.0, 1.3] {
+        let whole = on_a_mesh(2, 1.0, size, &[]).unwrap();
+        for (chosen, share) in [(&both[..1], 2), (&both[1..], 2), (&both[..], 4)] {
+            let own = on_a_mesh(2, 1.0, size, chosen).unwrap();
+            assert_eq!(own.1 * share, whole.1);
+            for (a, b) in own.0.iter().zip(&whole.0) {
+                assert!((a / b - 1.0).abs() < 1e-5, "{a} {b}");
+            }
+            let off = own.2.iter().zip(&whole.2).map(|(a, b)| (a - b).abs());
+            let off = off.fold(0.0, f32::max);
+            assert!(off < 2e-3, "{off}");
+        }
+        let small = on_a_mesh(2, 1e-3, size, &both).unwrap();
+        for (a, b) in small.0.iter().zip(&whole.0) {
+            // Force squared by stiffness and length. The points of the mesh move a little when the file is rounded.
+            assert!((a * 1e-3 / b - 1.0).abs() < 1e-3, "{a} {b}");
+        }
+    }
+    assert_eq!(on_a_mesh(1, 1.0, 1.3, &both), on_a_mesh(3, 1.0, 1.3, &both));
+    let refused = on_a_mesh(2, 1.0, 1.3, &[Turn::mirror(0)]).unwrap_err().to_string();
+    assert!(refused.contains("symmetry"), "{refused}");
 }

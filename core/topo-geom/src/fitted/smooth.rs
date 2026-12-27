@@ -36,6 +36,8 @@ struct Energy<'a> {
     uses: Vec<u32>,
     first_use: Vec<u32>,
     pulls: Vec<Pull>,
+    /// Points on mirror planes, with the direction in which they stay where they are
+    held: Vec<(u32, usize)>,
     epsilon: f64,
 }
 
@@ -78,6 +80,7 @@ impl Energy<'_> {
             energy += pull.weight * off * off;
             gradient[p] = add(gradient[p], scale(pull.normal, 2.0 * pull.weight * off));
         }
+        self.held.iter().for_each(|(p, d)| gradient[*p as usize][*d] = 0.0);
         energy
     }
 
@@ -174,8 +177,15 @@ impl Energy<'_> {
     }
 }
 
-/// `size` is that of the cells that the part should get.
-pub fn smooth(made: &mut Cells, sides: &Sides, skin: &Skin<'_>, size: f64, cx: &Context<'_>) -> Result<(), JobError> {
+/// `size` is that of the cells that the part should get. Points at the places in `mirrors` along x, y and z stay there.
+pub fn smooth(
+    made: &mut Cells,
+    sides: &Sides,
+    skin: &Skin<'_>,
+    mirrors: [Option<f64>; 3],
+    size: f64,
+    cx: &Context<'_>,
+) -> Result<(), JobError> {
     let count = made.points.len();
     let mut points: Vec<Vec3> = made.points.iter().map(|p| scale(*p, 1.0 / size)).collect();
     let mut first_use = vec![0u32; count + 1];
@@ -190,11 +200,21 @@ pub fn smooth(made: &mut Cells, sides: &Sides, skin: &Skin<'_>, size: f64, cx: &
         uses[free[*p as usize] as usize] = u as u32;
         free[*p as usize] += 1;
     }
+    let mut held = vec![];
+    for (d, at) in (0..).zip(mirrors).filter_map(|(d, at)| Some((d, at? / size))) {
+        for (p, point) in (0..).zip(&mut points) {
+            if (point[d] - at).abs() < 1e-3 {
+                point[d] = at;
+                held.push((p, d));
+            }
+        }
+    }
     let mut energy = Energy {
         cells: &made.cells,
         uses,
         first_use,
         pulls: vec![],
+        held,
         epsilon: 0.0,
     };
     let mut share = vec![1.0; count];

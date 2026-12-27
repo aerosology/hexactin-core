@@ -2,13 +2,14 @@
 
 mod refined;
 
-use crate::place::{FaceCondition, Placed, Sampling, coarser, place, place_on_mesh, symmetry, symmetry_of_box};
+use crate::place::{FaceCondition, Placed, Sampling, coarser, images, place, place_on_mesh, symmetry, symmetry_of_box};
 use crate::scan::bad;
 use crate::{Surface, Volume};
 use std::borrow::Cow;
 use topo_core::accelerator::Accelerator;
-use topo_core::discretization::Grid;
+use topo_core::discretization::{Grid, Mesh};
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
+use topo_core::mesh::Folded;
 use topo_core::opt::{Optimization, State};
 use topo_core::problem::{Material, Parameters, Problem};
 use topo_core::symmetry::{Symmetry, Turn};
@@ -21,7 +22,6 @@ pub struct PartInGrid {
     pub grid: Grid,
     pub material: Material,
     pub conditions: Vec<FaceCondition>,
-    /// Only for a grid.
     pub chosen: Vec<Turn>,
 }
 
@@ -50,13 +50,15 @@ pub struct OnMesh {
     volume: Volume,
     grid: Grid,
     problem: Problem,
+    /// With a symmetry
+    folded: Option<Folded>,
 }
 
 /// Where the values of the nodes are shown.
 enum View {
     Nodes,
-    /// On a grid for a free mesh
-    Sampled(Box<Sampling>),
+    /// On a grid for a free mesh, of which only a share may be computed
+    Sampled(Box<Sampling>, Option<Folded>),
     /// On the whole grid, of which only a share is computed
     Unfolded(Grid, Symmetry),
     /// On the grid with cubes half as large as those of the `coarse` one
@@ -79,7 +81,8 @@ impl View {
     fn read<const N: usize>(&self, values: &[[f64; N]], shown: &mut [[f32; N]]) -> Result<(), JobError> {
         match self {
             Self::Nodes => single(values.as_flattened(), shown.as_flattened_mut()),
-            Self::Sampled(sampling) => sampling.read(values, shown),
+            Self::Sampled(sampling, None) => sampling.read(values, shown),
+            Self::Sampled(sampling, Some(folded)) => sampling.read(&folded.unfold(values)?, shown),
             Self::Unfolded(grid, symmetry) => {
                 let mirrored = |value: [f64; N], axis: usize| match value.as_slice() {
                     [x, y, z] => {
@@ -145,11 +148,18 @@ impl Stage {
                 } = part;
                 if let Some(volume) = volume {
                     let problem = place_on_mesh(&surface, &volume, material, &conditions, cx)?;
+                    let folded = if chosen.is_empty() {
+                        None
+                    } else {
+                        let images = images(&surface, &conditions, &chosen, cx)?;
+                        Some(Folded::new(&volume.mesh, &images, cx)?)
+                    };
                     let on_mesh = OnMesh {
                         surface,
                         volume,
                         grid,
                         problem,
+                        folded,
                     };
                     return Ok(Self::PlacedOnMesh(Box::new(on_mesh), start));
                 }
@@ -167,11 +177,19 @@ impl Stage {
                     volume,
                     grid,
                     problem,
+                    mut folded,
                 } = *on_mesh;
-                let job = Optimization::on_mesh(&volume.mesh, problem, parameters, from)?;
+                let job = match &mut folded {
+                    Some(folded) => {
+                        let job = Optimization::on_folded_mesh(&volume.mesh, folded, problem, parameters, from)?;
+                        folded.mesh = Mesh::default(); // the job has its own
+                        job
+                    }
+                    None => Optimization::on_mesh(&volume.mesh, problem, parameters, from)?,
+                };
                 cx.check_cancelled()?;
                 let sampling = Sampling::new(&surface, volume, &grid, cx)?;
-                Ok(Self::running(job, View::Sampled(Box::new(sampling))))
+                Ok(Self::running(job, View::Sampled(Box::new(sampling), folded)))
             }
             Self::Running(..) => Ok(self),
             Self::Failed => Err(JobError::BadInput("this run has failed before".into())),
@@ -339,7 +357,7 @@ impl Run {
     pub fn nodes(&self) -> usize {
         match &self.view {
             View::Nodes => self.job.physical().len(),
-            View::Sampled(sampling) => sampling.len(),
+            View::Sampled(sampling, _) => sampling.len(),
             View::Unfolded(grid, _) => grid.node_count(),
             View::Refined { coarse, .. } => refined::node_count(coarse.cells),
         }

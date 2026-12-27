@@ -34,9 +34,10 @@ bit for bit on every number of threads, and the same design as in the browser.
 ```
 
 - `file` is relative to the job file. `cell` is the edge of the cubes the part is divided into; a mesh file is computed on its own cells, without
-  `cell` and `symmetry`.
+  `cell`.
 - No unit is assumed: force, material and stiffness have to fit the length of the file. With millimeters and newtons, stiffness is in N/mm².
 - `symmetry` may be left out. It keeps the design symmetric: `x`, `y`, `z`, `x=y`, `x=-y`, `y=z`, `y=-z`, `z=x`, `z=-x`, `turn-x`, `turn-y`, `turn-z`.
+  A mesh file has to fall onto itself.
 - `"continuation": { "coarseIterations": 60 }` may be left out. So many iterations are then computed with cubes twice as large, which is faster and
   changes the result a little; see "Mesh continuation" in [ARCHITECTURE.md](ARCHITECTURE.md).
 - Every parameter is needed, except `mostCompliance` for a mechanism and `conservatism` for forces of uncertain direction, which are needed there and

@@ -299,8 +299,10 @@ describe('a part in a grid', () => {
     const spec = { kind: 'find-symmetry', surface, conditions } as const;
     expect(resultOf('find-symmetry', await run(1, spec)).found).toEqual([{ symmetry: 'x', loaded: true }, { symmetry: 'y', loaded: false }]);
     expect(standIn.given[1]?.[0]).toBe(conditions[0]?.type === 'fixed' ? 'fix' : conditions[0]?.type);
-    engine.send({ type: 'cancel', id: 2 });
-    expect(await run(2, spec)).toMatchObject({ issue: { code: 'cancelled' } });
+    const mesh = { points: new Float64Array(), cellSizes: new Uint32Array(), nodes: new Uint32Array(), nodeOfPoint: new Uint32Array(), cellOfTriangle: new Uint32Array() };
+    expect(resultOf('find-symmetry', await run(2, { ...spec, mesh })).found).toEqual([{ symmetry: 'x', loaded: true, mesh: 'divided' }, { symmetry: 'y', loaded: false, mesh: 'crossed' }]);
+    engine.send({ type: 'cancel', id: 3 });
+    expect(await run(3, spec)).toMatchObject({ issue: { code: 'cancelled' } });
     expect(standIn.alive()).toEqual([]);
   });
 

@@ -1,7 +1,7 @@
 import type { LoadedCore } from './core-load';
 import { issue } from './issue';
 import {
-  shownFrom, SYMMETRIES, type Block, type DesignState, type FaceCondition, type Faces, type GridSpec, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  shownFrom, SYMMETRIES, type Block, type DesignState, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
   type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type SurfaceRepair, type Symmetry, type Vec3,
 } from '../../interface/protocol';
 import { createSaving } from './result-save';
@@ -203,6 +203,10 @@ function add(problem: PartProblem, condition: FaceCondition): void {
 
 const numbersOf = (symmetry: readonly Symmetry[]): Uint8Array => Uint8Array.from(symmetry, (s) => SYMMETRIES.indexOf(s));
 
+function onMesh(problem: PartProblem, mesh: FreeMesh): void {
+  problem.on_mesh(mesh.points, mesh.cellSizes, mesh.nodes, mesh.nodeOfPoint, mesh.cellOfTriangle);
+}
+
 function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, material, conditions, symmetry, continuation, parameters, from }: JobSpec<'optimize-part'>): OptimizationJob {
   const problem = new api.PartProblem(
     surface.points, surface.triangles, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin),
@@ -210,7 +214,7 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
   );
   const p = parametersOf(api, parameters);
   try {
-    if (mesh) problem.on_mesh(mesh.points, mesh.cellSizes, mesh.nodes, mesh.nodeOfPoint, mesh.cellOfTriangle);
+    if (mesh) onMesh(problem, mesh);
     for (const condition of conditions) add(problem, condition);
     p.coarse_iterations = continuation?.coarseIterations;
     if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
@@ -380,19 +384,24 @@ export function createJobs({ api, memory, graphics }: LoadedCore): (id: JobId, s
   }
 
   function findSymmetry(id: JobId, spec: JobSpec<'find-symmetry'>): RunningJob {
-    let found: Uint8Array = new Uint8Array();
+    let found: FindSymmetryResult['found'] = [];
+    const listed = (numbers: Uint8Array): FindSymmetryResult['found'] => SYMMETRIES.flatMap((symmetry, i) => (numbers[i] ? [{ symmetry, loaded: numbers[i] === 2 }] : []));
     return {
       step() {
         const material = { young: 1, poisson: 0 }; // does not matter here, nor does the grid of a part
         if (!('surface' in spec)) {
-          found = onGrid(api, { ...spec, material }, (problem) => problem.symmetries());
+          found = listed(onGrid(api, { ...spec, material }, (problem) => problem.symmetries()));
           return true;
         }
-        const { surface, conditions } = spec;
+        const { surface, conditions, mesh } = spec;
         const problem = new api.PartProblem(surface.points, surface.triangles, Uint32Array.of(1, 1, 1), Float64Array.of(1, 1, 1), new Float64Array(3), material.young, material.poisson);
         try {
           for (const condition of conditions) add(problem, condition);
-          found = problem.symmetries(id);
+          found = listed(problem.symmetries(id));
+          if (!mesh) return true;
+          onMesh(problem, mesh);
+          const fits = problem.mesh_symmetries(id, numbersOf(found.map((f) => f.symmetry)));
+          found = found.map((f, i) => ({ ...f, mesh: fits[i] === 2 ? 'divided' : fits[i] === 1 ? 'crossed' : 'other' }));
         } finally {
           problem.free();
         }
@@ -401,7 +410,7 @@ export function createJobs({ api, memory, graphics }: LoadedCore): (id: JobId, s
       progress: () => {
         throw new Error('finding symmetries takes one step');
       },
-      result: () => ({ kind: 'find-symmetry', found: SYMMETRIES.flatMap((symmetry, i) => (found[i] ? [{ symmetry, loaded: found[i] === 2 }] : [])) }),
+      result: () => ({ kind: 'find-symmetry', found }),
       end: () => undefined,
     };
   }

@@ -314,11 +314,9 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         .collect::<std::result::Result<Vec<Turn>, _>>()?;
     let coarse_start = file.continuation.is_some();
     let grid = match (&part.volume, file.cell) {
-        (Some(volume), None) if chosen.is_empty() => sampling_grid(&part.surface, volume)?,
+        (Some(volume), None) => sampling_grid(&part.surface, volume)?,
         (None, Some(cell)) => plan(&part.surface, cell, &chosen, coarse_start, cx)?.grid,
-        (Some(_), _) => {
-            return Err("a mesh file is computed on its own cells: leave out \"cell\" and \"symmetry\"".into());
-        }
+        (Some(_), Some(_)) => return Err("a mesh file is computed on its own cells: leave out \"cell\"".into()),
         (None, None) => return Err("\"cell\", the edge of the cubes, is missing".into()),
     };
     let ParametersEntry {

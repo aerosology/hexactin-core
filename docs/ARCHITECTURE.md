@@ -58,6 +58,7 @@ core/topo-core/src/
   faces.rs          springs over faces and contacts, for both
   stress.rs         von Mises stress at the nodes, for both
   symmetry.rs       mirrorings and quarter turns: half a grid of cubes, and designs that stay symmetric
+                    (the share of a free mesh: mesh/folded.rs)
   opt.rs, opt/      the loop as a Job, Heaviside, optimality criteria, MMA (`asymptotes.rs`), uncertain directions
 ```
 
@@ -171,7 +172,7 @@ Only when the page asks for it (`graphics` in `init`), and only for grids of cub
 
 ## Symmetry
 
-Cubes only. Nothing is looked for or chosen on its own. There are twelve candidates (`turns` in
+Nothing is looked for or chosen on its own. There are twelve candidates (`turns` in
 `core/topo-geom/src/place/symmetry.rs`, `SYMMETRIES` in `protocol.ts`, in the same order): three mirror planes normal to the axes, six between two
 axes, three quarter turns, all through the middle of the bounding box.
 
@@ -186,6 +187,10 @@ axes, three quarter turns, all through the middle of the bounding box.
 - **A chosen symmetry is one of the design.** Where a mirroring normal to an axis keeps the supports and keeps or reverses the loads, `Optimization::on_symmetric_grid` computes
   half of the grid for each such plane, and the result is that of the whole grid up to the tolerance of the solver. In every other case the grid stays
   whole and the derivatives are averaged over the images before each update, which makes the design symmetric and nothing faster.
+- **A free mesh,** from a file or along the surface, has to fall onto itself, nodes to nodes within 1e-4 of the diagonal; otherwise a chosen symmetry is
+  refused. Where a mirror plane lies between cells and the loads share it or point the other way behind it, only the cells on one side are computed
+  (`Folded` in `core/topo-core/src/mesh/folded.rs`), for planes between two axes as well: half of the cells for one plane, down to a sixteenth. A
+  plane through cells and a quarter turn only average the derivatives. `find-symmetry` says which of these it is (`mesh` in `protocol.ts`).
 - **A force of uncertain direction** shares no symmetry, because most of its directions are not symmetric: the grid stays whole.
 - **The core decides which of both,** each time a run starts. The page only says what is chosen.
 - **The grid** gets an even number of cells across a plane, so that the plane lies between cells, and equal numbers along axes that change places.
@@ -194,6 +199,7 @@ axes, three quarter turns, all through the middle of the bounding box.
 - Measured in the cloud with 4 threads, time per iteration: 1.9 to 2.3 times as fast with one plane and 3.2 to 4 times with two at 96³ cells; 1.8 times
   with one at 331,776 cells (Beam 3D) and 1.4 times at 41,472, where the ends of the shorter rows take up more of the time.
   The second plane of Beam 3D, across which the load is reversed, makes it 2.3 times as fast again (3 threads in Chromium, 883 and 377 ms).
+- Measured there with meshes along the surface and bending modes: 1.9 to 2 times as fast with one plane, 3.6 to 4.2 times with two (17,000 to 25,000 cells).
 - Density, stress and displacement leave the engine for the whole grid; only `DesignState.design` has the computed cells.
 
 ## Mesh continuation
@@ -226,6 +232,10 @@ of parts get rows throughout, in any position and unit:
 `shapes.rs` finds planes and cylinders, `rows.rs` finds the numbers of cells closest to the wanted size that match around every block, exactly
 the same for mirrored rows; then the points in between are evened out.
 
+*Where the part is mirrored* across one of the directions of the rows, a border between cells follows the plane and the mesh falls onto itself (`mirror.rs`),
+so that a [symmetry](#symmetry) can leave out the cells beyond. There are then at least as many cells between two faces as without the plane. In a few
+cases, mostly with cells about as large as a thin wall, only a mesh without these borders works; then that one is made.
+
 *All other parts* (`overlay.rs`), and those that the first two cannot mesh:
 
 1. `voxels.rs`: cubes along the largest flat faces, with lines through them; those at least half inside stay. Cubes that touch only in an edge or a corner are
@@ -233,7 +243,7 @@ the same for mirrored rows; then the points in between are evened out.
 2. Each outer side gets the face of the part it lies on. Faces where the cubes make stairs get a layer of cells, holes two rows.
    Over a ledge up to a few cells wide (`ledges.rs`) there are no cubes at all, but rows from the wall below it to the wall beyond.
 3. `smooth.rs`: the points are moved until the sides lie on their faces and the cells are close to cubes. Cells turned inside out are turned back. Where a
-   cell stays bad, its points may leave the face a little.
+   cell stays bad, its points may leave the face a little. Of a mirrored part only one side is moved; the other becomes its image.
 
 Faces narrower than a cell, such as chamfers, are left out. So are roundings finer than a cell that join two faces into one
 (`Links::without_blends`): the mesh gets an edge there. Where walls are too thin for the rows or for these edges, the mesh is made without them.

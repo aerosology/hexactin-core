@@ -4,6 +4,7 @@ use crate::arrays::{Float64Array, Uint32Array, float64, uint32};
 use crate::{Failure, bad, context, grid, triple};
 use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::try_vec;
+use topo_core::mesh::{Match, turns_of};
 use topo_core::problem::{Aim, Material, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{Allowed, FaceCondition, Hole, Per, Plan, Spot, holes, plan, symmetries, turns};
@@ -241,7 +242,7 @@ impl PartProblem {
     }
 
     /// Keeps the design symmetric, by the numbers of `topo_geom::place::turns`, and computes only the share of the grid
-    /// that it takes.
+    /// or the mesh that it takes.
     pub fn keep_symmetric(&mut self, chosen: &[u8]) -> Result<(), Failure> {
         self.0.as_mut().ok_or_else(taken)?.chosen = chosen_turns(chosen)?;
         Ok(())
@@ -254,6 +255,21 @@ impl PartProblem {
             surface, conditions, ..
         } = self.0.as_ref().ok_or_else(taken)?;
         Ok(symmetry_numbers(symmetries(surface, conditions, &context(id))?))
+    }
+
+    /// For each of the `chosen` turns: 0 if the mesh of the part does not fall onto itself, 1 if it does but none of its
+    /// cells can be left out, 2 if they can. Empty without a mesh.
+    pub fn mesh_symmetries(&self, id: u32, chosen: &[u8]) -> Result<Vec<u8>, Failure> {
+        let Some(volume) = &self.0.as_ref().ok_or_else(taken)?.volume else {
+            return Ok(vec![]);
+        };
+        let fits = turns_of(&volume.mesh, &chosen_turns(chosen)?, &context(id))?;
+        let number = |fit| match fit {
+            Match::No => 0,
+            Match::Whole => 1,
+            Match::Divided => 2,
+        };
+        Ok(fits.into_iter().map(number).collect())
     }
 
     pub fn fix(&mut self, triangles: &js_sys::Uint32Array, x: bool, y: bool, z: bool) -> Result<(), Failure> {

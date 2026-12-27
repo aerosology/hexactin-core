@@ -248,7 +248,7 @@ fn a_constant_strain_passes_through_every_mesh() {
             .map(|x| (0..3).all(|d| x[d] > 0.01 && x[d] < extent[d] - 0.01))
             .collect();
         warp(&mut mesh, 0.12);
-        let mut on = Free::new(&mesh, &problem(&mesh), &parameters).unwrap();
+        let mut on = Free::new(&mesh, &problem(&mesh), &parameters, &[]).unwrap();
         with_threads(2, |cx| {
             on.set_density(cx, &vec![1.0; mesh.points.len()]).unwrap();
             for a in STRAINS {
@@ -282,7 +282,7 @@ fn a_constant_strain_has_the_same_stress_at_every_node() {
         warp(&mut mesh, 0.12);
         // Belongs to no cell.
         mesh.points.push([0.0; 3]);
-        let mut on = Free::new(&mesh, &problem(&mesh), &PARAMETERS).unwrap();
+        let mut on = Free::new(&mesh, &problem(&mesh), &PARAMETERS, &[]).unwrap();
         with_threads(2, |cx| {
             on.set_density(cx, &noise(mesh.points.len(), 5)).unwrap();
             for a in STRAINS {
@@ -308,7 +308,7 @@ fn a_constant_strain_has_the_same_stress_at_every_node() {
 fn a_linear_density_is_integrated_exactly() {
     for cut in [Cut::Hexahedra, Cut::Prisms, Cut::Pyramids] {
         let mesh = cut_box([4, 3, 2], [0.5, 1.0, 1.5], cut);
-        let mut on = Free::new(&mesh, &problem(&mesh), &PARAMETERS).unwrap();
+        let mut on = Free::new(&mesh, &problem(&mesh), &PARAMETERS, &[]).unwrap();
         // ρ = (a + b + c) / 3 with a = x/2, b = y/3, c = z/3 even between 0 and 1: their sum has the mean 3/2 and the
         // variance 3/12, and the mean of its cube is 27/8 + 3 · 3/2 · 3/12.
         let density: Vec<f64> = mesh
@@ -334,7 +334,7 @@ fn cantilever(cut: Cut, refine: usize) -> f64 {
     let mesh = cut_box([8, 2, 2].map(|n| n * refine), [0.5 / refine as f64; 3], cut);
     let mut problem = problem(&mesh);
     clamp(&mut problem, &mesh);
-    let mut on = Free::new(&mesh, &problem, &PARAMETERS).unwrap();
+    let mut on = Free::new(&mesh, &problem, &PARAMETERS, &[]).unwrap();
     let load: Vec<f64> = on.volume_shares().iter().flat_map(|share| [0.0, 0.0, -share]).collect();
     with_threads(4, |cx| {
         on.set_density(cx, &vec![1.0; mesh.points.len()]).unwrap();
@@ -381,7 +381,7 @@ fn strip(through: usize, parameters: &Parameters, unit: f64) -> [f64; 2] {
         }
         problem
     };
-    let mut on = Free::new(&mesh, &problem, parameters).unwrap();
+    let mut on = Free::new(&mesh, &problem, parameters, &[]).unwrap();
     let at_end = |x: &[f64; 3]| (x[0] / unit - 20.0).abs() < 1e-9;
     // The share of the end that belongs to a node
     let side = |x: f64| if x == 0.0 || (x / unit - 1.0).abs() < 1e-9 { 0.5 } else { 1.0 } / through as f64;
@@ -447,7 +447,7 @@ fn a_collapsed_hexahedron_is_a_prism() {
     };
     let u = linear(&prisms, &STRAINS[2]);
     let results = [&prisms, &collapsed].map(|mesh| {
-        let mut on = Free::new(mesh, &problem(mesh), &PARAMETERS).unwrap();
+        let mut on = Free::new(mesh, &problem(mesh), &PARAMETERS, &[]).unwrap();
         with_threads(2, |cx| {
             on.set_density(cx, &vec![1.0; mesh.points.len()]).unwrap();
             let mut node = vec![0.0; mesh.points.len()];
@@ -472,7 +472,7 @@ fn the_filter_keeps_constants_and_volume_and_is_symmetric() {
                 filter_radius: radius,
                 ..PARAMETERS
             };
-            let mut on = Free::new(&mesh, &problem(&mesh), &parameters).unwrap();
+            let mut on = Free::new(&mesh, &problem(&mesh), &parameters, &[]).unwrap();
             with_threads(3, |cx| {
                 let mut first = vec![0.0; nodes];
                 let a = noise(cells, 1);
@@ -513,7 +513,7 @@ fn the_filter_works_on_flat_cells() {
         filter_radius: 7.2,
         ..PARAMETERS
     };
-    let mut on = Free::new(&mesh, &problem(&mesh), &parameters).unwrap();
+    let mut on = Free::new(&mesh, &problem(&mesh), &parameters, &[]).unwrap();
     let cells = noise(mesh.kinds.len(), 1);
     let mut density = vec![0.0; mesh.points.len()];
     with_threads(2, |cx| on.filter(cx, &cells, &mut density)).unwrap();
@@ -562,7 +562,7 @@ fn the_derivative_of_the_energy_is_its_slope() {
                 push: [0.0, 1.0, 0.0],
             })
             .collect();
-        let mut on = Free::new(&mesh, &problem, &parameters).unwrap();
+        let mut on = Free::new(&mesh, &problem, &parameters, &[]).unwrap();
         on.set_contact(&(0..problem.contacts.len()).map(|i| i % 2 == 0).collect::<Vec<_>>());
         with_threads(2, |cx| {
             let (u, v) = (noise(3 * nodes, 1), noise(3 * nodes, 2));
@@ -590,7 +590,7 @@ fn the_derivative_of_the_energy_is_its_slope() {
 fn bent(mesh: &Mesh, parameters: &Parameters, density: impl Fn([f64; 3]) -> f64) -> (usize, f64) {
     let mut problem = problem(mesh);
     clamp(&mut problem, mesh);
-    let mut on = Free::new(mesh, &problem, parameters).unwrap();
+    let mut on = Free::new(mesh, &problem, parameters, &[]).unwrap();
     let load: Vec<f64> = on.volume_shares().iter().flat_map(|share| [0.0, 0.0, -share]).collect();
     let physical: Vec<f64> = mesh.points.iter().map(|x| density(*x)).collect();
     with_threads(4, |cx| {
@@ -707,7 +707,7 @@ fn a_bar_on_rollers_stretches_as_in_the_book() {
         for (fixed, x) in problem.fixed.as_chunks_mut::<3>().0.iter_mut().zip(&mesh.points) {
             *fixed = x.map(|x| x == 0.0);
         }
-        let mut on = Free::new(&mesh, &problem, &PARAMETERS).unwrap();
+        let mut on = Free::new(&mesh, &problem, &PARAMETERS, &[]).unwrap();
         // The forces of a stretch by a thousandth without support at the sides, from a free body
         let a = [
             [1e-3, 0.0, 0.0],
@@ -717,7 +717,7 @@ fn a_bar_on_rollers_stretches_as_in_the_book() {
         let exact: Vec<f64> = mesh.points.iter().flat_map(|x| a.map(|row| dot(&row, x))).collect();
         with_threads(2, |cx| {
             let full = vec![1.0; mesh.points.len()];
-            let mut free = Free::new(&mesh, &self::problem(&mesh), &PARAMETERS).unwrap();
+            let mut free = Free::new(&mesh, &self::problem(&mesh), &PARAMETERS, &[]).unwrap();
             free.set_density(cx, &full).unwrap();
             let load = forces(&free, cx, &exact);
             on.set_density(cx, &full).unwrap();
@@ -747,7 +747,7 @@ fn a_bar_on_springs_moves_as_in_the_book() {
             mesh.points.iter().flat_map(place).collect()
         };
         with_threads(2, |cx| {
-            let mut free = Free::new(&mesh, &problem(&mesh), &PARAMETERS).unwrap();
+            let mut free = Free::new(&mesh, &problem(&mesh), &PARAMETERS, &[]).unwrap();
             free.set_density(cx, &full).unwrap();
             // At x = 0 the area of each node times the pressure, away from the bar
             let load = forces(&free, cx, &stretch(0.0));
@@ -766,7 +766,7 @@ fn a_bar_on_springs_moves_as_in_the_book() {
                     }
                 }
                 let exact = stretch(pressure / stiffness);
-                let mut on = Free::new(&mesh, &problem, &PARAMETERS).unwrap();
+                let mut on = Free::new(&mesh, &problem, &PARAMETERS, &[]).unwrap();
                 on.set_density(cx, &full).unwrap();
                 let mut u = vec![0.0; load.len()];
                 let needed = on.solve(cx, &problem.load, &mut u).unwrap();
@@ -817,7 +817,7 @@ fn stiff_springs_beside_void_do_not_disturb_the_solver() {
         .collect();
     let run = |problem: &Problem| {
         with_threads(2, |cx| {
-            let mut on = Free::new(&mesh, problem, &PARAMETERS).unwrap();
+            let mut on = Free::new(&mesh, problem, &PARAMETERS, &[]).unwrap();
             on.set_density(cx, &density).unwrap();
             let mut u = vec![0.0; load.len()];
             (on.solve(cx, &load, &mut u).unwrap(), dot(&u, &load))
@@ -835,7 +835,7 @@ fn stiff_springs_beside_void_do_not_disturb_the_solver() {
 #[test]
 fn what_nothing_holds_is_reported() {
     let mesh = cut_box([4, 2, 2], [0.5; 3], Cut::Tetrahedra);
-    let mut on = Free::new(&mesh, &problem(&mesh), &PARAMETERS).unwrap();
+    let mut on = Free::new(&mesh, &problem(&mesh), &PARAMETERS, &[]).unwrap();
     with_threads(1, |cx| {
         on.set_density(cx, &vec![1.0; mesh.points.len()]).unwrap();
         let mut load = vec![0.0; 3 * mesh.points.len()];

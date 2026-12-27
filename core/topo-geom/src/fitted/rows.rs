@@ -75,8 +75,8 @@ fn choices(lengths: &[f64], same: &[usize], i: usize) -> Vec<(f64, usize)> {
     let most = own.iter().fold(0.0f64, |m, l| m.max(*l));
     let off = |count: usize| {
         let each = own.iter().map(|l| (count as f64 - l).abs() / l.max(0.5));
-        // So that of two equally good ones the smaller is taken, whatever the file rounds to.
-        each.sum::<f64>() + 0.005 * count as f64 / most.max(0.5)
+        // So that of two equally good ones the larger is taken, whatever the file rounds to.
+        each.sum::<f64>() - 0.005 * count as f64 / most.max(0.5)
     };
     let mut choices: Vec<_> = (1..=(3.0 * most) as usize + 8)
         .map(|count| (off(count), count))

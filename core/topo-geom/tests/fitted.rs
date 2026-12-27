@@ -6,7 +6,9 @@ mod support;
 use std::f64::consts::PI;
 use support::{Triangle, binary, fixture, open, patch, text};
 use topo_core::job::{CancelWord, Context, JobError};
+use topo_core::mesh::{Match, turns_of};
 use topo_core::pool::{NativePool, Pool};
+use topo_geom::place::{Allowed, symmetries, turns};
 use topo_geom::{Fitted, Part, body_fitted};
 
 fn try_fit(part: &Part, size: f64) -> Result<Fitted, JobError> {
@@ -435,6 +437,44 @@ fn a_symmetric_part_gets_a_symmetric_mesh() {
                 !(0..27).any(|i| known.contains(&std::array::from_fn(|d| at[d] + near(i)[d])))
             });
             assert_eq!(alone.count(), 0, "axis {axis}");
+        }
+    }
+}
+
+#[test]
+fn borders_between_cells_lie_on_the_mirror_planes_of_the_part() {
+    let (pool, cancel) = (Pool::new(), CancelWord::new());
+    let cx = Context {
+        pool: &pool,
+        cancel: &cancel,
+        id: 1,
+    };
+    let plate = open("plate.stl", &fixture("geometry/plate_with_holes.stl")).unwrap();
+    // How many of the three planes normal to the axes the part has
+    for (name, part, planes, sizes) in [
+        ("bracket", bracket(), 1, [3.0, 2.0]),
+        // With 2 the plate has three cells through its thickness, so none in the middle.
+        ("plate", plate, 1, [2.0, 1.3]),
+        ("tube", tube(), 2, [1.5, 0.8]),
+        ("cantilever", cantilever(), 2, [1.3, 0.8]),
+        ("cone", cone(), 2, [2.0, 1.2]),
+        ("ring", ring(), 3, [1.5, 1.0]),
+    ] {
+        for unit in [1.0, 1e-3] {
+            let part = open("part.stl", &binary(&moved(&triangles(&part), |p| p.map(|x| x * unit)))).unwrap();
+            let own = symmetries(&part.surface, &[], &cx).unwrap();
+            assert_eq!(own[..3].iter().filter(|a| **a != Allowed::No).count(), planes, "{name}");
+            for size in sizes {
+                let fitted = fit(&part, size * unit);
+                let mesh = &fitted.part.volume.as_ref().unwrap().mesh;
+                let on = turns_of(mesh, &turns()[..3], &cx).unwrap();
+                for (own, on) in own.iter().zip(on) {
+                    assert!(
+                        *own == Allowed::No || on == Match::Divided,
+                        "{name} {size} {unit}: {on:?}"
+                    );
+                }
+            }
         }
     }
 }

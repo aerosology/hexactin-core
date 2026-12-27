@@ -21,8 +21,8 @@ pub struct Voxels {
     full: Vec<bool>,
 }
 
-/// Grid lines through the large flat faces that lie across an axis, evenly in between.
-fn lines(points: &[Vec3], shapes: &Shapes, size: f64) -> [Vec<f64>; 3] {
+/// Grid lines through the places in `mirrors` and the large flat faces that lie across an axis, evenly in between.
+fn lines(points: &[Vec3], shapes: &Shapes, mirrors: [Option<f64>; 3], size: f64) -> [Vec<f64>; 3] {
     let (min, max) = bounds(points);
     std::array::from_fn(|d| {
         let across: f64 = (0..3).filter(|i| *i != d).map(|i| max[i] - min[i]).product();
@@ -34,6 +34,7 @@ fn lines(points: &[Vec3], shapes: &Shapes, size: f64) -> [Vec<f64>; 3] {
             .collect();
         planes.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
         let mut through = vec![min[d], max[d]];
+        through.extend(mirrors[d]);
         for (_, at) in planes {
             if through.iter().all(|x| in_cells((x - at).abs(), size) > 0.6) {
                 through.push(at);
@@ -43,6 +44,11 @@ fn lines(points: &[Vec3], shapes: &Shapes, size: f64) -> [Vec<f64>; 3] {
         let mut lines = vec![through[0]];
         for ends in through.windows(2) {
             lines.extend(spaced(ends[0], ends[1], count(ends[1] - ends[0], size)).skip(1));
+        }
+        if let Some(at) = mirrors[d] {
+            lines.retain(|x| *x <= at);
+            let beyond: Vec<f64> = lines.iter().rev().skip(1).map(|x| 2.0 * at - x).collect();
+            lines.extend(beyond);
         }
         lines
     })
@@ -255,16 +261,18 @@ fn removable(around: &[bool; 27]) -> bool {
 
 impl Voxels {
     /// For `rows` along walls: straight columns, without the cells over or under the ledges.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         surface: &Surface,
         faces: &Faces,
         narrow: &[bool],
         shapes: &Shapes,
         rows: Option<&Vec<Ledge>>,
+        mirrors: [Option<f64>; 3],
         size: f64,
         cx: &Context<'_>,
     ) -> Result<Self, String> {
-        let lines = lines(&surface.points, shapes, size);
+        let lines = lines(&surface.points, shapes, mirrors, size);
         let inner = [0, 1, 2].map(|d| lines[d].len() - 1);
         if inner.iter().map(|n| *n as f64).product::<f64>() > MOST_CELLS {
             return Err("the cells are too small for this part".into());
@@ -296,11 +304,17 @@ impl Voxels {
             full: vec![false; size.iter().product()],
         };
         let mut share = vec![0.0; voxels.full.len()];
-        for (n, s) in shares.iter().enumerate() {
+        for n in 0..shares.len() {
             let at = [n / (inner[1] * inner[2]), n / inner[2] % inner[1], n % inner[2]];
             let i = voxels.number(at.map(|x| x + RIM));
-            share[i] = *s;
-            voxels.full[i] = *s > 0.5;
+            // Beyond a mirror plane a cell gets what its image has.
+            let [x, y, z] = std::array::from_fn(|d| match mirrors[d] {
+                Some(_) => at[d].min(inner[d] - 1 - at[d]),
+                None => at[d],
+            });
+            let s = shares[(x * inner[1] + y) * inner[2] + z];
+            share[i] = s;
+            voxels.full[i] = s > 0.5;
         }
         voxels.mend(&share, cx)?;
         voxels.keep_largest()?;
