@@ -139,7 +139,8 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
     let cut = part.links.without_blends(&part.surface, &faces, size * unit)?;
     let mut refused = String::new();
     // The best mesh first; where walls are about as thin as a cell, only a simpler one may fit.
-    for (faces, rows) in [(&cut, true), (&cut, false), (&faces, false)] {
+    let whole = (cut.of_triangle != faces.of_triangle).then_some((&faces, false));
+    for (faces, rows) in [(&cut, true), (&cut, false)].into_iter().chain(whole) {
         for mirrored in TRIES {
             match layered(faces, rows, mirrored) {
                 Err(JobError::BadInput(why)) => refused = why,

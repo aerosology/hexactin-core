@@ -22,7 +22,7 @@ const XYZ: [Vec3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// `narrow` are the faces that the mesh leaves out. With `rows` walls get straight rows over their whole height, also those
 /// with a slight draft or a ledge. With `mirrored` the cubes end at the mirror planes of the part, and the mesh falls onto
-/// itself.
+/// itself; a part without one is refused.
 #[allow(clippy::too_many_arguments)]
 pub fn mesh(
     surface: &Surface,
@@ -46,6 +46,9 @@ pub fn mesh(
     } else {
         [None; 3]
     };
+    if mirrored && mirrors.iter().all(Option::is_none) {
+        return Err(no("it has no mirror plane".into()));
+    }
     let mut shapes = shapes.clone();
     shapes.planes.iter_mut().for_each(|p| p.normal = turn(p.normal));
     for c in &mut shapes.cylinders {

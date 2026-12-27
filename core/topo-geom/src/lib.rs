@@ -2,6 +2,7 @@
 //!
 //! Face numbers change with the angle that separates faces. Whatever has to last, such as a load, refers to triangles.
 
+#![feature(portable_simd)]
 #![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 mod angle;
