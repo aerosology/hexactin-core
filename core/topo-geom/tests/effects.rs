@@ -192,9 +192,13 @@ fn holds(effect: &Effect) -> [Vec3; 3] {
     }
 }
 
-fn moved(effect: &Effect) -> [Vec3; 2] {
+fn moved(effect: &Effect) -> [Vec3; 3] {
     match effect {
-        Effect::Moved { center, displacement } => [*center, *displacement],
+        Effect::Moved {
+            center,
+            displacement,
+            force,
+        } => [*center, *displacement, *force],
         other => panic!("{other:?} is no load"),
     }
 }
@@ -215,7 +219,9 @@ fn balance(effects: &[Effect], loads: &[(usize, Vec3)], within: f64) {
         add_one(center, force, moment);
     }
     for (n, force) in loads {
-        add_one(moved(&effects[*n])[0], *force, [0.0; 3]);
+        let [center, _, pulls] = moved(&effects[*n]);
+        same(pulls, *force, 1e-9 * size(*force));
+        add_one(center, *force, [0.0; 3]);
     }
     assert!(size(force) < within * most, "{force:?} {effects:?}");
     assert!(size(moment) < within * most_moment, "{moment:?} {effects:?}");
@@ -297,6 +303,29 @@ fn what_acts_on_a_held_face_counts() {
         balance(&effects, &[(2, DOWN), (3, [70.0, 0.0, 0.0])], 1e-4);
         let [one, other] = [0, 1].map(|n| holds(&effects[n]));
         (0..3).for_each(|i| same(one[i], other[i], 1e-6 * (1.0 + size(one[i]))));
+    }
+}
+
+#[test]
+fn a_force_per_area_is_given_with_all_of_its_faces() {
+    for (unit, cells) in [1.0, 25.4].iter().flat_map(|unit| ALL.map(|cells| (*unit, cells))) {
+        let effects = Case {
+            unit,
+            ..Case::new(cells)
+        }
+        .effects(|surface| {
+            vec![
+                fixed(face(surface, 0, 0.0, |_| true)),
+                FaceCondition::Force {
+                    triangles: face(surface, 0, 1.0, |_| true),
+                    force: [0.0, 0.0, 5.0],
+                    per: Per::Area,
+                    aim: None,
+                },
+            ]
+        });
+        let all = 5.0 * SIZE[1] * SIZE[2] * unit * unit;
+        balance(&effects, &[(1, [0.0, 0.0, all])], 1e-4);
     }
 }
 

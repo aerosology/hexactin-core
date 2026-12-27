@@ -278,6 +278,9 @@ test('half of the symmetric bracket is computed, with the same design here and n
   });
   expect(moved.displacement[0]).toBeGreaterThan(0);
   expect(moved.displacement[1]).toBeCloseTo(0, 9);
+  [100, 0, 20].forEach((all, axis) => {
+    expect(moved.force[axis]).toBeCloseTo(all, 9);
+  });
   expect(seen.images).toEqual(Array(5).fill({ difference: 0, isZero: false }));
   expect(checksum(seen.design)).toBe(await natively(path('fixtures/jobs/bracket-symmetric.json')));
 });

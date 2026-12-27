@@ -185,7 +185,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       job.holds = Uint8Array.from({ length: problem.bolts }, (_, i) => i % 2);
       if (design && String(contact ?? '') !== String(job.holds)) throw error('bad-input', 'the saved design does not fit');
       job.before = 2;
-      job.effects = Float64Array.of(...Array<number>(10).fill(0), 1, 1, 2, 3, 4, 5, 6, 0, 0, 0, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+      job.effects = Float64Array.of(...Array<number>(10).fill(0), 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9);
       if (!problem.loads) job.refusal = noLoad();
       return job;
     }

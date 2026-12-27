@@ -15,8 +15,12 @@ use topo_core::symmetry::{Symmetry, Turn};
 pub enum Effect {
     /// Of a zone
     None,
-    /// The mean displacement of its faces
-    Moved { center: Vec3, displacement: Vec3 },
+    /// The mean displacement of its faces, and all that pulls at them; of an output `force` is its direction.
+    Moved {
+        center: Vec3,
+        displacement: Vec3,
+        force: Vec3,
+    },
     /// What it does to the part, with the moment about the center of its faces. All forces on a part add up to 0.
     Holds { center: Vec3, force: Vec3, moment: Vec3 },
 }
@@ -234,13 +238,14 @@ impl Acts {
             let center = act.center;
             match &act.on {
                 On::Nothing => Effect::None,
-                On::Load { weights, .. } => {
+                On::Load { weights, force } => {
                     let mean = weights.iter().fold([0.0; 3], |sum, (node, weight)| {
                         add(sum, scale(on.displacement(*node as usize), *weight))
                     });
                     Effect::Moved {
                         center,
                         displacement: mean,
+                        force: *force,
                     }
                 }
                 On::Faces | On::Fixed { .. } | On::Nodes(_) => Effect::Holds { center, force, moment },

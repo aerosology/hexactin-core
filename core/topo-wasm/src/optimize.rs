@@ -235,11 +235,15 @@ pub struct SolidPart {
     pub effects: Float64Array,
 }
 
-/// 0 for a zone, 1 with center and displacement, 2 with center, force and moment; the rest is 0.
+/// 0 for a zone, 1 with center, displacement and force, 2 with center, force and moment; the rest is 0.
 fn packed(effect: Effect) -> [f64; 10] {
     let (kind, [a, b, c]) = match effect {
         Effect::None => (0.0, [[0.0; 3]; 3]),
-        Effect::Moved { center, displacement } => (1.0, [center, displacement, [0.0; 3]]),
+        Effect::Moved {
+            center,
+            displacement,
+            force,
+        } => (1.0, [center, displacement, force]),
         Effect::Holds { center, force, moment } => (2.0, [center, force, moment]),
     };
     [kind, a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]
