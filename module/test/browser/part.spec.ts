@@ -366,3 +366,26 @@ test('mesh continuation gives the same design here and natively, also when it is
   expect(seen.rest).toEqual(seen.whole);
   expect(checksum(seen.whole)).toBe(await natively(path('fixtures/jobs/bracket-continuation.json')));
 });
+
+test('a result calculated once more is the same with one and with several threads', async ({ page }) => {
+  test.setTimeout(180_000);
+  const seen = await page.evaluate(async () => {
+    const [engine, single] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
+    const opened = (await engine.run(await topo.bracket('stl'))).result;
+    const { grid } = (await engine.run({ kind: 'plan-grid', cellSize: 4, symmetry: [] })).result;
+    const { surface, material, conditions } = topo.bracketPart(opened, grid, 4, 1);
+    const none = new Uint32Array();
+    const spec = {
+      kind: 'recalculate', surface, grid, material, conditions, cellSize: 4, level: 0.5, deviation: 0.1, held: none, loaded: none, moved: [],
+      density: new Float32Array(grid.cells.reduce((n, c) => n * (c + 1), 1)).fill(1),
+    } as const;
+    const fractions: number[] = [];
+    const [one, other] = [(await engine.run(spec, { onProgress: ({ fraction }) => fractions.push(fraction) })).result, (await single.run(spec)).result];
+    const plain = ({ stress, displacement, values, larger }: typeof one) => ({ stress: [...stress], displacement: [...displacement], values, larger: larger && { ...larger, stress: [...larger.stress] } });
+    return { one: plain(one), other: plain(other), fractions };
+  });
+  expect(seen.one.values.effects.map((e) => e.type)).toEqual(['holds', 'holds', 'moved', 'moved', 'holds', 'holds', 'none', 'none']);
+  expect(seen.one.larger).not.toBeNull();
+  expect(seen.fractions.length).toBeGreaterThan(2);
+  expect(seen.other).toEqual(seen.one);
+});

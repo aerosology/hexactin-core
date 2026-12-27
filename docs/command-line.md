@@ -60,8 +60,8 @@ flat face a circle. Several can lie on one face.
 
 [fixtures/jobs/](../fixtures/jobs) has four complete jobs.
 
-**What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold), and
-computes stress and deformation. The surface from the command line may reach up to one cell beyond the part where material lies at its sides.
+**What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold),
+computes stress and deformation, and calculates a result once more on a mesh along its surface. The surface from the command line may reach up to one cell beyond the part where material lies at its sides.
 
 ## `hexactine mesh <file> <size> <result.msh>`
 

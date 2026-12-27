@@ -22,8 +22,8 @@ const APART: usize = 5;
 const MORE: usize = 2;
 /// Sizes to try for one mesh.
 const TRIES: usize = 9;
-/// What a browser has the memory and the user the patience for.
-const MOST_CELLS: f64 = 3e5;
+/// A mesh of that many takes about a minute, refused ones as well.
+const MOST_CELLS: f64 = 1.5e5;
 /// How far the result may be from the faces of the part it was cut with, as a share of the part.
 const ON_FACE: f64 = 1e-4;
 /// The cosine of the angle between a triangle and the face of the part it lies on.
@@ -366,7 +366,11 @@ impl Job for Recalculation {
         self.stage = match std::mem::replace(&mut self.stage, Stage::Done) {
             Stage::Fit(number) => {
                 let size = self.size_of(number);
-                let too_many = self.result.report.volume.unwrap_or(0.0) > MOST_CELLS * size.powi(3);
+                let volume = self.done.as_ref().map_or(self.result.report.volume, |before| {
+                    // Of all its cells; those at the surface are smaller than `size`.
+                    Some(before.values.cells as f64 * before.values.size.powi(3))
+                });
+                let too_many = volume.unwrap_or(0.0) > MOST_CELLS * size.powi(3);
                 let refused = if too_many {
                     JobError::BadInput("the surface of the result needs more cells than fit here".into())
                 } else {
