@@ -5,6 +5,7 @@
 //! and a layer along the surface (`overlay.rs`). A mesh that does not fill the part is refused with the reason.
 
 mod blocks;
+mod ledges;
 mod overlay;
 mod rows;
 mod shapes;
@@ -78,6 +79,7 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
         return bad("the cells are too small for this part");
     }
     let faces = part.faces(angle)?;
+    let named = faces.of_triangle.clone();
     // Lengths in hundredths of the part, so that no unit and no place matters.
     let (min, max) = bounds(&part.surface.points);
     let extent = (0..3).fold(0.0f64, |m, d| m.max(max[d] - min[d]));
@@ -99,6 +101,7 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
     let origin = Origin {
         part,
         faces: &faces,
+        named: &named,
         scaled: &scaled,
         min,
         unit,
@@ -111,22 +114,40 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
         };
         cx.check_cancelled()?;
         if let Ok(made) = made {
-            match origin.fitted(made, None, &found.narrow, cx) {
+            match origin.fitted(made, None, &found.narrow, &found.widths, cx) {
                 Err(JobError::BadInput(_)) => {}
                 done => return done,
             }
         }
     }
-    let areas = faces.areas.iter().zip(&found.widths);
-    let narrow: Vec<bool> = areas.map(|(area, width)| *area == 0.0 || *width < 0.6 * size).collect();
-    let (made, sides) = overlay::mesh(&scaled, &faces, &found, &narrow, size, cx)?;
-    origin.fitted(made, Some(&sides), &narrow, cx)
+    let layered = |faces: &Faces, rows: bool| {
+        let found = shapes(&scaled, faces, size);
+        let areas = faces.areas.iter().zip(&found.widths);
+        let narrow: Vec<bool> = areas.map(|(area, width)| *area == 0.0 || *width < 0.6 * size).collect();
+        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, size, cx)?;
+        let origin = Origin { faces, ..origin };
+        origin.fitted(made, Some(&sides), &narrow, &found.widths, cx)
+    };
+    // Cells of this size do not see small roundings: the faces beside them end in an edge.
+    let cut = part.links.without_blends(&part.surface, &faces, size * unit)?;
+    // The best mesh first; where walls are about as thin as a cell, only a simpler one may fit.
+    for (faces, rows) in [(&cut, true), (&cut, false)] {
+        match layered(faces, rows) {
+            Err(JobError::BadInput(_)) => {}
+            done => return done,
+        }
+    }
+    layered(&faces, false)
 }
 
 /// What a mesh was made from. `scaled` and `size` are in hundredths of the part, each `unit` long, from `min` on.
+#[derive(Clone, Copy)]
 struct Origin<'a> {
     part: &'a Part,
+    /// In which the mesh is made
     faces: &'a Faces,
+    /// Of the part
+    named: &'a [u32],
     scaled: &'a Surface,
     min: Vec3,
     unit: f64,
@@ -140,11 +161,13 @@ impl Origin<'_> {
         made: Cells,
         sides: Option<&Sides>,
         narrow: &[bool],
+        widths: &[f64],
         cx: &Context<'_>,
     ) -> Result<Fitted, JobError> {
         let Self {
             part,
             faces,
+            named,
             scaled,
             min,
             unit,
@@ -234,15 +257,20 @@ impl Origin<'_> {
         if away as f64 > most_away {
             return Err(no("the mesh would leave its surface; smaller cells may help".into()));
         }
-        let names: Vec<u32> = lies_on.iter().map(|t| faces.of_triangle[*t as usize]).collect();
-        if let Some(lost) = (0..faces.areas.len()).find(|f| !narrow[*f] && !names.contains(&(*f as u32))) {
+        let mut met = vec![false; faces.areas.len()];
+        lies_on.iter().for_each(|t| met[face_of(*t) as usize] = true);
+        // A strip or a remnant beside a rounding may be missed.
+        let few = 4.0 * (size * unit) * (size * unit);
+        if let Some(lost) =
+            (0..met.len()).find(|f| !narrow[*f] && !met[*f] && widths[*f] > size && faces.areas[*f] > few)
+        {
             return Err(no(format!(
                 "with cells of this size the mesh would miss a face with {:.1} % of the surface",
                 100.0 * faces.areas[lost] / part.report.area
             )));
         }
-        let narrow = faces.areas.iter().zip(narrow).filter(|(_, narrow)| **narrow);
-        let left_out = narrow.map(|(area, _)| area).fold(0.0, |sum, area| sum + area) / part.report.area;
+        let missed = faces.areas.iter().zip(&met).filter(|(_, met)| !**met);
+        let left_out = missed.map(|(area, _)| area).fold(0.0, |sum, area| sum + area) / part.report.area;
         Ok(Fitted {
             part: Part {
                 format: part.format,
@@ -254,7 +282,7 @@ impl Origin<'_> {
                 volume: Some(volumes),
                 repair: None,
                 links,
-                cad_faces: Some(names),
+                cad_faces: Some(lies_on.iter().map(|t| named[*t as usize]).collect()),
             },
             lies_on,
             worst,

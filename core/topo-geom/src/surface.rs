@@ -593,6 +593,92 @@ impl Links {
         self.numbered(of_triangle)
     }
 
+    /// Cuts the faces along their roundings that are finer than cells of `size`, which become faces of their own: a flat
+    /// top and the walls it runs into over a small rounding are different faces for a mesh of such cells.
+    pub fn without_blends(&self, surface: &Surface, faces: &Faces, size: f64) -> Result<Faces, JobError> {
+        /// Radius up to which a rounding counts as one, in cells
+        const RADIUS: f64 = 1.0;
+        /// Squared, as in [`Link`]: a rounding turns more than 1 degree from triangle to triangle, and 30 degrees in all.
+        const STEP: f64 = 3e-4;
+        const TURN: f64 = 0.268;
+        let count = self.areas.len();
+        let same = |link: &&Link| {
+            let [a, b] = link.triangles.map(|t| faces.of_triangle[t as usize]);
+            a == b
+        };
+        let mut tight = try_vec(false, count)?;
+        for (link, ends) in self.links.iter().zip(&self.points).filter(|(link, _)| same(link)) {
+            let [a, b] = ends.map(|p| surface.points[p as usize].map(f64::from));
+            let bend = f64::from(link.bend);
+            for t in link.triangles.map(|t| t as usize) {
+                let height = 2.0 * self.areas[t] / length(sub(b, a));
+                tight[t] |= bend > STEP && bend.sqrt() * RADIUS * size > height;
+            }
+        }
+        // A strip has small triangles that bend only at their short sides.
+        let long = |t: usize| {
+            let [a, b, c] = corners(surface, surface.triangles[t]);
+            [sub(b, a), sub(c, b), sub(a, c)]
+                .map(length)
+                .into_iter()
+                .fold(0.0, f64::max)
+        };
+        for _ in 0..2 {
+            let before = tight.clone();
+            for link in self.links.iter().filter(same).filter(|l| f64::from(l.bend) <= STEP) {
+                let [a, b] = link.triangles.map(|t| t as usize);
+                for (t, other) in [(a, b), (b, a)] {
+                    tight[other] |= before[t] && !before[other] && long(other) < RADIUS * size;
+                }
+            }
+        }
+        let joined = |tight: &[bool]| -> Result<Vec<u32>, JobError> {
+            let mut of_triangle: Vec<u32> = room_for(count)?;
+            of_triangle.extend(0..count as u32);
+            for link in self.links.iter().filter(same) {
+                let [a, b] = link.triangles;
+                if tight[a as usize] == tight[b as usize] {
+                    join(&mut of_triangle, a, b);
+                }
+            }
+            for t in 0..count {
+                of_triangle[t] = of_triangle[of_triangle[t] as usize];
+            }
+            Ok(of_triangle)
+        };
+        // What does not turn much is no rounding but a part of the face around it.
+        let groups = joined(&tight)?;
+        let normal = |t: usize| {
+            let [a, b, c] = corners(surface, surface.triangles[t]);
+            let n = cross(sub(b, a), sub(c, a));
+            scale(n, 1.0 / length(n).max(1e-300))
+        };
+        let mut turns = try_vec(false, count)?;
+        // For each group a triangle beside it
+        let mut beside = try_vec(NONE, count)?;
+        for link in self.links.iter().filter(same) {
+            let [a, b] = link.triangles.map(|t| t as usize);
+            for (t, other) in [(a, b), (b, a)].into_iter().filter(|(t, _)| tight[*t]) {
+                let group = groups[t] as usize;
+                if beside[group] == NONE && !tight[other] {
+                    beside[group] = other as u32;
+                }
+            }
+        }
+        for link in self.links.iter().filter(same) {
+            let [a, b] = link.triangles.map(|t| t as usize);
+            for (t, other) in [(a, b), (b, a)].into_iter().filter(|(t, _)| tight[*t]) {
+                let group = groups[t] as usize;
+                if beside[group] != NONE {
+                    let d = sub(normal(other), normal(beside[group] as usize));
+                    turns[group] |= dot(d, d) > TURN;
+                }
+            }
+        }
+        (0..count).for_each(|t| tight[t] &= turns[groups[t] as usize]);
+        self.numbered(joined(&tight)?)
+    }
+
     /// Takes for each triangle the smallest one of its face, or one closer to it that leads there.
     fn numbered(&self, mut of_triangle: Vec<u32>) -> Result<Faces, JobError> {
         let count = of_triangle.len();

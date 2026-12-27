@@ -109,7 +109,7 @@ impl<'a> Skin<'a> {
         })
     }
 
-    fn answer(&self, q: Question) -> Answer {
+    pub fn answer(&self, q: Question) -> Answer {
         let Some(face) = &self.faces[q.face as usize] else {
             return Answer::default();
         };
