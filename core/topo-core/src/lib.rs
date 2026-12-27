@@ -21,4 +21,4 @@ pub mod pool;
 pub mod problem;
 mod stress;
 pub mod symmetry;
-mod vector;
+pub mod vector;

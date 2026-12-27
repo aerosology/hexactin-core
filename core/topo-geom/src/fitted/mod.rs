@@ -24,7 +24,7 @@ use crate::{Faces, Part, Surface, surface};
 use shapes::shapes;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use topo_core::discretization::CellKind;
 use topo_core::job::{Context, JobError};
 
@@ -34,12 +34,16 @@ const MOST_CELLS: f64 = 1e6;
 const VOLUME: f64 = 0.03;
 /// Share of the sides that may be off by more than half a cell.
 const AWAY: f64 = 0.01;
-/// How far mesh and part may be from each other anywhere, in cells, where the mesh has to be close.
+/// How far mesh and part may be from each other, in cells, where the mesh has to be close.
 const CLOSE: f64 = 0.6;
+/// The same for a few points, a share of [`FEW`], such as the tip of a sharp edge. A fold is farther away.
+const CLOSE_FEW: f64 = 0.9;
+const FEW: f64 = 1e-3;
 /// Between the faces of a result, in degrees. Its free surface is rough, and a smaller angle would cut it into many faces.
 const ANGLE_OF_RESULT: f64 = 60.0;
 /// Of the worst corner of a cell; 1 is a right angle, 0 is flat.
 const WORST: f64 = 0.1;
+const OFF: &str = "no mesh along the surface of this part: the mesh would leave its surface; smaller cells may help";
 
 pub struct Fitted {
     /// With the mesh, and with the faces of the part it was made from: each keeps its number unless one is left out.
@@ -75,7 +79,8 @@ pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
 }
 
 /// The same for the surface of a result, whose walls may be only two cells thick: holes get no rows of their own, which
-/// could break such a wall. A mesh is refused that is anywhere farther than [`CLOSE`] from the part, or the part from it.
+/// could break such a wall. A mesh is refused where it is farther than [`CLOSE`] from the part or the part from it, but for
+/// a [`FEW`] points.
 pub fn closely_fitted(result: &Part, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
     fit(result, ANGLE_OF_RESULT, size, true, cx)
 }
@@ -148,7 +153,7 @@ fn fit(part: &Part, angle: f64, size: f64, close: bool, cx: &Context<'_>) -> Res
         let found = shapes(&scaled, faces, size);
         let areas = faces.areas.iter().zip(&found.widths);
         let narrow: Vec<bool> = areas.map(|(area, width)| *area == 0.0 || *width < 0.6 * size).collect();
-        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, !close, mirrored, size, cx)?;
+        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, close, mirrored, size, cx)?;
         let origin = Origin { faces, ..origin };
         origin.fitted(made, Some(&sides), &narrow, &found.widths, cx)
     };
@@ -157,8 +162,15 @@ fn fit(part: &Part, angle: f64, size: f64, close: bool, cx: &Context<'_>) -> Res
     let mut refused = String::new();
     // The best mesh first; where walls are about as thin as a cell, only a simpler one may fit.
     let whole = (cut.of_triangle != faces.of_triangle).then_some((&faces, false));
-    for (faces, rows) in [(&cut, true), (&cut, false)].into_iter().chain(whole) {
-        for mirrored in TRIES {
+    // Along a smoothed surface straight rows leave it more often than they help, and a mesh that cannot be mirrored is
+    // no better in one piece.
+    let (with_rows, tries) = if close {
+        (None, &TRIES[..1])
+    } else {
+        (Some((&cut, true)), &TRIES[..])
+    };
+    for (faces, rows) in with_rows.into_iter().chain([(&cut, false)]).chain(whole) {
+        for &mirrored in tries {
             match layered(faces, rows, mirrored) {
                 Err(JobError::BadInput(why)) => refused = why,
                 done => return done,
@@ -286,11 +298,14 @@ impl Origin<'_> {
             0.0
         };
         if away as f64 > most_away {
-            return Err(no("the mesh would leave its surface; smaller cells may help".into()));
+            return bad(OFF);
         }
-        let limit = CLOSE * size * unit;
-        if close && !(is_close(&own, &part.surface, limit, cx)? && is_close(&part.surface, &own, limit, cx)?) {
-            return Err(no("the mesh would leave its surface; smaller cells may help".into()));
+        let cell = size * unit;
+        if close
+            && !(is_close(&own, &part.surface, cell, &|_| false, cx)?
+                && is_close(&part.surface, &own, cell, &|_| false, cx)?)
+        {
+            return bad(OFF);
         }
         let mut met = vec![false; faces.areas.len()];
         lies_on.iter().for_each(|t| met[face_of(*t) as usize] = true);
@@ -327,25 +342,35 @@ impl Origin<'_> {
     }
 }
 
-/// Whether the corners and middles of all triangles of `one` are at most so far from the other surface.
-fn is_close(one: &Surface, other: &Surface, limit: f64, cx: &Context<'_>) -> Result<bool, JobError> {
+/// Whether the corners and middles of all triangles of `one`, but for those to `skip`, are close to the other surface.
+fn is_close(
+    one: &Surface,
+    other: &Surface,
+    size: f64,
+    skip: &(dyn Fn(Vec3) -> bool + Sync),
+    cx: &Context<'_>,
+) -> Result<bool, JobError> {
     let tree = Tree::new(other.triangles.len(), &|t| corners(other, t), cx)?;
-    let close = AtomicBool::new(true);
     let points = one.points.len();
-    cx.pool.run(points + one.triangles.len(), 256, &|i| {
-        if close.load(Relaxed) {
-            let at = if i < points {
-                one.points[i]
-            } else {
-                let [a, b, c] = corners(one, (i - points) as u32);
-                scale(add(add(a, b), c), 1.0 / 3.0)
-            };
-            if !tree.any_within(at, limit, &|t| distance(at, corners(other, t))) {
-                close.store(false, Relaxed);
-            }
+    let count = points + one.triangles.len();
+    let most = (FEW * count as f64) as usize;
+    let off = AtomicUsize::new(0);
+    cx.pool.run(count, 256, &|i| {
+        if off.load(Relaxed) > most {
+            return;
+        }
+        let at = if i < points {
+            one.points[i]
+        } else {
+            let [a, b, c] = corners(one, (i - points) as u32);
+            scale(add(add(a, b), c), 1.0 / 3.0)
+        };
+        let within = |limit| tree.any_within(at, limit * size, &|t| distance(at, corners(other, t)));
+        if !skip(at) && !within(CLOSE) {
+            off.fetch_add(if within(CLOSE_FEW) { 1 } else { most + 1 }, Relaxed);
         }
     });
-    Ok(close.into_inner())
+    Ok(off.into_inner() <= most)
 }
 
 /// The three neighbors of each corner of a hexahedron, counterclockwise as seen from inside.
@@ -547,4 +572,38 @@ fn block_width(room: f64, size: f64) -> f64 {
 /// How many cells of `size` fit best, at least one.
 fn count(long: f64, size: f64) -> usize {
     (in_cells(long, size).round() as usize).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use topo_core::job::CancelWord;
+    use topo_core::pool::NativePool;
+
+    /// A square of 40 by 40 cells, with points so far from it.
+    fn square(off: &[f64]) -> Surface {
+        let point = |i: usize| [(i % 41) as f64, (i / 41) as f64, off.get(i).copied().unwrap_or(0.0)];
+        let cells = (0..1600).map(|c| (c + c / 40) as u32);
+        Surface {
+            points: (0..41 * 41).map(point).collect(),
+            triangles: cells.flat_map(|a| [[a, a + 1, a + 42], [a, a + 42, a + 41]]).collect(),
+        }
+    }
+
+    #[test]
+    fn a_mesh_may_leave_the_part_in_a_few_points_only() {
+        let (pool, cancel) = (NativePool::new(2).unwrap(), CancelWord::new());
+        let cx = &Context {
+            pool: &pool,
+            cancel: &cancel,
+            id: 1,
+        };
+        let close = |off: &[f64]| is_close(&square(off), &square(&[]), 1.0, &|_| false, cx).unwrap();
+        assert!(close(&[0.55; 100]));
+        assert!(close(&[0.8; 2]));
+        assert!(!close(&[1.0]));
+        assert!(!close(&[0.8; 20]));
+        let skipped = is_close(&square(&[1.0]), &square(&[]), 1.0, &|p| p[2] > 0.9, cx);
+        assert!(skipped.unwrap());
+    }
 }
