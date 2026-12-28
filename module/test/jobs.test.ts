@@ -259,6 +259,15 @@ describe('a box of cubes', () => {
   });
 });
 
+it('counts the wait for the graphics card only for the iteration that waited', async () => {
+  await start({ shared: true, card: true });
+  const waits = async (id: number, spec: JobSpec) => resultOf('optimize', await run(id, spec)).iterations.map((i) => i.graphics?.solve);
+  // Each ends with solving for the deformation.
+  expect(await waits(1, beam(1))).toEqual([1]);
+  expect(await waits(2, { kind: 'resume', maxIterations: 2 })).toEqual([1]);
+  expect(await waits(3, beam(1))).toEqual([1]);
+});
+
 describe('a part for an optimizer outside', () => {
   const placed = (): JobSpec<'analyze-part'> => {
     const { parameters: { penalty, epsilon, filterRadius }, ...rest } = part(1);
