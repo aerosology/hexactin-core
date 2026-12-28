@@ -340,6 +340,59 @@ export interface OptimizePartSpec {
   readonly from?: DesignState;
 }
 
+/**
+ * Places a part for an optimizer that is not in the core: `evaluate` then says what a design does under each of the loads. The engine
+ * keeps it until the next one or the next optimization, a cancel, an error or a crash. What the fields mean is as in `optimize-part`.
+ */
+export interface AnalyzePartSpec extends Omit<OptimizePartSpec, 'kind' | 'continuation' | 'parameters' | 'from'> {
+  readonly kind: 'analyze-part';
+  /**
+   * Each load is the forces with these numbers, counted from 0 in `conditions`, and is solved for itself; what a bolt touches may differ
+   * between them. A force may be in several and has to be in one. Without it all forces are one load. Refused: an `output`, and with
+   * several loads an `aim`.
+   */
+  readonly loads?: readonly (readonly number[])[];
+  readonly parameters: Pick<OptimizeParameters, 'penalty' | 'epsilon' | 'filterRadius' | 'conservatism' | 'bendingModes'>;
+}
+
+export interface AnalyzePartResult {
+  readonly kind: 'analyze-part';
+  /** For each cell of the design 0 if it is free, 1 if it stays solid, 2 if it stays void or lies outside of the part. */
+  readonly zones: Uint8Array;
+}
+
+/** `bad-input` without an `analyze-part` before it. A series of designs that change little from one to the next is the fastest. */
+export interface EvaluateSpec {
+  readonly kind: 'evaluate';
+  /** A density from 0 to 1 for each cell. Those that are not free keep their own. Moved to the engine: empty afterwards. */
+  readonly design: Float64Array;
+  /** At least 1: how sharply the filtered densities are pushed to 0 or 1. */
+  readonly beta: number;
+}
+
+/** Derivatives are those with respect to each value of the design, 0 where it is not free. */
+export interface EvaluateResult extends Pick<Iteration, 'solverIterations' | 'threads' | 'graphics'> {
+  readonly kind: 'evaluate';
+  /** In the order of `loads`. */
+  readonly loads: readonly { readonly compliance: number; readonly change: Float64Array }[];
+  /** Share of the part that is filled. */
+  readonly volume: number;
+  readonly volumeChange: Float64Array;
+  /** Physical densities at the nodes, as in `OptimizeResult`. */
+  readonly density: Float32Array;
+}
+
+/** What each load does to the design evaluated last, solid from `shownFrom` on; `bad-input` without one. */
+export interface DeformSpec {
+  readonly kind: 'deform';
+}
+
+export interface DeformResult {
+  readonly kind: 'deform';
+  /** In the order of `loads`. The `force` of one that does not belong to a load is 0 there. */
+  readonly loads: readonly OptimizeResult['deformation'][];
+}
+
 /** The engine keeps it for `resume` until the next one, a cancel, an error or a crash. */
 export interface OptimizeSpec {
   readonly kind: 'optimize';
@@ -371,6 +424,7 @@ export interface Iteration {
   readonly volume: number;
   readonly change: number;
   readonly beta: number;
+  /** With several loads, of the one that took the most. */
   readonly solverIterations: number;
   /** That computed it. */
   readonly threads?: number;
@@ -552,9 +606,9 @@ export interface FindHolesResult {
   readonly holes: readonly Hole[];
 }
 
-/** Of a part or of the grid of `optimize`; `bad-input` as there. */
+/** Of a part or of the grid of `optimize`; `bad-input` as there. With `loads` each of them has to share a symmetry. */
 export type FindSymmetrySpec =
-  | { readonly kind: 'find-symmetry'; readonly surface: Surface; readonly mesh?: FreeMesh; readonly conditions: readonly FaceCondition[] }
+  | { readonly kind: 'find-symmetry'; readonly surface: Surface; readonly mesh?: FreeMesh; readonly conditions: readonly FaceCondition[]; readonly loads?: AnalyzePartSpec['loads'] }
   | { readonly kind: 'find-symmetry'; readonly grid: GridSpec; readonly conditions: readonly Condition[] };
 
 export interface FoundSymmetry {
@@ -587,6 +641,9 @@ export interface Jobs {
   readonly 'optimize-part': { readonly spec: OptimizePartSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
   readonly 'save-result': { readonly spec: SaveResultSpec; readonly progress: SaveResultProgress; readonly result: SaveResultResult };
   readonly recalculate: { readonly spec: RecalculateSpec; readonly progress: RecalculateProgress; readonly result: RecalculateResult };
+  readonly 'analyze-part': { readonly spec: AnalyzePartSpec; readonly progress: never; readonly result: AnalyzePartResult };
+  readonly evaluate: { readonly spec: EvaluateSpec; readonly progress: never; readonly result: EvaluateResult };
+  readonly deform: { readonly spec: DeformSpec; readonly progress: never; readonly result: DeformResult };
   readonly resume: { readonly spec: ResumeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
 }
 export type JobKind = keyof Jobs;

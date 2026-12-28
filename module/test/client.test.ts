@@ -224,6 +224,15 @@ describe('a file', () => {
     expect(worker().received.at(-1)).toMatchObject({ spec: { bytes: new Uint8Array([1, 2, 3]).buffer } });
   });
 
+  it('moves like the design of an evaluation', async () => {
+    worker().ready();
+    const design = Float64Array.of(0.5, 1);
+    void client.run({ kind: 'evaluate', design, beta: 1 }).catch(() => undefined);
+    await flush();
+    expect(design).toHaveLength(0);
+    expect(worker().received.at(-1)).toMatchObject({ spec: { design: Float64Array.of(0.5, 1) } });
+  });
+
   it('that was moved away before is refused, and the next job runs', async () => {
     worker().ready();
     const bytes = new ArrayBuffer(3);

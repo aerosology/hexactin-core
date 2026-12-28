@@ -112,6 +112,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     bolt(...a: unknown[]) { this.add('bolt', ...a); this.bolts++; }
     solid(...a: unknown[]) { this.add('solid', ...a); }
     void(...a: unknown[]) { this.add('void', ...a); }
+    act_together(...a: unknown[]) { this.add('together', ...a); }
     on_mesh(...a: unknown[]) { this.add('mesh', ...a); }
     keep_symmetric(...a: unknown[]) { this.add('symmetric', ...a); }
     /** Mirrored in x also with its loads, in y without them. */
@@ -158,6 +159,14 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
 
   class SolidPart extends Tracked {
     constructor(readonly stress: Float32Array, readonly displacement: Float32Array, readonly output: number | undefined, readonly effects: Float64Array) {
+      super();
+    }
+  }
+
+  class Evaluated extends Tracked {
+    readonly volume = 0.5;
+    readonly solver_iterations = 10;
+    constructor(readonly compliances: Float64Array, readonly compliance_changes: Float64Array[], readonly volume_change: Float64Array) {
       super();
     }
   }
@@ -230,6 +239,17 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       if (this.done % 10 === 0) this.b *= 2;
       return this.done >= this.limit || this.done >= 1000;
     }
+    started() { this.use(); return this.before === 0; }
+    go_on_as(id: number) { this.running(); this.id = id; }
+    zones() { this.running(); return new Uint8Array(this.values.length).fill(1, 0, 1); }
+    /** Two loads. The nodes then show ten times β. */
+    evaluate(design: Float64Array, beta: number) {
+      this.running();
+      if (design.length !== this.values.length) throw error('bad-input', 'a design needs a density for each cell');
+      compute(this.id);
+      this.done = 10 * beta;
+      return new Evaluated(Float64Array.of(beta, 2 * beta), [design.map((x) => -x), design.map((x) => -2 * x)], new Float64Array(design.length).fill(0.1));
+    }
     resume(id: number, limit: number) {
       this.running();
       if (!Number.isInteger(limit)) throw error('bad-input', 'whole number');
@@ -249,10 +269,11 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     }
     nodes() { this.running(); return this.count; }
     /** Nothing carries the load in the first iteration. */
-    solid(level: number) {
+    solid(level: number, load: number) {
       this.running();
+      if (load > 1) return undefined;
       if (noRoom) throw error('out-of-memory', 'not enough memory');
-      return this.done > 1 ? new SolidPart(new Float32Array(this.count).fill(this.done), new Float32Array(3 * this.count).fill(-level), this.mechanism ? this.done / 20 : undefined, this.effects) : undefined;
+      return this.done > 1 ? new SolidPart(new Float32Array(this.count).fill(this.done), new Float32Array(3 * this.count).fill(-level - load), this.mechanism ? this.done / 20 : undefined, this.effects) : undefined;
     }
     design() { this.running(); return this.values.slice(); }
     iterations() { this.running(); return this.done; }

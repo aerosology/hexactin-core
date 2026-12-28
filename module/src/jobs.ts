@@ -130,11 +130,13 @@ function describe(part: OpenPart, faces: Faces, lostBodies: number): OpenFileRes
 const place = (blocks: readonly Block[]): Float64Array => Float64Array.from(blocks.flatMap(({ min, max }) => [...min, ...max]));
 
 /** JavaScript would silently turn -1 into 4294967295 and 2.7 into 2. */
-function counts(values: Vec3): Uint32Array {
-  const whole = Uint32Array.from(values);
-  if (values.some((v, i) => v !== whole[i])) throw badInput(`the numbers of cells must be whole numbers, not ${values.join(', ')}`);
-  return whole;
+function whole(values: readonly number[], name: string): Uint32Array {
+  const all = Uint32Array.from(values);
+  if (values.some((v, i) => v !== all[i])) throw badInput(`the ${name} must be whole numbers, not ${values.join(', ')}`);
+  return all;
 }
+
+const counts = (values: Vec3): Uint32Array => whole(values, 'numbers of cells');
 
 function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Api['OptimizationParameters']> {
   const p = new api.OptimizationParameters();
@@ -217,22 +219,32 @@ function onPart<T>(api: Api, { surface, conditions, material }: Pick<OptimizePar
 
 const numbersOf = (symmetry: readonly Symmetry[]): Uint8Array => Uint8Array.from(symmetry, (s) => SYMMETRIES.indexOf(s));
 
+function actTogether(problem: PartProblem, loads: JobSpec<'analyze-part'>['loads'] = []): void {
+  for (const forces of loads) problem.act_together(whole(forces, 'numbers of the forces'));
+}
+
+/** An analysis does not use them, so they only have to be allowed. */
+const OF_NO_ANALYSIS = { volumeFraction: 1, moveLimit: 1, betaInterval: 1, betaMax: 1, maxIterations: 1, tolerance: 1 };
+
 function onMesh(problem: PartProblem, mesh: FreeMesh): void {
   problem.on_mesh(mesh.points, mesh.cellSizes, mesh.nodes, mesh.nodeOfPoint, mesh.cellOfTriangle);
 }
 
-function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, material, conditions, symmetry, continuation, parameters, from }: JobSpec<'optimize-part'>): OptimizationJob {
+function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, material, conditions, symmetry, parameters, ...spec }: JobSpec<'optimize-part'> | JobSpec<'analyze-part'>): OptimizationJob {
   const problem = new api.PartProblem(
     surface.points, surface.triangles, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin),
     material.young, material.poisson,
   );
-  const p = parametersOf(api, parameters);
+  const p = parametersOf(api, { ...OF_NO_ANALYSIS, ...parameters });
   try {
     if (mesh) onMesh(problem, mesh);
     for (const condition of conditions) add(problem, condition);
-    p.coarse_iterations = continuation?.coarseIterations;
     if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
-    if (from) goOn(p, from);
+    if (spec.kind === 'analyze-part') actTogether(problem, spec.loads);
+    else {
+      p.coarse_iterations = spec.continuation?.coarseIterations;
+      if (spec.from) goOn(p, spec.from);
+    }
     return api.OptimizationJob.on_part(id, problem, p);
   } finally {
     p.free();
@@ -249,9 +261,9 @@ function lastIteration(job: OptimizationJob): Iteration | null {
 }
 
 /** Comes after the design, which must not be lost when memory runs out here. */
-function deformationOf(job: OptimizationJob, level: number): OptimizeResult['deformation'] {
+function deformationOf(job: OptimizationJob, level: number, load = 0): OptimizeResult['deformation'] {
   try {
-    const solid = job.solid(level);
+    const solid = job.solid(level, load);
     if (!solid) return 'not-carried';
     const { stress, displacement, output, effects } = solid;
     solid.free();
@@ -268,6 +280,8 @@ const BESIDES_SOLVER = 8;
 export function createJobs({ api, memory, graphics, threads, mostThreads }: LoadedCore): (id: JobId, spec: JobSpec) => RunningJob | Promise<RunningJob> {
   let part: OpenPart | null = null;
   let kept: OptimizationJob | null = null;
+  /** For `evaluate` and `deform`, with the level of the design evaluated last. Never beside `kept`. */
+  let analysis: { readonly job: OptimizationJob; readonly loads: number; level: number | null } | null = null;
   /** For the last optimization, also when that goes on. Each one starts anew, as the best number depends on its size. */
   let choice: ThreadChoice | null = null;
   /** The last iteration on large cells. Small ones may want another number. */
@@ -418,6 +432,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         }
         const { mesh } = spec;
         onPart(api, { ...spec, material }, (problem) => {
+          actTogether(problem, spec.loads);
           found = listed(problem.symmetries(id));
           if (!mesh) return;
           onMesh(problem, mesh);
@@ -448,6 +463,81 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       onPart(api, spec, (problem) => new api.RecalculationJob(id, points, triangles, problem, spec.cellSize), spec.grid));
   }
 
+  /** In the memory of the core. */
+  const densityIn = (job: OptimizationJob): Float32Array => {
+    const at = job.show_density();
+    return new Float32Array(memory.buffer, at, job.nodes());
+  };
+
+  function release(): void {
+    kept?.free();
+    kept = null;
+    analysis?.job.free();
+    analysis = null;
+  }
+
+  function analyzePart(id: JobId, spec: JobSpec<'analyze-part'>): RunningJob {
+    release();
+    const job = createPartOptimization(api, id, spec);
+    analysis = { job, loads: Math.max(1, spec.loads?.length ?? 1), level: null };
+    if (graphics) job.accelerate(graphics.set, graphics.solve);
+    choice = newChoice();
+    return {
+      step() {
+        job.step();
+        return job.started();
+      },
+      progress: () => ({}) as never,
+      result: () => ({ kind: 'analyze-part', zones: job.zones() }),
+      end: (failed) => {
+        if (failed) release();
+      },
+    };
+  }
+
+  /** One step of what `analyze-part` has placed. */
+  function analyzed(id: JobId, use: (of: NonNullable<typeof analysis>) => JobResult): RunningJob {
+    const of = analysis;
+    if (!of) throw badInput('there is no part that was placed for this');
+    of.job.go_on_as(id);
+    let result: JobResult | undefined;
+    if (choice) api.set_threads(choice.inUse);
+    return {
+      step() {
+        result = use(of);
+        return true;
+      },
+      progress: () => {
+        throw new Error('an analysis takes one step');
+      },
+      result() {
+        if (!result) throw new Error('there is no analysis');
+        return result;
+      },
+      end(failed) {
+        if (choice) api.set_threads(threads);
+        if (failed) release();
+      },
+    };
+  }
+
+  const evaluate = (id: JobId, { design, beta }: JobSpec<'evaluate'>): RunningJob => analyzed(id, (of) => {
+    const start = performance.now();
+    const used = choice?.inUse ?? threads;
+    const found = of.job.evaluate(design, beta);
+    const { compliances, compliance_changes: changes, volume, volume_change: volumeChange, solver_iterations: solverIterations } = found;
+    found.free();
+    const density = copy(densityIn(of.job));
+    of.level = shownFrom(density);
+    choice?.took(performance.now() - start, solverIterations + BESIDES_SOLVER);
+    return { kind: 'evaluate', loads: changes.map((change, i) => ({ compliance: compliances[i] ?? NaN, change })), volume, volumeChange, density, solverIterations, threads: used, ...(graphics && { graphics: graphics.takeWaited() }) };
+  });
+
+  const deform = (id: JobId): RunningJob => analyzed(id, ({ job, loads, level }) => {
+    if (level === null) throw badInput('no design was evaluated');
+    return { kind: 'deform', loads: Array.from({ length: loads }, (_, load) => deformationOf(job, level, load)) };
+  });
+
   function optimization(job: OptimizationJob): RunningJob {
     const { set_threads } = api;
     if (choice) set_threads(choice.inUse);
@@ -461,8 +551,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
     /** The core's memory itself when shared; otherwise a copy, since a message would carry all of the memory. */
     const show = (): Float32Array => {
-      const at = job.show_density();
-      const view = new Float32Array(memory.buffer, at, job.nodes());
+      const view = densityIn(job);
       return view.buffer instanceof ArrayBuffer ? copy(view) : view;
     };
     return {
@@ -530,13 +619,18 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return recalculate(id, spec);
       case 'optimize':
       case 'optimize-part':
-        kept?.free(); // first, so that there is room for the next one
-        kept = null;
+        release(); // first, so that there is room for the next one
         kept = spec.kind === 'optimize' ? createOptimization(api, id, spec) : createPartOptimization(api, id, spec);
         if (graphics) kept.accelerate(graphics.set, graphics.solve);
         choice = newChoice();
         coarse = spec.kind === 'optimize-part' ? (spec.continuation?.coarseIterations ?? 0) : 0;
         return optimization(kept);
+      case 'analyze-part':
+        return analyzePart(id, spec);
+      case 'evaluate':
+        return evaluate(id, spec);
+      case 'deform':
+        return deform(id);
       case 'resume':
         if (!kept) throw badInput('there is no run to go on with');
         kept.resume(id, spec.maxIterations);

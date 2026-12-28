@@ -201,6 +201,7 @@ impl PartProblem {
             grid,
             material: Material { young, poisson },
             conditions: Vec::new(),
+            together: Vec::new(),
             chosen: Vec::new(),
         })))
     }
@@ -241,6 +242,13 @@ impl PartProblem {
         Ok(())
     }
 
+    /// Adds a load of the forces with these numbers, counted from 0 in the order they were added. Without any all forces
+    /// are one load.
+    pub fn act_together(&mut self, forces: Vec<usize>) -> Result<(), Failure> {
+        self.0.as_mut().ok_or_else(taken)?.together.push(forces);
+        Ok(())
+    }
+
     /// Keeps the design symmetric, by the numbers of `topo_geom::place::turns`, and computes only the share of the grid
     /// or the mesh that it takes.
     pub fn keep_symmetric(&mut self, chosen: &[u8]) -> Result<(), Failure> {
@@ -252,9 +260,17 @@ impl PartProblem {
     /// not share it, 2 if they do. One step that the job `id` can cancel. The grid does not matter.
     pub fn symmetries(&self, id: u32) -> Result<Vec<u8>, Failure> {
         let PartInGrid {
-            surface, conditions, ..
+            surface,
+            conditions,
+            together,
+            ..
         } = self.0.as_ref().ok_or_else(taken)?;
-        Ok(symmetry_numbers(symmetries(surface, conditions, &context(id))?))
+        Ok(symmetry_numbers(symmetries(
+            surface,
+            conditions,
+            together,
+            &context(id),
+        )?))
     }
 
     /// For each of the `chosen` turns: 0 if the mesh of the part does not fall onto itself, 1 if it does but none of its

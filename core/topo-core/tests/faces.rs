@@ -138,11 +138,11 @@ fn a_gray_bar_taken_as_solid_moves_as_in_the_book() {
         cancel: &cancel,
         id: 1,
     };
-    let solid = job.solid(&cx, 0.5).unwrap().unwrap();
+    let solid = job.solid(&cx, 0.5, 0).unwrap().unwrap();
     let exact = 3.0 * (give(BAR.young, 0.3) + 7.7 * 0.3 / BAR.young);
     let end = solid.displacement[3 * 8]; // the last node of the first row
     assert!((end / exact - 1.0).abs() < 1e-5, "{end} {exact}");
-    assert!(job.solid(&cx, 0.7).unwrap().is_none());
+    assert!(job.solid(&cx, 0.7, 0).unwrap().is_none());
 }
 
 /// On springs that are soft across the axis alone, the load across it moves the block as a whole.

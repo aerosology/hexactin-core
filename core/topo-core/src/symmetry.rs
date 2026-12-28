@@ -142,7 +142,8 @@ impl Turn {
                 .all(|(node, held)| self.along_axes(*held) == fixed[image(node)]);
         let become_of = |loads: &Loads| {
             let turned = |f| loads.of(self.vector(f));
-            same(&problem.load, &turned) && same(&problem.output, &turned)
+            let mut loads = problem.load.chunks_exact(3 * grid.node_count());
+            loads.all(|load| same(load, &turned)) && same(&problem.output, &turned)
         };
         [Loads::Kept, Loads::Reversed]
             .into_iter()
@@ -455,7 +456,11 @@ fn halve(
         }
         Ok(half.into_flattened())
     };
-    problem.load = halved(&problem.load)?;
+    let mut halves = room_for(problem.load.len())?;
+    for load in problem.load.chunks_exact(3 * grid.node_count()) {
+        halves.extend(halved(load)?);
+    }
+    problem.load = halves;
     problem.output = halved(&problem.output)?;
     let mut fixed = try_vec([false; 3], nodes)?;
     let mut springs = try_vec([0.0; 3], if problem.springs.is_empty() { 0 } else { nodes })?;

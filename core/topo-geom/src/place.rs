@@ -106,6 +106,14 @@ pub struct Placed {
     pub acts: Acts,
 }
 
+impl Placed {
+    /// As [`Acts::split`]
+    pub(crate) fn split(mut self, together: &[Vec<usize>]) -> Result<Self, JobError> {
+        self.acts.split(&mut self.problem, together)?;
+        Ok(self)
+    }
+}
+
 /// The solver needs about 850 bytes for each (measured), and a browser gives a page at most 4 GiB.
 const MOST_CELLS: f64 = 5e6;
 

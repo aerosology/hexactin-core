@@ -54,10 +54,11 @@ const SAME_SPOT: f64 = 1e-4;
 pub fn symmetries(
     surface: &Surface,
     conditions: &[FaceCondition],
+    together: &[Vec<usize>],
     cx: &Context<'_>,
 ) -> Result<[Allowed; 12], JobError> {
     let shape = Shape::new(surface, cx)?;
-    let loads = Loads::new(surface, &shape, conditions, cx)?;
+    let loads = Loads::new(surface, &shape, conditions, together, cx)?;
     let part = Pieces::new(&shape, None, cx)?;
     let mut all = [Allowed::No; 12];
     for (turn, allowed) in turns().into_iter().zip(&mut all) {
@@ -87,11 +88,12 @@ pub fn is_mirrored(surface: &Surface, cx: &Context<'_>) -> Result<[bool; 3], Job
 pub fn images(
     surface: &Surface,
     conditions: &[FaceCondition],
+    together: &[Vec<usize>],
     chosen: &[Turn],
     cx: &Context<'_>,
 ) -> Result<Vec<Image>, JobError> {
     let shape = Shape::new(surface, cx)?;
-    let loads = Loads::new(surface, &shape, conditions, cx)?;
+    let loads = Loads::new(surface, &shape, conditions, together, cx)?;
     let part = Pieces::new(&shape, None, cx)?;
     let image = |turn: &Turn| {
         if !part.falls_onto(&part, *turn, cx)? {
@@ -109,10 +111,11 @@ pub fn images(
 pub fn symmetry(
     surface: &Surface,
     conditions: &[FaceCondition],
+    together: &[Vec<usize>],
     chosen: &[Turn],
     cx: &Context<'_>,
 ) -> Result<Symmetry, JobError> {
-    let images = images(surface, conditions, chosen, cx)?;
+    let images = images(surface, conditions, together, chosen, cx)?;
     let of = |axis| images.iter().find(|image| image.turn == Turn::mirror(axis));
     Ok(halved(chosen, [0, 1, 2].map(|axis| of(axis)?.loads)))
 }
@@ -261,6 +264,8 @@ struct Load<'a> {
     spot: Option<Spot>,
     /// Those of the holes of a bolt.
     axes: Vec<usize>,
+    /// Whether it belongs to each load
+    belongs: Vec<bool>,
 }
 
 struct Loads<'a>(Vec<Load<'a>>);
@@ -270,16 +275,17 @@ impl<'a> Loads<'a> {
         surface: &Surface,
         shape: &'a Shape,
         conditions: &[FaceCondition],
+        together: &[Vec<usize>],
         cx: &Context<'_>,
     ) -> Result<Self, JobError> {
         let mut loads = vec![];
-        for Checked {
-            condition,
-            triangles,
-            spot,
-            ..
-        } in Checked::new(conditions, shape, cx)?
-        {
+        for (n, one) in Checked::new(conditions, shape, cx)?.into_iter().enumerate() {
+            let Checked {
+                condition,
+                triangles,
+                spot,
+                ..
+            } = one;
             let axes = match condition {
                 FaceCondition::Zone { .. } => continue,
                 FaceCondition::Bolt { triangles, .. } => {
@@ -292,6 +298,7 @@ impl<'a> Loads<'a> {
                 pieces: Pieces::new(shape, Some(&triangles), cx)?,
                 spot: spot.map(|(spot, _)| spot),
                 axes,
+                belongs: together.iter().map(|load| load.contains(&n)).collect(),
             });
         }
         Ok(Self(loads))
@@ -313,7 +320,8 @@ impl<'a> Loads<'a> {
         for one in &self.0 {
             let mut image = None;
             for (n, other) in left.iter().enumerate() {
-                if same_values(&one.condition, &other.condition, turn, kind, &one.axes)
+                if one.belongs == other.belongs
+                    && same_values(&one.condition, &other.condition, turn, kind, &one.axes)
                     && one.spot_falls_onto(other, turn)
                     && one.pieces.falls_onto(&other.pieces, turn, cx)?
                 {

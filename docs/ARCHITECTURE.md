@@ -130,6 +130,12 @@ uses the directions as entered.
 **Stop and resume.** `Optimization` stays alive after its end; further steps equal the uninterrupted run bit for bit. A saved `State`
 (design, iterations, β, contacts that hold, asymptotes of a mechanism) lacks the start vectors, so going on from it agrees up to the tolerance of the solver.
 
+**An optimizer outside** (`Optimization::evaluate`) gives the design and gets the compliance of each load, the volume and their derivatives with
+respect to it; filter, projection, zones and symmetry are those of an optimization. `Problem::load` then holds several loads one after another, each with
+its contacts, displacements and a filter step for its derivative. Compared with the loop inside, an iteration costs 1 to 7 % more with one load (21,378 and
+164,368 cells, Chromium in the cloud, 4 threads); the messages take 1 to 3 ms of it. The loop inside takes one load only, and a mechanism or a force of
+uncertain direction cannot be combined with several.
+
 **Stress and displacement** are those of the saved part, not of the design with its partly filled cells. When a run ends or is stopped,
 `Optimization::solid` solves once more: solid where the density exceeds the level at which the surface is drawn and saved, void elsewhere.
 Each quadrature point gets the share of its piece of the cell that lies above that level, from the density there and how much it varies

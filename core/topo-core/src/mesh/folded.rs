@@ -2,7 +2,7 @@
 
 use super::sorted::{NONE, used};
 use crate::discretization::Mesh;
-use crate::job::{Context, JobError, try_vec};
+use crate::job::{Context, JobError, room_for, try_vec};
 use crate::problem::{Contact, FaceSpring, Problem, Zone};
 use crate::symmetry::{Image, Images, Turn};
 
@@ -360,7 +360,11 @@ impl Folded {
             }
             Ok(sums.into_flattened())
         };
-        problem.load = mean(&problem.load, &|image, f| image.vector(f))?;
+        let mut all = room_for(problem.load.len())?;
+        for load in problem.load.chunks_exact(3 * self.nodes.len()) {
+            all.extend(mean(load, &|image, f| image.vector(f))?);
+        }
+        problem.load = all;
         problem.output = mean(&problem.output, &|image, f| image.vector(f))?;
         problem.springs = mean(&problem.springs, &|image, k| image.turn.along_axes(k))?;
         let mut fixed = try_vec([false; 3], nodes)?;

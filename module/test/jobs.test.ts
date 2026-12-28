@@ -259,6 +259,61 @@ describe('a box of cubes', () => {
   });
 });
 
+describe('a part for an optimizer outside', () => {
+  const placed = (): JobSpec<'analyze-part'> => {
+    const { parameters: { penalty, epsilon, filterRadius }, ...rest } = part(1);
+    return { ...rest, kind: 'analyze-part', loads: [[1], [1]], parameters: { penalty, epsilon, filterRadius } };
+  };
+  const design = new Float64Array(12).fill(0.5);
+
+  it('is placed once and evaluated for each design', async () => {
+    await start({ shared: true });
+    const { zones } = resultOf('analyze-part', await run(1, placed()));
+    expect([...zones]).toEqual([1, ...Array<number>(11).fill(0)]);
+    expect(standIn.given.slice(-2)).toEqual([['together', Uint32Array.of(1)], ['together', Uint32Array.of(1)]]);
+    for (const [id, beta] of [[2, 1], [3, 4]] as const) {
+      const found = resultOf('evaluate', await run(id, { kind: 'evaluate', design, beta }));
+      expect(found.loads).toEqual([{ compliance: beta, change: design.map(() => -0.5) }, { compliance: 2 * beta, change: design.map(() => -1) }]);
+      expect(found.volumeChange).toEqual(design.map(() => 0.1));
+      expect(found).toMatchObject({ volume: 0.5, solverIterations: 10, threads: 1, density: new Float32Array(NODES).fill(10 * beta) });
+      expect(found.density.buffer).toBeInstanceOf(ArrayBuffer);
+    }
+    const { loads } = resultOf('deform', await run(4, { kind: 'deform' }));
+    expect(loads.map((l) => (typeof l === 'string' ? l : l.displacement[0]))).toEqual([-0.5, -1.5]);
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+  });
+
+  it('needs to be placed, and a design to show how that moves', async () => {
+    await start({ shared: false });
+    const badInput = { type: 'failed', issue: { code: 'bad-input' } };
+    expect(await run(1, { kind: 'evaluate', design, beta: 1 })).toMatchObject(badInput);
+    resultOf('analyze-part', await run(2, placed()));
+    expect(await run(3, { kind: 'deform' })).toMatchObject(badInput);
+    // An error ends it, as it ends an optimization.
+    expect(await run(4, { kind: 'evaluate', design, beta: 1 })).toMatchObject(badInput);
+    expect(standIn.alive()).toEqual([]);
+  });
+
+  it('makes room for an optimization, and the other way round', async () => {
+    await start({ shared: false });
+    resultOf('analyze-part', await run(1, placed()));
+    resultOf('optimize', await run(2, part(1)));
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+    expect(await run(3, { kind: 'evaluate', design, beta: 1 })).toMatchObject({ type: 'failed' });
+    resultOf('analyze-part', await run(4, placed()));
+    expect(await run(5, { kind: 'resume', maxIterations: 2 })).toMatchObject({ type: 'failed' });
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+  });
+
+  it('is cancelled while it is evaluated', async () => {
+    await start({ shared: true, stepMs: 20 });
+    resultOf('analyze-part', await run(1, placed()));
+    Atomics.store(new Int32Array(standIn.core.memory.buffer, 0, 1), 0, 2);
+    expect(await run(2, { kind: 'evaluate', design, beta: 1 })).toMatchObject({ type: 'failed', issue: { code: 'cancelled' } });
+    expect(standIn.alive()).toEqual([]);
+  });
+});
+
 describe('a part in a grid', () => {
   it('gets every condition as it was meant', async () => {
     await start({ shared: false });

@@ -70,7 +70,7 @@ fn outcome(mut job: Optimization, grid: &Grid, symmetry: &Symmetry, threads: usi
                 break;
             }
         }
-        let solid = job.solid(cx, 0.5).unwrap().unwrap();
+        let solid = job.solid(cx, 0.5, 0).unwrap().unwrap();
         rows.push([solid.output.unwrap_or(1.0); 4]);
         let mirrored = |u, axis| symmetry.displacement(u, axis);
         let displacement = symmetry.unfold(grid, solid.displacement.as_chunks::<3>().0, mirrored);

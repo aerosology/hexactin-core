@@ -3,11 +3,12 @@
 use super::Checked;
 use super::shape::Shape;
 use crate::memory::{make_room, room_for};
+use crate::scan::bad;
 use crate::vector::{Vec3, add, cross, length, scale, sub};
 use std::collections::BTreeMap;
 use topo_core::discretization::{Grid, LOOSE, number, place};
 use topo_core::faces::pull_on_solid;
-use topo_core::job::JobError;
+use topo_core::job::{JobError, try_vec};
 use topo_core::problem::{FaceSpring, PAIRS, Problem};
 use topo_core::symmetry::{Symmetry, Turn};
 
@@ -15,7 +16,8 @@ use topo_core::symmetry::{Symmetry, Turn};
 pub enum Effect {
     /// Of a zone
     None,
-    /// The mean displacement of its faces, and all that pulls at them; of an output `force` is its direction.
+    /// The mean displacement of its faces, and all that pulls at them; of an output `force` is its direction, and 0 for a
+    /// force that does not belong to this load.
     Moved {
         center: Vec3,
         displacement: Vec3,
@@ -31,6 +33,8 @@ pub struct Acts {
     all: Vec<Act>,
     springs: Vec<Spring>,
     young: f64,
+    /// As in [`Acts::split`]
+    together: Vec<Vec<usize>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +96,7 @@ impl Acts {
             all: conditions.iter().map(act).collect(),
             springs: vec![],
             young,
+            together: vec![],
         }
     }
 
@@ -126,6 +131,48 @@ impl Acts {
                 edge,
             }
         }));
+        Ok(())
+    }
+
+    /// Makes several loads of the forces of `problem`, each of those that act `together`, by the numbers of their
+    /// conditions from 0. A force may be in several. Without any all forces act together, as they do before this.
+    pub(crate) fn split(&mut self, problem: &mut Problem, together: &[Vec<usize>]) -> Result<(), JobError> {
+        if together.is_empty() {
+            return Ok(());
+        }
+        // Its outputs are kept like forces.
+        if !problem.output.is_empty() {
+            return bad("a mechanism can have one load only");
+        }
+        let is_force = |n: &usize| matches!(self.all.get(*n), Some(act) if matches!(act.on, On::Load { .. }));
+        for (n, load) in together.iter().enumerate() {
+            if let Some(other) = load.iter().find(|n| !is_force(n)) {
+                return bad(format!(
+                    "load {}: condition {} is no force, or one of zero",
+                    n + 1,
+                    other + 1
+                ));
+            }
+        }
+        let mut forces = (0..self.all.len()).filter(is_force);
+        if let Some(idle) = forces.find(|n| !together.iter().any(|load| load.contains(n))) {
+            return bad(format!("condition {} (force) belongs to no load", idle + 1));
+        }
+        let size = problem.load.len();
+        let mut all = try_vec(0.0, size * together.len())?;
+        for (load, to) in together.iter().zip(all.chunks_exact_mut(size)) {
+            for (_, act) in self.all.iter().enumerate().filter(|(n, _)| load.contains(n)) {
+                if let On::Load { weights, force } = &act.on {
+                    for (node, weight) in weights {
+                        for (to, force) in to[3 * *node as usize..].iter_mut().zip(force) {
+                            *to += weight * force;
+                        }
+                    }
+                }
+            }
+        }
+        problem.load = all;
+        self.together = together.to_vec();
         Ok(())
     }
 
@@ -166,8 +213,15 @@ impl Acts {
     }
 
     /// `level` as in [`Optimization::solid`](topo_core::opt::Optimization::solid); `contact` says which of the computed
-    /// contacts hold.
-    pub(crate) fn effects(&self, on: &impl Solved, level: f64, contact: &[bool]) -> Result<Vec<Effect>, JobError> {
+    /// contacts hold. Forces that do not belong to this `load` are 0.
+    pub(crate) fn effects(
+        &self,
+        on: &impl Solved,
+        level: f64,
+        contact: &[bool],
+        load: usize,
+    ) -> Result<Vec<Effect>, JobError> {
+        let acts = |n: &usize| self.together.get(load).is_none_or(|load| load.contains(n));
         let holds = self.holding(on, contact)?;
         let mut sums = vec![([0.0; 3], [0.0; 3]); self.all.len()];
         let mut pull = |condition: usize, place: Vec3, force: Vec3| {
@@ -188,7 +242,7 @@ impl Acts {
                 }
             }
         }
-        for act in &self.all {
+        for (_, act) in self.all.iter().enumerate().filter(|(n, _)| acts(n)) {
             if let On::Load { weights, force } = &act.on {
                 for (node, weight) in weights {
                     if let Some((left, _)) = fixed.get_mut(node) {
@@ -234,7 +288,8 @@ impl Acts {
                 On::Nothing | On::Load { .. } | On::Faces => {}
             }
         }
-        let of = |(act, (force, moment)): (&Act, ([f64; 3], [f64; 3]))| {
+        let of = |(n, act): (usize, &Act)| {
+            let (force, moment) = sums[n];
             let center = act.center;
             match &act.on {
                 On::Nothing => Effect::None,
@@ -245,13 +300,13 @@ impl Acts {
                     Effect::Moved {
                         center,
                         displacement: mean,
-                        force: *force,
+                        force: if acts(&n) { *force } else { [0.0; 3] },
                     }
                 }
                 On::Faces | On::Fixed { .. } | On::Nodes(_) => Effect::Holds { center, force, moment },
             }
         };
-        Ok(self.all.iter().zip(sums).map(of).collect())
+        Ok(self.all.iter().enumerate().map(of).collect())
     }
 
     /// For each spring whether it holds; `None` where only its force can tell. A contact beyond a plane does what the one

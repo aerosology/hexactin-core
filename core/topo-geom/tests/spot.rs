@@ -345,7 +345,7 @@ fn on_cubes(cell: f64, chosen: &[Turn]) -> f64 {
         let of = if chosen.is_empty() {
             Symmetry::new(&[], [false; 3])
         } else {
-            symmetry(&surface, &bending(&surface), chosen, cx).unwrap()
+            symmetry(&surface, &bending(&surface), &[], chosen, cx).unwrap()
         };
         let mut run = Optimization::on_symmetric_grid(&grid, Some(inside), problem, &of, PARAMETERS, None).unwrap();
         run.step(cx).unwrap();
@@ -374,7 +374,7 @@ fn the_compliance_settles_as_the_cells_get_finer() {
 fn spots_have_to_be_images_of_each_other_for_a_symmetry() {
     let surface = plate(1, 1.0);
     let shared = |conditions: &[FaceCondition]| {
-        let found = with(|cx| symmetries(&surface, conditions, cx)).unwrap();
+        let found = with(|cx| symmetries(&surface, conditions, &[], cx)).unwrap();
         [0, 1].map(|n| found[n] == Allowed::ByAll)
     };
     let push =

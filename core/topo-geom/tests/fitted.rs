@@ -462,7 +462,7 @@ fn borders_between_cells_lie_on_the_mirror_planes_of_the_part() {
     ] {
         for unit in [1.0, 1e-3] {
             let part = open("part.stl", &binary(&moved(&triangles(&part), |p| p.map(|x| x * unit)))).unwrap();
-            let own = symmetries(&part.surface, &[], &cx).unwrap();
+            let own = symmetries(&part.surface, &[], &[], &cx).unwrap();
             assert_eq!(own[..3].iter().filter(|a| **a != Allowed::No).count(), planes, "{name}");
             for size in sizes {
                 let fitted = fit(&part, size * unit);

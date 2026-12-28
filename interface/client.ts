@@ -140,7 +140,7 @@ export class EngineClient implements Engine {
         return;
       }
       try {
-        this.worker?.postMessage({ type: 'start', id, spec }, 'bytes' in spec ? [spec.bytes] : []);
+        this.worker?.postMessage({ type: 'start', id, spec }, 'bytes' in spec ? [spec.bytes] : 'design' in spec ? [spec.design.buffer] : []);
       } catch (e) {
         // For example a file's bytes that were already moved to an engine.
         job.settle(new EngineError('bad-input', messageOf(e)));
