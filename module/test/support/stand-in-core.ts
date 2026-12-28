@@ -96,6 +96,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     bolts = 0;
     outputs = 0;
     private taken = false;
+    withMesh = false;
     constructor(points: Float64Array, triangles: Uint32Array, cells: Uint32Array, ...rest: unknown[]) {
       super();
       this.cells = cells.reduce((n, c) => n * c, 1);
@@ -118,11 +119,12 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     zone_in_box(...a: unknown[]) { this.add('box', ...a); }
     zone_in_cylinder(...a: unknown[]) { this.add('cylinder', ...a); }
     act_together(...a: unknown[]) { this.add('together', ...a); }
-    on_mesh(...a: unknown[]) { this.add('mesh', ...a); }
+    on_mesh(...a: unknown[]) { this.add('mesh', ...a); this.withMesh = true; }
     keep_symmetric(...a: unknown[]) { this.add('symmetric', ...a); }
     /** Mirrored in x also with its loads, in y without them. */
     symmetries(id: number) { this.use(); compute(id); return Uint8Array.of(2, 1, ...Array<number>(10).fill(0)); }
     mesh_symmetries(id: number, chosen: Uint8Array) { this.use(); compute(id); return chosen.map((n) => 2 - n); }
+    mesh_file(id: number, ...a: unknown[]) { this.add('file', ...a); compute(id); return Uint8Array.of(1, 2, 3); }
     take() {
       this.use();
       if (this.taken) throw error('bad-input', 'another job has taken this part');
@@ -190,6 +192,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     /** Steps before the first iteration: one places the part, another creates the optimization. */
     private before = 0;
     private refusal: Error | null = null;
+    private withMesh = false;
     private holds = new Uint8Array();
     private effects = new Float64Array();
     private readonly mechanism: boolean;
@@ -202,6 +205,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       job.holds = Uint8Array.from({ length: problem.bolts }, (_, i) => i % 2);
       if (design && String(contact ?? '') !== String(job.holds)) throw error('bad-input', 'the saved design does not fit');
       job.before = 2;
+      job.withMesh = problem.withMesh;
       job.effects = Float64Array.of(...Array<number>(10).fill(0), 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9);
       if (!problem.loads) job.refusal = noLoad();
       return job;
@@ -291,6 +295,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       this.shown().fill(this.done);
       return this.at;
     }
+    mesh_density() { this.running(); return this.withMesh ? new Float32Array(4).fill(this.done) : undefined; }
     nodes() { this.running(); return this.count; }
     /** Nothing carries the load in the first iteration. */
     solid(level: number, load: number) {

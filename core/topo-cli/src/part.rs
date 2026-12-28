@@ -10,7 +10,7 @@ use topo_core::problem::{Aim, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{Body, FaceCondition, Per, Spot, plan, sampling_grid, turns};
 use topo_geom::run::{PartInGrid, Run, Stage, Start};
-use topo_geom::{Fitted, OpenFile, Part, Surface, body_fitted, flat_fitted, iso_surface};
+use topo_geom::{Fitted, OpenFile, Part, Surface, body_fitted, flat_fitted, iso_surface, msh, vtu};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -266,21 +266,20 @@ fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
     })
 }
 
-/// Hexahedra along the surface of a part, or a single `layer` in a flat one, and the text of a file with them (Gmsh 2.2).
-pub fn mesh(path: &Path, size: f64, angle: f64, layer: bool, cx: &Context<'_>) -> Result<(String, Fitted)> {
+/// Hexahedra along the surface of a part, or a single `layer` in a flat one.
+pub fn mesh(path: &Path, size: f64, angle: f64, layer: bool, cx: &Context<'_>) -> Result<Fitted> {
     let fit = if layer { flat_fitted } else { body_fitted };
-    let fitted = fit(&read(path, cx)?, angle, size, cx)?;
+    Ok(fit(&read(path, cx)?, angle, size, cx)?)
+}
+
+/// As the ending of its name says.
+pub fn mesh_file(name: &str, fitted: &Fitted, cx: &Context<'_>) -> Result<Vec<u8>> {
     let mesh = &fitted.part.volume.as_ref().ok_or("the part has no mesh")?.mesh;
-    let mut text = format!("$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n{}\n", mesh.points.len());
-    for (i, [x, y, z]) in (1..).zip(&mesh.points) {
-        text += &format!("{i} {x} {y} {z}\n");
+    match name.rsplit('.').next() {
+        Some("msh") => Ok(msh(mesh, cx)?),
+        Some("vtu") => Ok(vtu(mesh, None, cx)?),
+        _ => Err(format!("{name}: a mesh can be written as .msh or .vtu").into()),
     }
-    text += &format!("$EndNodes\n$Elements\n{}\n", mesh.kinds.len());
-    for (i, cell) in (1..).zip(mesh.nodes.chunks(8)) {
-        let nodes: Vec<String> = cell.iter().map(|n| (n + 1).to_string()).collect();
-        text += &format!("{i} 5 2 1 1 {}\n", nodes.join(" "));
-    }
-    Ok((text + "$EndElements\n", fitted))
 }
 
 /// One line per face: its number, area, number of triangles and bounding box.

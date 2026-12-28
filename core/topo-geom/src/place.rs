@@ -4,6 +4,7 @@
 mod acts;
 mod bolt;
 mod clip;
+mod cubes;
 mod groups;
 mod on_mesh;
 mod sampling;
@@ -24,6 +25,7 @@ use acts::On;
 pub(crate) use acts::Solved;
 pub use acts::{Acts, Effect};
 pub use bolt::{Hole, holes};
+pub use cubes::cubes;
 use groups::Groups;
 pub use on_mesh::place_on_mesh;
 pub use sampling::{Sampling, mesh_size, sampling_grid, sampling_layer};

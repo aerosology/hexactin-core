@@ -400,7 +400,7 @@ describe('a part in a grid', () => {
     const { mesh, surface } = resultOf('open-file', await run(1, file(9, 2)));
     expect(mesh).toMatchObject({ nodes: 4, volume: 6, memory: 5000, grid: { size: [0.5, 0.5, 0.5] } });
     if (!mesh) throw new Error('there is a mesh');
-    resultOf('optimize', await run(2, { ...part(1), surface, grid: mesh.grid, mesh: mesh.cells }));
+    expect(resultOf('optimize', await run(2, { ...part(1), surface, grid: mesh.grid, mesh: mesh.cells })).meshDensity).toEqual(Float32Array.of(1, 1, 1, 1));
     // Five different arrays, so that none can take the place of another.
     expect(standIn.given[1]).toEqual([
       'mesh', new Float64Array(12), new Uint32Array([4]), new Uint32Array([0, 1, 2, 3]), new Uint32Array([2, 1, 0]), new Uint32Array(2),
@@ -462,6 +462,18 @@ describe('a file', () => {
     engine.send({ type: 'cancel', id: 5 });
     expect(await run(5, fit(2))).toMatchObject({ issue: { code: 'cancelled' } });
     expect(standIn.alive()).toEqual(['OpenPart']);
+  });
+
+  it('gets its mesh or its cells of a grid as a file', async () => {
+    const [mesh, surface, density] = [{ points: new Float64Array(12), cellSizes: Uint32Array.of(4), nodes: Uint32Array.of(0, 1, 2, 3), nodeOfPoint: new Uint32Array(), cellOfTriangle: new Uint32Array() }, { points: new Float64Array(9), triangles: new Uint32Array(3) }, new Float32Array(4)];
+    expect(await run(1, { kind: 'save-mesh', format: 'msh', mesh })).toMatchObject({ result: { kind: 'save-mesh', bytes: Uint8Array.of(1, 2, 3) } });
+    expect(standIn.given.slice(-2)).toEqual([['mesh', ...Object.values(mesh)], ['file', false, undefined]]);
+    const grid = { cells: [4, 3, 2], size: [1, 1, 1], origin: [0, 0, 0] } as const;
+    resultOf('save-mesh', await run(2, { kind: 'save-mesh', format: 'vtu', surface, grid, density }));
+    expect(standIn.given.slice(-2)).toEqual([['part', surface.points, surface.triangles, Uint32Array.of(4, 3, 2), Float64Array.of(1, 1, 1), new Float64Array(3), 1, 0], ['file', true, density]]);
+    engine.send({ type: 'cancel', id: 3 });
+    expect(await run(3, { kind: 'save-mesh', format: 'msh', mesh })).toMatchObject({ issue: { code: 'cancelled' } });
+    expect(standIn.alive()).toEqual([]);
   });
 
   it('that cannot be read leaves the part before it open', async () => {

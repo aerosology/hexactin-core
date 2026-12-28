@@ -1,7 +1,7 @@
 //! `hexactine faces <file> [--angle A]`: the faces of a part with their numbers. `hexactine optimize <job.json> <result.stl>
 //! [--threads N]`: computes a job on them. `docs/command-line.md` describes both.
 //!
-//! `hexactine mesh <file> <size> <result.msh> [--angle A] [--layer]`: hexahedra that follow the faces of a part.
+//! `hexactine mesh <file> <size> <result.msh|result.vtu> [--angle A] [--layer]`: hexahedra that follow the faces of a part.
 //!
 //! `hexactine check [--cells N] [--threads N]`: the system check natively, printed as JSON.
 //!
@@ -25,7 +25,7 @@ use topo_core::symmetry::{Symmetry, Turn};
 
 const USAGE: &str = "usage: hexactine faces <file> [--angle A]
        hexactine optimize <job.json> <result.stl> [--threads N]
-       hexactine mesh <file> <size> <result.msh> [--angle A] [--layer]
+       hexactine mesh <file> <size> <result.msh|result.vtu> [--angle A] [--layer]
        hexactine check [--cells N] [--threads N]
        hexactine run <case.json> [--free] [--threads N] [--iterations N] [--half AXES]";
 
@@ -166,12 +166,13 @@ fn mesh(path: &str, size: &str, result: &str, options: &[String]) -> Result<(), 
         id: 1,
     };
     let start = Instant::now();
-    let (text, fitted) = part::mesh(Path::new(path), size.parse()?, angle, layer, &cx)?;
-    std::fs::write(result, text).map_err(|e| format!("{result}: {e}"))?;
+    let fitted = part::mesh(Path::new(path), size.parse()?, angle, layer, &cx)?;
+    let took = start.elapsed().as_secs_f64();
+    std::fs::write(result, part::mesh_file(result, &fitted, &cx)?).map_err(|e| format!("{result}: {e}"))?;
     println!(
         "{} hexahedra in {:.2} s, {:.2} % of the volume, worst corner {:.2} of a right one, {:.1} % of the surface left out",
         fitted.part.volume.map_or(0, |v| v.mesh.kinds.len()),
-        start.elapsed().as_secs_f64(),
+        took,
         100.0 * fitted.volume,
         fitted.worst,
         100.0 * fitted.left_out,

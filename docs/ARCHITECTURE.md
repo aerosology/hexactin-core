@@ -368,6 +368,11 @@ comes from: that tells which bodies join a force with a support. This is the STL
 with the original file (`step-save.ts`), so the faces of the part stay what they were. Both libraries are
 loaded when they are needed, and nothing keeps them, because their memory cannot shrink.
 
+**Saving a mesh** (`mesh/write.rs`, job `save-mesh`): that of a free mesh, or the cells of a grid that lie in the part as whole hexahedra (`cubes`), as
+Gmsh 2.2 or VTK. `open-file` reads both again, coordinates bit for bit. A VTK file can hold the densities. They belong to the nodes, so a cell
+gets the mean of its nodes. The densities at the nodes of a free mesh are `meshDensity` in the result of an optimization; `density` is what the grid
+that shows it reads off.
+
 **Calculating a result once more** (`recalculate.rs`, job `recalculate`). In cubes the surface of a result makes stairs, and stress is read off across
 cells that it cuts: where it is highest it comes out 7 to 20 % too low. So the surface that would be saved gets hexahedra along it and is computed as
 a solid part:

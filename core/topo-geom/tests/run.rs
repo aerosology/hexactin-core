@@ -392,14 +392,18 @@ fn what_cannot_be_meant_is_refused() {
     assert!(refused(Case::new(Some(24))).contains("at least one"));
 }
 
-/// Compliances, cells computed and the density that the page sees, on the mesh along the surface of a round cantilever.
-fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<(Vec<f64>, usize, Vec<f32>), JobError> {
+/// Compliances, cells computed and the density that the page sees in the grid and at the nodes of the mesh, on the mesh along the surface of
+/// a round cantilever.
+type OnMesh = (Vec<f64>, usize, Vec<f32>, Vec<f32>);
+
+fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<OnMesh, JobError> {
     on(threads, |cx| {
         let part = open("", &fixture("geometry/round_cantilever.stl")).unwrap();
         let corners = |t: &[u32; 3]| t.map(|p| part.surface.points[p as usize].map(|x| x * unit));
         let scaled: Vec<Triangle> = part.surface.triangles.iter().map(corners).collect();
         let part = body_fitted(&open("", &binary(&scaled)).unwrap(), 30.0, size * unit, cx)?.part;
         let volume = part.volume.unwrap();
+        let nodes = volume.mesh.points.len();
         let end = |inside: &dyn Fn(f64) -> bool| where_all(&part.surface, |p| inside(p[0] / unit));
         let conditions = vec![
             FaceCondition::Fixed {
@@ -444,7 +448,9 @@ fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<(V
             };
         };
         let compliances = go(&mut run, cx, 8).iter().map(|i| i.compliance).collect();
-        Ok((compliances, state(&run).design.len(), density(&run)))
+        let own = run.mesh_density()?.unwrap();
+        assert_eq!(own.len(), nodes);
+        Ok((compliances, state(&run).design.len(), density(&run), own))
     })
 }
 
@@ -460,9 +466,11 @@ fn a_share_of_a_mesh_along_the_surface_gives_the_same_part() {
             for (a, b) in own.0.iter().zip(&whole.0) {
                 assert!((a / b - 1.0).abs() < 1e-5, "{a} {b}");
             }
-            let off = own.2.iter().zip(&whole.2).map(|(a, b)| (a - b).abs());
-            let off = off.fold(0.0, f32::max);
-            assert!(off < 2e-3, "{off}");
+            for (own, whole) in [(&own.2, &whole.2), (&own.3, &whole.3)] {
+                let off = own.iter().zip(whole).map(|(a, b)| (a - b).abs());
+                let off = off.fold(0.0, f32::max);
+                assert!(off < 2e-3, "{off}");
+            }
         }
         let small = on_a_mesh(2, 1e-3, size, &both).unwrap();
         for (a, b) in small.0.iter().zip(&whole.0) {

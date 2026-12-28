@@ -23,6 +23,11 @@ extern "C" {
     pub type Uint32Array;
     #[wasm_bindgen(constructor, catch)]
     fn new(view: &js_sys::Uint32Array) -> Result<Uint32Array, JsValue>;
+
+    #[wasm_bindgen(typescript_type = "Uint8Array<ArrayBuffer>")]
+    pub type Uint8Array;
+    #[wasm_bindgen(constructor, catch)]
+    fn new(view: &js_sys::Uint8Array) -> Result<Uint8Array, JsValue>;
 }
 
 fn no_room<T>(values: &[T]) -> Failure {
@@ -47,4 +52,10 @@ pub fn uint32(values: &[u32]) -> Result<Uint32Array, Failure> {
     // SAFETY: as above.
     let view = unsafe { js_sys::Uint32Array::view(values) };
     Uint32Array::new(&view).map_err(|_| no_room(values))
+}
+
+pub fn uint8(values: &[u8]) -> Result<Uint8Array, Failure> {
+    // SAFETY: as above.
+    let view = unsafe { js_sys::Uint8Array::view(values) };
+    Uint8Array::new(&view).map_err(|_| no_room(values))
 }
