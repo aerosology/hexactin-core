@@ -7,10 +7,12 @@ use serde_json::Value;
 use support::*;
 use topo_core::discretization::{CellKind, Grid};
 use topo_core::job::{CancelWord, Context, Job, JobError, Status};
+use topo_core::mesh::Folded;
 use topo_core::opt::{Optimization, State};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Material, Parameters, Problem, Zone};
-use topo_geom::place::{FaceCondition, Per, Sampling, mesh_size, place_on_mesh, sampling_grid};
+use topo_core::symmetry::Turn;
+use topo_geom::place::{Body, FaceCondition, Per, Sampling, images, mesh_size, place_on_mesh, sampling_grid};
 use topo_geom::{Part, Surface, Volume};
 
 const STEEL: Material = Material {
@@ -47,7 +49,7 @@ fn placed(part: &Part, conditions: &[FaceCondition]) -> Problem {
 }
 
 fn try_placed(part: &Part, conditions: &[FaceCondition]) -> Result<Problem, JobError> {
-    with(|cx| place_on_mesh(&part.surface, volume(part), STEEL, conditions, cx).map(|(problem, _)| problem))
+    with(|cx| place_on_mesh(&part.surface, volume(part), STEEL, conditions, None, cx).map(|(problem, _)| problem))
 }
 
 fn volume(part: &Part) -> &Volume {
@@ -243,6 +245,82 @@ fn a_zone_has_the_cells_at_its_faces_and_reaches_as_deep_as_it_says() {
     }
 }
 
+/// Zones are joined over the images: the void one at this end empties the other end too.
+#[test]
+fn no_force_acts_where_the_image_of_a_zone_is_void() {
+    let file = bricks([6, 4, 4], Cut::Hexahedra, false, |[x, y, z]| {
+        [6.0 * x, 4.0 * y, 4.0 * z]
+    });
+    let part = open("a.vtk", &file).unwrap();
+    let [low, top] = [0.0, 4.0].map(|z| where_all(&part.surface, |p| (p[2] - z).abs() < 1e-6));
+    let zone = FaceCondition::ZoneIn {
+        body: Body::Box {
+            min: [0.0; 3],
+            max: [2.0, 9.0, 9.0],
+        },
+        zone: Zone::Void,
+    };
+    let all = [fixed(low), force(top, [0.0, 0.0, 5.0], Per::Total), zone];
+    let load = with(|cx| {
+        let own = volume(&part);
+        let images = images(&part.surface, &all, &[], &[Turn::mirror(0)], cx)?;
+        let folded = Folded::new(&own.mesh, &images, cx)?;
+        place_on_mesh(&part.surface, own, STEEL, &all, Some(&folded), cx)
+    })
+    .unwrap()
+    .0
+    .load;
+    close(load.iter().sum(), 5.0, 1e-9);
+    for (n, place) in volume(&part).mesh.points.iter().enumerate() {
+        assert!(load[3 * n + 2] == 0.0 || (1.99..4.01).contains(&place[0]), "{place:?}");
+    }
+}
+
+#[test]
+fn a_zone_in_a_body_takes_the_force_off_its_cells() {
+    for (cut, length) in CUTS.into_iter().flat_map(|cut| [1.0, 1e-3].map(|length| (cut, length))) {
+        let file = bricks([6, 4, 4], cut, false, |[x, y, z]| {
+            [6.0 * x, 4.0 * y, 4.0 * z].map(|x| x * length)
+        });
+        let part = open("a.vtk", &file).unwrap();
+        let [low, top] = [0.0, 4.0].map(|z| where_all(&part.surface, |p| (p[2] / length - z).abs() < 1e-6));
+        let zone = FaceCondition::ZoneIn {
+            body: Body::Box {
+                min: [0.0; 3],
+                max: [3.0, 9.0, 9.0].map(|x| x * length),
+            },
+            zone: Zone::Void,
+        };
+        let on_top = |per| {
+            [
+                fixed(low.clone()),
+                force(top.clone(), [0.0, 0.0, 5.0], per),
+                zone.clone(),
+            ]
+        };
+        let problem = placed(&part, &on_top(Per::Total));
+        for ((_, center), found) in cells(volume(&part)).iter().zip(&problem.zones) {
+            assert_eq!(
+                *found == Zone::Void,
+                center[0] <= 3.0 * length * (1.0 + 1e-9),
+                "{cut:?} {center:?}"
+            );
+        }
+        close(problem.load.iter().sum(), 5.0, 1e-9);
+        for (n, place) in volume(&part).mesh.points.iter().enumerate() {
+            assert!(
+                problem.load[3 * n + 2] == 0.0 || place[0] > 2.99 * length,
+                "{cut:?} {place:?}"
+            );
+        }
+        close(
+            placed(&part, &on_top(Per::Area)).load.iter().sum(),
+            5.0 * 12.0 * length * length,
+            1e-6,
+        );
+    }
+}
+
 #[test]
 fn units_scale_only_what_has_a_unit() {
     let conditions = |part: &Part, length: f64| {
@@ -370,7 +448,7 @@ fn what_does_not_fit_together_is_refused() {
     let refusal = |change: fn(&mut Volume, &mut Surface)| {
         let (mut own, mut surface) = (volume(&part).clone(), part.surface.clone());
         change(&mut own, &mut surface);
-        with(|cx| place_on_mesh(&surface, &own, STEEL, &all, cx).map(|(problem, _)| problem))
+        with(|cx| place_on_mesh(&surface, &own, STEEL, &all, None, cx).map(|(problem, _)| problem))
             .err()
             .map(|e| e.to_string())
     };

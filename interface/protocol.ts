@@ -244,6 +244,8 @@ export interface PlanGridSpec {
   readonly symmetry: readonly Symmetry[];
   /** For a run with `continuation`: the grid can then be divided into cells twice as large. */
   readonly continuation?: boolean;
+  /** For a plane problem, without `continuation`: a single layer of cells, as thick as the part along z. */
+  readonly layer?: boolean;
 }
 
 export interface PlanGridResult {
@@ -294,6 +296,11 @@ export interface Spot {
   readonly radius: number;
 }
 
+/** In the length of the surface. A box along x, y and z, or a cylinder between the centers of its two ends. */
+export type Body =
+  | { readonly kind: 'box'; readonly min: Vec3; readonly max: Vec3 }
+  | { readonly kind: 'cylinder'; readonly from: Vec3; readonly to: Vec3; readonly radius: number };
+
 /**
  * Refers to triangles, which outlast a new angle between faces; refused without any. `per`: the value is for all of them together
  * or per area. `within`: acts only on what the spot has of the triangles, exactly, whatever the cells; refused if that is nothing.
@@ -311,8 +318,13 @@ export type FaceCondition =
    * `ends`: whether something pushes at the end with the smaller coordinate and at the other.
    */
   | { readonly type: 'bolt'; readonly triangles: Uint32Array; readonly head: number | null; readonly ends: readonly [boolean, boolean] }
-  /** What lies at most `depth` away from the triangles stays solid or void. */
-  | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number; readonly within?: Spot };
+  /**
+   * What lies at most `depth` away from the triangles stays solid or void. The last zone on a cell counts. Forces and outputs
+   * act only where nothing stays void behind their triangles; a total is that of the rest, and refused if there is none.
+   */
+  | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number; readonly within?: Spot }
+  /** The same for the cells of the part with their center in a body, which needs no faces and may reach beyond the part. */
+  | { readonly type: 'solid' | 'void'; readonly body: Body };
 
 /**
  * Like `optimize`. The volume fraction refers to the part; densities and design cover the whole grid, 0 outside of the part. With

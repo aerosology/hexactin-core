@@ -353,6 +353,8 @@ describe('a part in a grid', () => {
       { type: 'bolt', triangles: one, head: null, ends: [false, true] },
       { type: 'solid', triangles: two, depth: 0.5 },
       { type: 'void', triangles: one, depth: 0.25 },
+      { type: 'solid', body: { kind: 'box', min: [1, 2, 3], max: [4, 5, 6] } },
+      { type: 'void', body: { kind: 'cylinder', from: [1, 2, 3], to: [1, 2, 7], radius: 5 } },
       { type: 'fixed', triangles: two, components: [true, true, true], within: { center: [1, 2, 3], radius: 4 } },
     ];
     const from = part(1);
@@ -372,6 +374,8 @@ describe('a part in a grid', () => {
       ['bolt', one, undefined, false, true],
       ['solid', two, 0.5],
       ['void', one, 0.25],
+      ['box', true, new Float64Array([1, 2, 3]), new Float64Array([4, 5, 6])],
+      ['cylinder', false, new Float64Array([1, 2, 3]), new Float64Array([1, 2, 7]), 5],
       ['fix', two, true, true, true],
       ['within', new Float64Array([1, 2, 3]), 4],
       ['symmetric', Uint8Array.of(2, 11)],
@@ -439,6 +443,8 @@ describe('a file', () => {
     expect(standIn.alive()).toEqual(['OpenPart']);
     resultOf('plan-grid', await run(6, { ...plan(2), continuation: true }));
     expect(standIn.given.at(-1)).toEqual(['plan', 2, Uint8Array.of(1, 4), true]);
+    resultOf('plan-grid', await run(7, { ...plan(2), layer: true }));
+    expect(standIn.given.at(-1)).toEqual(['plan_layer', 2, Uint8Array.of(1, 4)]);
   });
 
   it('gets a mesh along its faces, and stays open when there is none', async () => {

@@ -191,6 +191,12 @@ const createOptimization = (api: Api, id: JobId, spec: OptimizeSpec): Optimizati
 });
 
 function add(problem: PartProblem, condition: FaceCondition): void {
+  if ('body' in condition) {
+    const { type, body } = condition;
+    if (body.kind === 'box') problem.zone_in_box(type === 'solid', Float64Array.from(body.min), Float64Array.from(body.max));
+    else problem.zone_in_cylinder(type === 'solid', Float64Array.from(body.from), Float64Array.from(body.to), body.radius);
+    return;
+  }
   const { type, triangles } = condition;
   if (type === 'fixed') problem.fix(triangles, ...condition.components);
   else if (type === 'force') {
@@ -356,13 +362,13 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
   }
 
-  function planGrid(id: JobId, { cellSize, symmetry, continuation = false }: JobSpec<'plan-grid'>): RunningJob {
+  function planGrid(id: JobId, { cellSize, symmetry, continuation = false, layer = false }: JobSpec<'plan-grid'>): RunningJob {
     const open = part;
     if (!open) throw badInput('no part is open');
     let plan: GridPlan | undefined;
     return {
       step() {
-        plan = open.plan(id, cellSize, numbersOf(symmetry), continuation);
+        plan = layer ? open.plan_layer(id, cellSize, numbersOf(symmetry)) : open.plan(id, cellSize, numbersOf(symmetry), continuation);
         return true;
       },
       progress: () => {

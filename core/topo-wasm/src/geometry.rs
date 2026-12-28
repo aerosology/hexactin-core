@@ -105,6 +105,11 @@ impl OpenPart {
         GridPlan::new(&self.0.surface, cell, chosen, coarse_start, id)
     }
 
+    /// As `plan`, with a single layer of cells for a plane problem.
+    pub fn plan_layer(&self, id: u32, cell: f64, chosen: &[u8]) -> Result<GridPlan, Failure> {
+        GridPlan::of_layer(&self.0.surface, cell, chosen, id)
+    }
+
     /// One step of the job `id`. `angle` is as in `faces`.
     pub fn body_fitted(&self, id: u32, cell: f64, angle: f64) -> Result<FittedPart, Failure> {
         Ok(FittedPart(body_fitted(&self.0, angle, cell, &context(id))?))

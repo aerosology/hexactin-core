@@ -459,7 +459,7 @@ test('a finished part moves under forces at its nodes', async ({ page }) => {
     const part = topo.bracketPart(opened, grid, cellSize, 25);
     const { density } = (await engine.run(part)).result;
     const { surface, conditions, parameters: { penalty, epsilon, filterRadius } } = part;
-    const on = (type: string) => Uint32Array.from(conditions.flatMap((c) => (c.type === type ? [...c.triangles] : [])));
+    const on = (type: string) => Uint32Array.from(conditions.flatMap((c) => (c.type === type && 'triangles' in c ? [...c.triangles] : [])));
     const saved = (await geometry.run({
       kind: 'save-result', format: 'stl', surface, grid, density, level: 0.5, deviation: 0, held: Uint32Array.from([...on('fixed'), ...on('bolt')]), loaded: on('force'), moved: [],
     })).result;

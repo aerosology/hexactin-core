@@ -262,7 +262,7 @@ fn run(
 ) -> Vec<Iteration> {
     with(|cx| {
         let grid = plan(surface, cell, chosen, false, cx)?.grid;
-        let placed = place(surface, &grid, STEEL, conditions, cx)?;
+        let placed = place(surface, &grid, STEEL, conditions, None, cx)?;
         let of = match computed {
             Some(turns) => symmetry(surface, conditions, &[], turns, cx)?,
             None => Symmetry::new(&[], [false; 3]),
@@ -295,7 +295,7 @@ fn a_bolt_holds_the_same_however_the_wall_is_divided() {
     };
     let (grid, problem) = with(|cx| {
         let grid = plan(&surface, 1.0, &[Turn::mirror(1)], false, cx)?.grid;
-        Ok::<_, JobError>((grid, place(&surface, &grid, STEEL, &[bolt], cx)?.problem))
+        Ok::<_, JobError>((grid, place(&surface, &grid, STEEL, &[bolt], None, cx)?.problem))
     })
     .unwrap();
     let (rows, layer) = (grid.cells[1], grid.cells[0] * grid.cells[1]);

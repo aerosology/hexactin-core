@@ -83,13 +83,13 @@ fn spring(triangles: Vec<u32>, per: Per) -> FaceCondition {
 fn on_grid(surface: &Surface, cell: f64, conditions: &[FaceCondition]) -> Result<(Grid, Placed), JobError> {
     with(|cx| {
         let grid = plan(surface, cell, &[], false, cx)?.grid;
-        Ok((grid, place(surface, &grid, STEEL, conditions, cx)?))
+        Ok((grid, place(surface, &grid, STEEL, conditions, None, cx)?))
     })
 }
 
 fn on_mesh(part: &Part, conditions: &[FaceCondition]) -> Result<Problem, JobError> {
     let volume = part.volume.as_ref().unwrap();
-    with(|cx| place_on_mesh(&part.surface, volume, STEEL, conditions, cx).map(|(problem, _)| problem))
+    with(|cx| place_on_mesh(&part.surface, volume, STEEL, conditions, None, cx).map(|(problem, _)| problem))
 }
 
 fn nodes(grid: &Grid) -> Vec<[f64; 3]> {
@@ -341,7 +341,7 @@ fn on_cubes(cell: f64, chosen: &[Turn]) -> f64 {
     let surface = plate(1, 1.0);
     with(|cx| {
         let grid = plan(&surface, cell, &[Turn::mirror(1)], false, cx).unwrap().grid;
-        let Placed { inside, problem, .. } = place(&surface, &grid, STEEL, &bending(&surface), cx).unwrap();
+        let Placed { inside, problem, .. } = place(&surface, &grid, STEEL, &bending(&surface), None, cx).unwrap();
         let of = if chosen.is_empty() {
             Symmetry::new(&[], [false; 3])
         } else {

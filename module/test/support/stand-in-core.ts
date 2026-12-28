@@ -115,6 +115,8 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     bolt(...a: unknown[]) { this.add('bolt', ...a); this.bolts++; }
     solid(...a: unknown[]) { this.add('solid', ...a); }
     void(...a: unknown[]) { this.add('void', ...a); }
+    zone_in_box(...a: unknown[]) { this.add('box', ...a); }
+    zone_in_cylinder(...a: unknown[]) { this.add('cylinder', ...a); }
     act_together(...a: unknown[]) { this.add('together', ...a); }
     on_mesh(...a: unknown[]) { this.add('mesh', ...a); }
     keep_symmetric(...a: unknown[]) { this.add('symmetric', ...a); }
@@ -339,6 +341,12 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       given.push(['plan', cell, chosen, continuation]);
       compute(id);
       if (!(cell > 0)) throw error('bad-input', 'the cells need a positive size');
+      return new GridPlan(cell);
+    }
+    plan_layer(id: number, cell: number, chosen: Uint8Array) {
+      this.use();
+      given.push(['plan_layer', cell, chosen]);
+      compute(id);
       return new GridPlan(cell);
     }
     format() { this.use(); return 'stl'; }

@@ -17,7 +17,7 @@ pub(crate) mod tree;
 pub(crate) mod zone;
 
 use crate::Surface;
-use crate::memory::{make_room, room_for};
+use crate::memory::{CHUNK, make_room, room_for};
 use crate::scan::bad;
 use crate::vector::{Vec3, cross, length, sub};
 use acts::On;
@@ -33,11 +33,12 @@ use spread::Spread;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub(crate) use symmetry::is_mirrored;
 pub use symmetry::{Allowed, images, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns};
-use topo_core::discretization::{Grid, number};
+use topo_core::discretization::{Grid, number, place as place_of};
 use topo_core::job::{Context, JobError, try_vec};
 use topo_core::pool::Parts;
 use topo_core::problem::{Aim, Contact, FaceSpring, Material, PAIRS, Problem, Turning, Zone};
-use topo_core::symmetry::Turn;
+use topo_core::symmetry::{Symmetry, Turn};
+pub use zone::Body;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -53,7 +54,8 @@ pub enum Per {
     Area,
 }
 
-/// On triangles of the surface; refused without any, or if they have no area.
+/// On triangles of the surface; refused without any, or if they have no area. Forces and outputs act only where no zone
+/// of [`Zone::Void`] takes the cell behind the triangle, and a total is that of the rest; refused if nothing is left.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FaceCondition {
     /// Holds the chosen components of the face itself, see [`FaceSpring`].
@@ -94,7 +96,9 @@ pub enum FaceCondition {
         depth: f64,
         zone: Zone,
     },
-    /// Any other but a bolt, on what lies in the spot only. Refused if it has nothing of the triangles.
+    /// The cells of the part with their center in the body, wherever it lies. The last zone on a cell counts.
+    ZoneIn { body: Body, zone: Zone },
+    /// Any other on triangles but a bolt, on what lies in the spot only. Refused if it has nothing of the triangles.
     Within { spot: Spot, condition: Box<Self> },
 }
 
@@ -143,39 +147,69 @@ pub fn plan(
     cx: &Context<'_>,
 ) -> Result<Plan, JobError> {
     cx.check_cancelled()?;
-    if !(cell.is_finite() && cell > 0.0) {
-        return bad(format!("the size of a cell must be positive, not {cell}"));
-    }
+    check_cell(cell)?;
     let shape = Shape::new(surface, cx)?;
     let extent = sub(shape.max, shape.min);
-    let count = extent.map(|x| (x / cell - BEYOND).ceil().max(1.0));
+    let count = cubes_along(extent, cell);
     let count = if coarse_start {
         for_coarse_start(count, chosen)
     } else {
         symmetry::counts(count, chosen)
     };
+    lay(surface, &shape, count, [cell; 3], cx)
+}
+
+/// As [`plan`], but for a plane problem: one layer of cells as thick as the part along z, and square along x and y.
+pub fn plan_layer(surface: &Surface, cell: f64, chosen: &[Turn], cx: &Context<'_>) -> Result<Plan, JobError> {
+    cx.check_cancelled()?;
+    check_cell(cell)?;
+    let shape = Shape::new(surface, cx)?;
+    let extent = sub(shape.max, shape.min);
+    let mut count = symmetry::counts(cubes_along([extent[0], extent[1], 0.0], cell), chosen);
+    count[2] = 1.0;
+    lay(surface, &shape, count, [cell, cell, extent[2]], cx)
+}
+
+fn check_cell(cell: f64) -> Result<(), JobError> {
+    if cell.is_finite() && cell > 0.0 {
+        Ok(())
+    } else {
+        bad(format!("the size of a cell must be positive, not {cell}"))
+    }
+}
+
+fn cubes_along(extent: Vec3, cell: f64) -> [f64; 3] {
+    extent.map(|x| (x / cell - BEYOND).ceil().max(1.0))
+}
+
+fn lay(surface: &Surface, shape: &Shape, count: [f64; 3], size: Vec3, cx: &Context<'_>) -> Result<Plan, JobError> {
     let total: f64 = count.iter().product();
     if total > MOST_CELLS {
         return bad("the grid would have more than 5 million cells: choose larger cells");
     }
     let grid = Grid {
         cells: count.map(|n| n as usize),
-        size: [cell; 3],
+        size,
         // What the cells are longer than the part is shared between both ends.
-        origin: [0, 1, 2].map(|d| shape.min[d] - 0.5 * (count[d] * cell - extent[d])),
+        origin: [0, 1, 2].map(|d| shape.min[d] - 0.5 * (count[d] * size[d] - (shape.max[d] - shape.min[d]))),
     };
     grid.check()?;
-    let layers = Layers::new(&shape, &grid, cx)?;
+    let layers = Layers::new(shape, &grid, cx)?;
     let filled = AtomicUsize::new(0);
-    shares::each_run(&shape, &layers, &grid, cx, &|_, shares| {
+    shares::each_run(shape, &layers, &grid, cx, &|_, shares| {
         filled.fetch_add(shares.iter().filter(|s| in_part(s)).count(), Relaxed);
     })?;
     let cells = filled.into_inner();
     if cells == 0 {
         return bad("the part has no volume, or the cells are far larger than the part");
     }
-    let thin = thin::thin(surface, &shape, &grid, cx)?;
+    let thin = thin::thin(surface, shape, &grid, cx)?;
     Ok(Plan { grid, cells, thin })
+}
+
+fn center_of(grid: &Grid, cell: usize) -> Vec3 {
+    let at = place_of(grid.cells, cell);
+    [0, 1, 2].map(|d| grid.origin[d] + (at[d] as f64 + 0.5) * grid.size[d])
 }
 
 fn in_part(shares: &[f32; 8]) -> bool {
@@ -195,12 +229,14 @@ fn volume(shares: &[f32; 8]) -> f64 {
 }
 
 /// Puts the part and its conditions onto a grid. Refuses points that are no numbers and triangles without a point, as
-/// the surface may come from the page.
+/// the surface may come from the page. With a `symmetry`, zones count for their images as well, and no load goes there
+/// into a void one.
 pub fn place(
     surface: &Surface,
     grid: &Grid,
     material: Material,
     conditions: &[FaceCondition],
+    symmetry: Option<&Symmetry>,
     cx: &Context<'_>,
 ) -> Result<Placed, JobError> {
     cx.check_cancelled()?;
@@ -269,6 +305,23 @@ pub fn place(
             // They need to know what is held.
             FaceCondition::Force { .. } | FaceCondition::Output { .. } => {}
             FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
+            FaceCondition::ZoneIn { body, zone } => {
+                let mut reached = false;
+                for (cell, shares) in inside.iter().enumerate() {
+                    if cell % CHUNK == 0 {
+                        cx.check_cancelled()?;
+                    }
+                    if in_part(shares) && body.has(center_of(grid, cell)) {
+                        problem.zones[cell] = *zone;
+                        reached = true;
+                    }
+                }
+                if !reached {
+                    return bad(format!(
+                        "{place} reaches nothing: no center of a cell of the part lies in it"
+                    ));
+                }
+            }
             FaceCondition::Zone { depth, zone, .. } => {
                 let mut reached = false;
                 zone::near(one.count(), &|n| one.piece(&shape, n), *depth, grid, cx, &mut |cell| {
@@ -285,6 +338,9 @@ pub fn place(
             }
         }
         acts.add_new_springs(n, &problem, before, |cell| acts::corners_of(grid, cell))?;
+    }
+    if let Some(symmetry) = symmetry {
+        symmetry.join_zones(grid, &mut problem.zones)?;
     }
     add_loads(&spread, &conditions, &shape, &mut problem, &mut acts, cx)?;
     if grid.cells[2] == 1 && problem.contacts.is_empty() && is_held_along_z(&shape, &conditions) {
@@ -505,7 +561,6 @@ fn add_loads(
     for (to, output) in [(&mut problem.load, false), (&mut problem.output, true)] {
         for (n, one, load, per) in loads(output) {
             let Checked { condition, place, .. } = one;
-            let share = one.share(shape, per);
             let carrier = |cell, p| {
                 groups.carrier(cell, p).or_else(|axis| {
                     bad(format!(
@@ -513,8 +568,28 @@ fn add_loads(
                     ))
                 })
             };
+            let is_void = |cell| problem.zones[number(grid.cells, cell)] == Zone::Void;
+            let (mut left, mut lost) = (0.0, false);
+            spread.over(one.corners(shape), place, &carrier, &mut |cell, _, area| {
+                if is_void(cell) {
+                    lost = true;
+                } else {
+                    left += area;
+                }
+                Ok(())
+            })?;
+            if left == 0.0 {
+                return bad(all_void(place));
+            }
+            let share = match per {
+                Per::Total if lost => 1.0 / left,
+                _ => one.share(shape, per),
+            };
             let each = |visit: &mut dyn FnMut(usize, f64)| {
                 spread.over(one.corners(shape), place, &carrier, &mut |cell, weights, area| {
+                    if is_void(cell) {
+                        return Ok(());
+                    }
                     for (corner, weight) in weights.iter().enumerate() {
                         let node = number(nodes, [0, 1, 2].map(|d| cell[d] + (corner >> d & 1)));
                         visit(node, area * weight);
@@ -544,6 +619,10 @@ fn add_loads(
         }
     }
     Ok(())
+}
+
+fn all_void(place: &str) -> String {
+    format!("{place} acts only on faces in a void zone, where there is nothing to act on")
 }
 
 /// A condition whose numbers are sound.
@@ -610,6 +689,21 @@ impl<'a> Checked<'a> {
                 FaceCondition::Within { spot, condition } => (&**condition, Some(*spot)),
                 whole => (whole, None),
             };
+            if let FaceCondition::ZoneIn { body, .. } = condition {
+                let place = format!("condition {} (zone)", number + 1);
+                if spot.is_some() {
+                    return bad(format!("{place}: a spot needs faces"));
+                }
+                if !body.is_sound() {
+                    return bad(format!("{place}: its body needs a place and a size"));
+                }
+                return Ok(Self {
+                    condition,
+                    triangles: vec![],
+                    spot: None,
+                    place,
+                });
+            }
             let (what, triangles, wrong) = match condition {
                 FaceCondition::Fixed { triangles, components } => (
                     "support",
@@ -653,6 +747,7 @@ impl<'a> Checked<'a> {
                 FaceCondition::Within { .. } => {
                     return bad(format!("condition {}: a spot in a spot", number + 1));
                 }
+                FaceCondition::ZoneIn { .. } => unreachable!("has no faces and is done"),
             };
             let place = format!("condition {} ({what})", number + 1);
             let wrong = wrong.or(spot.and_then(|Spot { center, radius }| {

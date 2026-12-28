@@ -134,7 +134,7 @@ fn faces_of(condition: &mut FaceCondition) -> Option<&mut Vec<u32>> {
         | FaceCondition::Output { triangles, .. }
         | FaceCondition::Spring { triangles, .. }
         | FaceCondition::Bolt { triangles, .. } => Some(triangles),
-        FaceCondition::Zone { .. } => None,
+        FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => None,
         FaceCondition::Within { condition, .. } => faces_of(condition),
     }
 }
@@ -286,7 +286,7 @@ impl Recalculation {
         let Some(volume) = &part.volume else {
             return bad("the mesh is missing");
         };
-        let (problem, acts) = place_on_mesh(&part.surface, volume, self.material, &conditions, cx)?;
+        let (problem, acts) = place_on_mesh(&part.surface, volume, self.material, &conditions, None, cx)?;
         let parameters = Parameters {
             volume_fraction: 1.0,
             penalty: 1.0,

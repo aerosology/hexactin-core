@@ -326,6 +326,31 @@ impl Folded {
         self.copies
     }
 
+    /// A zone counts for all its images, solid before void.
+    pub fn join_zones(&self, zones: &mut [Zone]) -> Result<(), JobError> {
+        let joined = self.joined(zones)?;
+        for (cell, zone) in self.cells.iter().zip(zones) {
+            *zone = joined[*cell as usize];
+        }
+        Ok(())
+    }
+
+    /// The zones of the computed cells
+    fn joined(&self, zones: &[Zone]) -> Result<Vec<Zone>, JobError> {
+        let first = |cell: u32| *self.orbits.get(cell as usize).unwrap_or(&cell) as usize;
+        let mut joined = try_vec(Zone::Free, self.kept.len())?;
+        for (cell, zone) in self.cells.iter().zip(zones) {
+            let all = &mut joined[first(*cell)];
+            if *all != Zone::Solid && *zone != Zone::Free {
+                *all = *zone;
+            }
+        }
+        for cell in 0..joined.len() {
+            joined[cell] = joined[first(cell as u32)];
+        }
+        Ok(joined)
+    }
+
     /// Of the whole to that of the computed share. What the shares have in common only nearly becomes their mean.
     pub(crate) fn reduce(&self, problem: &mut Problem) -> Result<(), JobError> {
         if self.copies > 1 && !problem.turning.is_empty() {
@@ -333,19 +358,7 @@ impl Folded {
                 "forces of uncertain direction need the whole mesh".into(),
             ));
         }
-        // A zone counts for all its images, solid before void.
-        let first = |cell: u32| *self.orbits.get(cell as usize).unwrap_or(&cell) as usize;
-        let mut zones = try_vec(Zone::Free, self.kept.len())?;
-        for (cell, zone) in self.cells.iter().zip(&problem.zones) {
-            let all = &mut zones[first(*cell)];
-            if *all != Zone::Solid && *zone != Zone::Free {
-                *all = *zone;
-            }
-        }
-        for cell in 0..zones.len() {
-            zones[cell] = zones[first(cell as u32)];
-        }
-        problem.zones = zones;
+        problem.zones = self.joined(&problem.zones)?;
 
         let nodes = self.mesh.points.len();
         // Laid back onto the computed share. A node on a plane has fewer images, so its share is smaller.
