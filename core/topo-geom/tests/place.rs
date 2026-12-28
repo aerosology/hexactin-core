@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::f64::consts::PI;
 use std::time::{Duration, Instant};
 use support::*;
 use topo_core::discretization::Grid;
@@ -10,8 +11,9 @@ use topo_core::job::{CancelWord, Context, Job, JobError};
 use topo_core::opt::Optimization;
 use topo_core::pool::{NativePool, Pool};
 use topo_core::problem::{Aim, FaceSpring, Material, Parameters, Problem, Zone};
+use topo_core::symmetry::Turn;
 use topo_geom::Surface;
-use topo_geom::place::{FaceCondition, Per, Placed, Plan, Spot, place, plan};
+use topo_geom::place::{Body, FaceCondition, Per, Placed, Plan, Spot, place, plan, plan_layer};
 
 const STEEL: Material = Material {
     young: 210_000.0,
@@ -128,6 +130,30 @@ fn a_box_of_whole_cells_is_met_exactly() {
     let plan = planned(&surface(&cuboid([0.0; 3], [1.0, 1.0, 1.0], 1)), 0.4);
     assert_eq!(plan.grid.cells, [3; 3]);
     plan.grid.origin.iter().for_each(|x| close(*x, -0.1, 1e-12));
+}
+
+#[test]
+fn a_plate_gets_one_layer_however_large_the_cells() {
+    for length in [1.0, 1e-3, 1.0 / 25.4] {
+        for thickness in [0.04, 3.0] {
+            let plate = surface(&cuboid(
+                [-4.0, 1.0, 2.0].map(|x| x * length),
+                [8.0, 6.0, thickness].map(|x| x * length),
+                1,
+            ));
+            for (cell, along) in [(0.5, [16, 12]), (0.125, [64, 48])] {
+                let Plan { grid, cells, .. } = with(|cx| plan_layer(&plate, cell * length, &[], cx)).unwrap();
+                assert_eq!((grid.cells, cells), ([along[0], along[1], 1], along[0] * along[1]));
+                close(grid.size[2], thickness * length, 1e-5); // of a file in single precision
+                close(grid.origin[2], 2.0 * length, 1e-5);
+                close(filled(&grid, &placed(&plate, &grid, &[]).inside), volume(&plate), 1e-5);
+            }
+            let halved = with(|cx| plan_layer(&plate, 8.0 / 7.0 * length, &[Turn::mirror(0)], cx)).unwrap();
+            assert_eq!(halved.grid.cells, [8, 6, 1]);
+        }
+    }
+    let plate = surface(&cuboid([0.0; 3], [2.0, 2.0, 0.1], 1));
+    assert!(refused(with(|cx| plan_layer(&plate, 0.0, &[], cx))).contains("positive"));
 }
 
 #[test]
@@ -806,6 +832,14 @@ fn zone(triangles: &[u32], depth: f64, zone: Zone) -> FaceCondition {
     }
 }
 
+fn inside(from: [f64; 3], radius: f64) -> FaceCondition {
+    let to = from.map(|x| x + 1.0);
+    FaceCondition::ZoneIn {
+        body: Body::Cylinder { from, to, radius },
+        zone: Zone::Void,
+    }
+}
+
 #[test]
 fn a_zone_reaches_as_deep_as_it_says() {
     // Depth 1 behind the curved face of the tube: a ring from 3.5 to 4.5, and one from 2.5 to 3.5 for the inner face.
@@ -853,6 +887,118 @@ fn a_zone_reaches_as_deep_as_it_says() {
             _ => Zone::Free,
         };
         assert_eq!(*found, expected, "cell {c}");
+    }
+}
+
+#[test]
+fn a_zone_in_a_body_needs_no_faces() {
+    // The same in millimeters, meters and inches, and closer to the volume of the body on finer cells.
+    for length in [1.0, 1e-3, 1.0 / 25.4] {
+        let block = surface(&cuboid([0.0; 3], [12.0, 8.0, 6.0].map(|x| x * length), 1));
+        let at = |p: [f64; 3]| p.map(|x| x * length);
+        let bodies = [
+            (
+                Body::Box {
+                    min: at([2.0, 1.0, -3.0]),
+                    max: at([5.0, 3.0, 4.0]),
+                },
+                3.0 * 2.0 * 4.0,
+            ),
+            (
+                Body::Cylinder {
+                    from: at([6.0, 4.0, 2.0]),
+                    to: at([6.0, 4.0, 9.0]),
+                    radius: 3.0 * length,
+                },
+                PI * 9.0 * 4.0,
+            ),
+            (
+                Body::Cylinder {
+                    from: at([3.0, 2.0, 3.0]),
+                    to: at([9.0, 6.0, 3.0]),
+                    radius: 1.5 * length,
+                },
+                PI * 2.25 * 52f64.sqrt(),
+            ),
+        ];
+        for (body, volume) in bodies {
+            for (cell, precision) in [(0.5, 0.05), (0.125, 0.01)] {
+                let grid = planned(&block, cell * length).grid;
+                let free = FaceCondition::ZoneIn { body, zone: Zone::Void };
+                let zones = placed(&block, &grid, &[free]).problem.zones;
+                let count = zones.iter().filter(|z| **z == Zone::Void).count();
+                close(count as f64 * cell.powi(3), volume, precision);
+            }
+        }
+    }
+    // The last zone on a cell counts, whatever its kind.
+    let block = surface(&cuboid([0.0; 3], [4.0; 3], 1));
+    let grid = planned(&block, 1.0).grid;
+    let all: Vec<u32> = (0..12).collect();
+    let half = FaceCondition::ZoneIn {
+        body: Body::Box {
+            min: [0.0; 3],
+            max: [2.0, 4.0, 4.0],
+        },
+        zone: Zone::Void,
+    };
+    for (order, void) in [
+        ([zone(&all, 9.0, Zone::Solid), half.clone()], 32),
+        ([half, zone(&all, 9.0, Zone::Solid)], 0),
+    ] {
+        let zones = placed(&block, &grid, &order).problem.zones;
+        assert_eq!(zones.iter().filter(|z| **z == Zone::Void).count(), void);
+    }
+}
+
+#[test]
+fn a_force_acts_beside_a_void_zone_only() {
+    let block = surface(&cuboid([0.0; 3], [8.0, 4.0, 4.0], 1));
+    let (top, bottom) = (facing(&block, Some(2), 1.0), facing(&block, Some(2), -1.0));
+    let hollow = |max: f64| FaceCondition::ZoneIn {
+        body: Body::Box {
+            min: [0.0, 0.0, 3.0],
+            max: [max, 4.0, 4.0],
+        },
+        zone: Zone::Void,
+    };
+    for cell in [1.0, 0.5] {
+        let grid = planned(&block, cell).grid;
+        let nodes = grid.cells.map(|c| c + 1);
+        for (per, whole, left) in [(Per::Total, 7.0, 7.0), (Per::Area, 7.0 * 32.0, 7.0 * 12.0)] {
+            let force = FaceCondition::Force {
+                triangles: top.clone(),
+                force: [0.0, 0.0, 7.0],
+                per,
+                aim: None,
+            };
+            // Wherever the zone stands in the list
+            for (zone, expected, from) in [(None, whole, 0.0), (Some(hollow(5.0)), left, 5.0)] {
+                let conditions: Vec<_> = [fixed(&bottom, [true; 3]), force.clone()]
+                    .into_iter()
+                    .chain(zone)
+                    .collect();
+                let load = placed(&block, &grid, &conditions).problem.load;
+                close(load.iter().sum(), expected, 1e-9);
+                let first = (0..load.len() / 3)
+                    .filter(|n| load[3 * n + 2] != 0.0)
+                    .map(|n| n % nodes[0])
+                    .min();
+                assert_eq!(first, Some((from / cell) as usize));
+            }
+        }
+        let up = FaceCondition::Force {
+            triangles: top.clone(),
+            force: [0.0, 0.0, 1.0],
+            per: Per::Total,
+            aim: None,
+        };
+        let conditions = [fixed(&bottom, [true; 3]), up, hollow(8.0)];
+        let message = refused(with(|cx| place(&block, &grid, STEEL, &conditions, cx)));
+        assert!(
+            message.contains("condition 2 (force) acts only on faces in a void zone"),
+            "{message}"
+        );
     }
 }
 
@@ -1140,6 +1286,9 @@ fn what_cannot_be_placed_is_refused_by_name() {
         (zone(&[0], 0.0, Zone::Solid), "zone", "positive"),
         (zone(&[0], f64::NAN, Zone::Void), "zone", "positive"),
         (zone(&[0], 0.2, Zone::Void), "zone", "reaches nothing"),
+        (inside([90.0; 3], 1.0), "zone", "reaches nothing"),
+        (inside([0.0; 3], 0.0), "zone", "place and a size"),
+        (inside([f64::NAN; 3], 1.0), "zone", "place and a size"),
     ] {
         says(&good, &[first(), condition.clone()], &format!("condition 2 ({name})"));
         says(&good, &[first(), condition], why);

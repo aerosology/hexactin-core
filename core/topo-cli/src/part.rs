@@ -8,7 +8,7 @@ use topo_core::job::{Context, Job, Status};
 use topo_core::opt::Iteration;
 use topo_core::problem::{Aim, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
-use topo_geom::place::{FaceCondition, Per, Spot, plan, sampling_grid, turns};
+use topo_geom::place::{Body, FaceCondition, Per, Spot, plan, sampling_grid, turns};
 use topo_geom::run::{PartInGrid, Run, Stage, Start};
 use topo_geom::{Fitted, OpenFile, Part, Surface, body_fitted, iso_surface};
 
@@ -129,16 +129,28 @@ enum Entry {
         head: Option<f64>,
         ends: [bool; 2],
     },
-    Solid {
+    Solid(ZoneEntry),
+    Void(ZoneEntry),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum ZoneEntry {
+    Near {
         faces: Vec<u32>,
         within: Option<SpotEntry>,
         depth: f64,
     },
-    Void {
-        faces: Vec<u32>,
-        within: Option<SpotEntry>,
-        depth: f64,
+    In {
+        body: BodyEntry,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum BodyEntry {
+    Box { min: [f64; 3], max: [f64; 3] },
+    Cylinder { from: [f64; 3], to: [f64; 3], radius: f64 },
 }
 
 /// In the order of [`turns`].
@@ -161,11 +173,23 @@ fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
         let all = (0..).zip(of_triangle);
         Ok(all.filter(|(_, face)| faces.contains(face)).map(|(t, _)| t).collect())
     };
-    let zone = |faces, depth, zone| -> Result<FaceCondition> {
-        Ok(FaceCondition::Zone {
-            triangles: on(faces)?,
-            depth,
-            zone,
+    let zone = |entry, zone| -> Result<_> {
+        Ok(match entry {
+            ZoneEntry::Near { faces, within, depth } => (
+                FaceCondition::Zone {
+                    triangles: on(faces)?,
+                    depth,
+                    zone,
+                },
+                within,
+            ),
+            ZoneEntry::In { body } => {
+                let body = match body {
+                    BodyEntry::Box { min, max } => Body::Box { min, max },
+                    BodyEntry::Cylinder { from, to, radius } => Body::Cylinder { from, to, radius },
+                };
+                (FaceCondition::ZoneIn { body, zone }, None)
+            }
         })
     };
     let (condition, within) = match entry {
@@ -230,8 +254,8 @@ fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
             },
             None,
         ),
-        Entry::Solid { faces, within, depth } => (zone(faces, depth, Zone::Solid)?, within),
-        Entry::Void { faces, within, depth } => (zone(faces, depth, Zone::Void)?, within),
+        Entry::Solid(entry) => zone(entry, Zone::Solid)?,
+        Entry::Void(entry) => zone(entry, Zone::Void)?,
     };
     Ok(match within {
         Some(SpotEntry { center, radius }) => FaceCondition::Within {

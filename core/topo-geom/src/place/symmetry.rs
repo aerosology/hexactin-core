@@ -287,7 +287,7 @@ impl<'a> Loads<'a> {
                 ..
             } = one;
             let axes = match condition {
-                FaceCondition::Zone { .. } => continue,
+                FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => continue,
                 FaceCondition::Bolt { triangles, .. } => {
                     holes(surface, triangles, cx)?.iter().map(|hole| hole.axis).collect()
                 }

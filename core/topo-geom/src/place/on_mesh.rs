@@ -1,7 +1,7 @@
 use super::shape::Shape;
 use super::tree::Tree;
 use super::zone::{ROUNDING, distance};
-use super::{Acts, Bolts, Checked, FaceCondition, On, Per, acts, add_contacts, area, held};
+use super::{Acts, Bolts, Checked, FaceCondition, On, Per, acts, add_contacts, all_void, area, held};
 use crate::memory::{CHUNK, make_room, numbered, room_for};
 use crate::mesh::{key, measure, side_of, sides};
 use crate::scan::bad;
@@ -11,7 +11,7 @@ use crate::{Surface, Volume};
 use topo_core::discretization::{CellKind, Mesh};
 use topo_core::job::{Context, JobError, try_vec};
 use topo_core::math;
-use topo_core::problem::{FaceSpring, Material, PAIRS, Problem, Turning};
+use topo_core::problem::{FaceSpring, Material, PAIRS, Problem, Turning, Zone};
 
 /// Puts conditions on the faces of a part onto its own mesh. Where a condition has one triangle of a side of a cell,
 /// the whole side counts, except for bolts. Supports and springs go to the nodes. A zone has the cells that touch its
@@ -34,6 +34,11 @@ pub fn place_on_mesh(
     let nodes = mesh.points.len();
     let mut problem = Problem::new(material, mesh.kinds.len(), nodes)?;
     let mut all_acts = Acts::new(material.young, &conditions, &shape);
+    for one in &conditions {
+        own.add_zone(&shape, one, &mut problem.zones, cx)?;
+    }
+    let zones = problem.zones.clone();
+    let is_void = |cell: u32| zones[cell as usize] == Zone::Void;
     for (n, one) in conditions.iter().enumerate() {
         let before = (problem.face_springs.len(), problem.contacts.len());
         let Checked {
@@ -43,11 +48,16 @@ pub fn place_on_mesh(
             place,
         } = one;
         cx.check_cancelled()?;
-        let sides = own.sides(&shape, triangles)?;
+        let mut sides = own.sides(&shape, triangles)?;
+        let is_load = matches!(condition, FaceCondition::Force { .. } | FaceCondition::Output { .. });
+        if is_load {
+            sides.retain(|s| !is_void(s.cell));
+        }
         // The value on each unit of area. The sides measure themselves, so that a total stays exact on bent ones.
         let mut weights: Vec<(u32, f64)> = vec![];
         if let Some((_, pieces)) = spot {
-            own.weights(&shape, pieces, &mut weights)?;
+            let is_left = |t: u32| !is_load || !is_void(volume.cell_of_triangle[shape.ids[t as usize] as usize]);
+            own.weights(&shape, pieces.iter().filter(|(t, _)| is_left(*t)), &mut weights)?;
         } else {
             make_room(&mut weights, sides.iter().map(|s| s.count).sum())?;
             weights.extend(
@@ -55,6 +65,9 @@ pub fn place_on_mesh(
                     .iter()
                     .flat_map(|s| s.nodes().iter().copied().zip(s.weights(mesh))),
             );
+        }
+        if is_load && weights.is_empty() {
+            return bad(all_void(place));
         }
         let share = |per: &Per| match per {
             Per::Total => 1.0 / weights.iter().map(|(_, weight)| weight).sum::<f64>(),
@@ -136,34 +149,8 @@ pub fn place_on_mesh(
                 spread(&mut problem.output, direction, share(&Per::Total));
                 all_acts.set(n, acts::load(weights.clone(), [0.0; 3]));
             }
-            FaceCondition::Zone { depth, zone, .. } => {
-                let mut touched = try_vec(false, nodes)?;
-                let mut behind = try_vec(false, mesh.kinds.len())?;
-                if spot.is_some() {
-                    for t in one.reached() {
-                        behind[volume.cell_of_triangle[shape.ids[t as usize] as usize] as usize] = true;
-                    }
-                } else {
-                    for node in sides.iter().flat_map(|s| s.nodes()) {
-                        touched[*node as usize] = true;
-                    }
-                }
-                let corners = |n: u32| one.piece(&shape, n);
-                let tree = Tree::new(one.count(), &corners, cx)?;
-                let depth = depth * (1.0 + ROUNDING);
-                for (cell, own_zone) in problem.zones.iter_mut().enumerate() {
-                    if cell % CHUNK == 0 {
-                        cx.check_cancelled()?;
-                    }
-                    let nodes = own.cell(cell);
-                    if behind[cell]
-                        || nodes.iter().any(|n| touched[*n as usize])
-                        || tree.nearest(own.center(cell), &|t| distance(own.center(cell), corners(t))) <= depth
-                    {
-                        *own_zone = *zone;
-                    }
-                }
-            }
+            // They came first: a force needs to know what is void.
+            FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => {}
             FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
         }
         all_acts.add_new_springs(n, &problem, before, |cell| own.corners(cell))?;
@@ -302,6 +289,55 @@ impl<'a> OwnMesh<'a> {
         self.surface.triangles[t].map(|p| self.volume.node_of_point[p as usize])
     }
 
+    fn add_zone(&self, shape: &Shape, one: &Checked<'_>, zones: &mut [Zone], cx: &Context<'_>) -> Result<(), JobError> {
+        let mut each = |zone: Zone, has: &dyn Fn(usize) -> bool| -> Result<bool, JobError> {
+            let mut reached = false;
+            for (cell, own_zone) in zones.iter_mut().enumerate() {
+                if cell % CHUNK == 0 {
+                    cx.check_cancelled()?;
+                }
+                if has(cell) {
+                    *own_zone = zone;
+                    reached = true;
+                }
+            }
+            Ok(reached)
+        };
+        match one.condition {
+            FaceCondition::ZoneIn { body, zone } => {
+                if !each(*zone, &|cell| body.has(self.center(cell)))? {
+                    return bad(format!(
+                        "{} reaches nothing: no center of a cell of the part lies in it",
+                        one.place
+                    ));
+                }
+            }
+            FaceCondition::Zone { depth, zone, .. } => {
+                let mut touched = try_vec(false, self.volume.mesh.points.len())?;
+                let mut behind = try_vec(false, self.volume.mesh.kinds.len())?;
+                if one.spot.is_some() {
+                    for t in one.reached() {
+                        behind[self.volume.cell_of_triangle[shape.ids[t as usize] as usize] as usize] = true;
+                    }
+                } else {
+                    for node in self.sides(shape, &one.triangles)?.iter().flat_map(|s| s.nodes()) {
+                        touched[*node as usize] = true;
+                    }
+                }
+                let corners = |n: u32| one.piece(shape, n);
+                let tree = Tree::new(one.count(), &corners, cx)?;
+                let depth = depth * (1.0 + ROUNDING);
+                each(*zone, &|cell| {
+                    behind[cell]
+                        || self.cell(cell).iter().any(|n| touched[*n as usize])
+                        || tree.nearest(self.center(cell), &|t| distance(self.center(cell), corners(t))) <= depth
+                })?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn add_springs(
         &self,
         shape: &Shape,
@@ -326,13 +362,13 @@ impl<'a> OwnMesh<'a> {
     }
 
     /// The integral of the shape functions over the pieces, by node.
-    fn weights(
+    fn weights<'p>(
         &self,
         shape: &Shape,
-        pieces: &[(u32, [Vec3; 3])],
+        pieces: impl Iterator<Item = &'p (u32, [Vec3; 3])> + Clone,
         weights: &mut Vec<(u32, f64)>,
     ) -> Result<(), JobError> {
-        make_room(weights, 3 * pieces.len())?;
+        make_room(weights, 3 * pieces.clone().count())?;
         for (t, piece) in pieces {
             let t = shape.ids[*t as usize] as usize;
             let area = area([*piece].into_iter());

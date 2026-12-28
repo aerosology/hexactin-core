@@ -7,7 +7,9 @@ use topo_core::job::try_vec;
 use topo_core::mesh::{Match, turns_of};
 use topo_core::problem::{Aim, Material, Zone};
 use topo_core::symmetry::Turn;
-use topo_geom::place::{Allowed, FaceCondition, Hole, Per, Plan, Spot, holes, plan, symmetries, turns};
+use topo_geom::place::{
+    Allowed, Body, FaceCondition, Hole, Per, Plan, Spot, holes, plan, plan_layer, symmetries, turns,
+};
 use topo_geom::run::PartInGrid;
 use topo_geom::{Surface, Volume, iso_surface};
 use wasm_bindgen::prelude::*;
@@ -30,6 +32,10 @@ impl GridPlan {
             coarse_start,
             &context(id),
         )?))
+    }
+
+    pub(crate) fn of_layer(surface: &Surface, cell: f64, chosen: &[u8], id: u32) -> Result<Self, Failure> {
+        Ok(Self(plan_layer(surface, cell, &chosen_turns(chosen)?, &context(id))?))
     }
 
     /// The part keeps its own mesh with so many cells; the grid only shows it.
@@ -379,6 +385,18 @@ impl PartProblem {
     pub fn void(&mut self, triangles: &js_sys::Uint32Array, depth: f64) -> Result<(), Failure> {
         self.zone(triangles, depth, Zone::Void)
     }
+
+    /// Solid or else void; the three smallest and the three largest coordinates.
+    pub fn zone_in_box(&mut self, solid: bool, min: &[f64], max: &[f64]) -> Result<(), Failure> {
+        let (min, max) = (triple(min, "corner")?, triple(max, "corner")?);
+        self.zone_in(solid, Body::Box { min, max })
+    }
+
+    /// `from` and `to` are the centers of both ends.
+    pub fn zone_in_cylinder(&mut self, solid: bool, from: &[f64], to: &[f64], radius: f64) -> Result<(), Failure> {
+        let (from, to) = (triple(from, "end")?, triple(to, "end")?);
+        self.zone_in(solid, Body::Cylinder { from, to, radius })
+    }
 }
 
 impl PartProblem {
@@ -388,6 +406,11 @@ impl PartProblem {
             depth,
             zone,
         })
+    }
+
+    fn zone_in(&mut self, solid: bool, body: Body) -> Result<(), Failure> {
+        let zone = if solid { Zone::Solid } else { Zone::Void };
+        self.add(FaceCondition::ZoneIn { body, zone })
     }
 
     fn add(&mut self, condition: FaceCondition) -> Result<(), Failure> {

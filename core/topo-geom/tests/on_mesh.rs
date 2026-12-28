@@ -10,7 +10,7 @@ use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::opt::{Optimization, State};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Material, Parameters, Problem, Zone};
-use topo_geom::place::{FaceCondition, Per, Sampling, mesh_size, place_on_mesh, sampling_grid};
+use topo_geom::place::{Body, FaceCondition, Per, Sampling, mesh_size, place_on_mesh, sampling_grid};
 use topo_geom::{Part, Surface, Volume};
 
 const STEEL: Material = Material {
@@ -240,6 +240,51 @@ fn a_zone_has_the_cells_at_its_faces_and_reaches_as_deep_as_it_says() {
         for zone in [Zone::Solid, Zone::Void, Zone::Free] {
             assert!(problem.zones.contains(&zone));
         }
+    }
+}
+
+#[test]
+fn a_zone_in_a_body_takes_the_force_off_its_cells() {
+    for (cut, length) in CUTS.into_iter().flat_map(|cut| [1.0, 1e-3].map(|length| (cut, length))) {
+        let file = bricks([6, 4, 4], cut, false, |[x, y, z]| {
+            [6.0 * x, 4.0 * y, 4.0 * z].map(|x| x * length)
+        });
+        let part = open("a.vtk", &file).unwrap();
+        let [low, top] = [0.0, 4.0].map(|z| where_all(&part.surface, |p| (p[2] / length - z).abs() < 1e-6));
+        let zone = FaceCondition::ZoneIn {
+            body: Body::Box {
+                min: [0.0; 3],
+                max: [3.0, 9.0, 9.0].map(|x| x * length),
+            },
+            zone: Zone::Void,
+        };
+        let on_top = |per| {
+            [
+                fixed(low.clone()),
+                force(top.clone(), [0.0, 0.0, 5.0], per),
+                zone.clone(),
+            ]
+        };
+        let problem = placed(&part, &on_top(Per::Total));
+        for ((_, center), found) in cells(volume(&part)).iter().zip(&problem.zones) {
+            assert_eq!(
+                *found == Zone::Void,
+                center[0] <= 3.0 * length * (1.0 + 1e-9),
+                "{cut:?} {center:?}"
+            );
+        }
+        close(problem.load.iter().sum(), 5.0, 1e-9);
+        for (n, place) in volume(&part).mesh.points.iter().enumerate() {
+            assert!(
+                problem.load[3 * n + 2] == 0.0 || place[0] > 2.99 * length,
+                "{cut:?} {place:?}"
+            );
+        }
+        close(
+            placed(&part, &on_top(Per::Area)).load.iter().sum(),
+            5.0 * 12.0 * length * length,
+            1e-6,
+        );
     }
 }
 

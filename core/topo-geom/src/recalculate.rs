@@ -134,7 +134,7 @@ fn faces_of(condition: &mut FaceCondition) -> Option<&mut Vec<u32>> {
         | FaceCondition::Output { triangles, .. }
         | FaceCondition::Spring { triangles, .. }
         | FaceCondition::Bolt { triangles, .. } => Some(triangles),
-        FaceCondition::Zone { .. } => None,
+        FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => None,
         FaceCondition::Within { condition, .. } => faces_of(condition),
     }
 }

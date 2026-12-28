@@ -268,6 +268,7 @@ twice as large, their design is the start for the small ones (mesh refinement co
 `core/topo-geom` is a crate of its own so that geometry and solver can be written at the same time. It has the
 readers (`stl.rs`, `mesh/`), the check of the surface and the face detection (`surface.rs`), and the part in a grid of cubes (`place.rs`): shares
 of the cut cells, conditions on faces, thin walls; and the surface of a result (`iso.rs`).
+For a plane problem `plan_layer` lays a single layer of cells as thick as the part, so that their size along x and y is free.
 A mesh file is computed on its own cells: `place/on_mesh.rs` puts the same conditions on the outer sides of these. For the view and for saving,
 `place/sampling.rs` reads its density off on a grid, so nothing after the solver has to know free meshes.
 
@@ -323,6 +324,10 @@ without two sides. Two ends of a missing bore are closed one by one, because not
 A **spot** (`place/spot.rs`) limits a condition to a ball around a point: each triangle is cut at the circle in its plane, and loads and springs are
 integrated over the pieces. So neither triangles nor cells change its size or place, and several conditions share a face. On an own mesh a held spot is
 a spring without give over its pieces, as for bolts, because nodes would hold more or less than the spot.
+
+A **zone** lies behind faces or in a body of its own (`place/zone.rs`), a box or a cylinder, and has the cells with their center in it. Forces and
+outputs leave out what of their faces lies in front of a void cell: nothing would carry them there. So a part can be a plain block whose hollows
+are zones. The border then follows the cells. Supports and springs are not cut, as a held void does no harm.
 
 A **face** is a set of triangles. Boundary conditions refer to triangles, not to face numbers: the Python version learned that numbers
 change whenever the merge angle does.

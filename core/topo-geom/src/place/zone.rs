@@ -3,8 +3,43 @@ use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use topo_core::discretization::{Grid, number};
 use topo_core::job::{Context, JobError};
 
-/// Share of a distance: a center exactly at the depth belongs to the zone.
+/// Share of a distance: a center exactly at the depth or the border belongs to the zone.
 pub const ROUNDING: f64 = 1e-9;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Body {
+    /// Along x, y and z
+    Box { min: Vec3, max: Vec3 },
+    /// Round, between the centers of its two ends
+    Cylinder { from: Vec3, to: Vec3, radius: f64 },
+}
+
+impl Body {
+    pub(super) fn is_sound(&self) -> bool {
+        match self {
+            Self::Box { min, max } => (0..3).all(|d| min[d].is_finite() && max[d].is_finite() && max[d] > min[d]),
+            Self::Cylinder { from, to, radius } => {
+                let long = length(sub(*to, *from));
+                long.is_finite() && long > 0.0 && radius.is_finite() && *radius > 0.0
+            }
+        }
+    }
+
+    pub(super) fn has(&self, p: Vec3) -> bool {
+        match self {
+            Self::Box { min, max } => (0..3).all(|d| {
+                let slack = ROUNDING * (max[d] - min[d]);
+                p[d] >= min[d] - slack && p[d] <= max[d] + slack
+            }),
+            Self::Cylinder { from, to, radius } => {
+                let axis = sub(*to, *from);
+                let along = dot(sub(p, *from), axis) / dot(axis, axis);
+                (-ROUNDING..=1.0 + ROUNDING).contains(&along)
+                    && length(sub(p, add(*from, scale(axis, along)))) <= radius * (1.0 + ROUNDING)
+            }
+        }
+    }
+}
 
 /// Calls `visit` with every cell whose center is at most `depth` away from one of so many triangles.
 pub fn near(
