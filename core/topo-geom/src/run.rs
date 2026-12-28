@@ -26,6 +26,8 @@ pub struct PartInGrid {
     pub grid: Grid,
     pub material: Material,
     pub conditions: Vec<FaceCondition>,
+    /// Several loads, each of the forces with these numbers, counted from 0. Empty: one of all forces.
+    pub together: Vec<Vec<usize>>,
     pub chosen: Vec<Turn>,
 }
 
@@ -203,14 +205,16 @@ impl Stage {
                     grid,
                     material,
                     conditions,
+                    together,
                     chosen,
                 } = part;
                 if let Some(volume) = volume {
-                    let (problem, acts) = place_on_mesh(&surface, &volume, material, &conditions, cx)?;
+                    let (mut problem, mut acts) = place_on_mesh(&surface, &volume, material, &conditions, cx)?;
+                    acts.split(&mut problem, &together)?;
                     let folded = if chosen.is_empty() {
                         None
                     } else {
-                        let images = images(&surface, &conditions, &chosen, cx)?;
+                        let images = images(&surface, &conditions, &together, &chosen, cx)?;
                         Some(Folded::new(&volume.mesh, &images, cx)?)
                     };
                     let on_mesh = OnMesh {
@@ -223,8 +227,8 @@ impl Stage {
                     };
                     return Ok(Self::PlacedOnMesh(Box::new(on_mesh), start));
                 }
-                let placed = place(&surface, &grid, material, &conditions, cx)?;
-                let symmetry = symmetry(&surface, &conditions, &chosen, cx)?;
+                let placed = place(&surface, &grid, material, &conditions, cx)?.split(&together)?;
+                let symmetry = symmetry(&surface, &conditions, &together, &chosen, cx)?;
                 Ok(Self::Placed(grid, placed, symmetry, start))
             }
             Self::Placed(grid, placed, symmetry, Start { parameters, from, .. }) => {
@@ -306,7 +310,7 @@ impl Run {
         let Some(coarse) = coarser(&part.grid, &part.chosen) else {
             return bad("the grid cannot be divided into cubes twice as large: it has to be planned for it");
         };
-        let symmetry = symmetry(&part.surface, &part.conditions, &part.chosen, cx)?;
+        let symmetry = symmetry(&part.surface, &part.conditions, &part.together, &part.chosen, cx)?;
         let computed = symmetry.computed(coarse.cells);
         let from = match from {
             Some(state) if state.iterations >= iterations => return Ok(Err(part)),
@@ -317,6 +321,7 @@ impl Run {
             None => None,
         };
         let job = place(&part.surface, &coarse, part.material, &part.conditions, cx).and_then(|placed| {
+            let placed = placed.split(&part.together)?;
             Optimization::on_symmetric_grid(
                 &coarse,
                 Some(placed.inside),
@@ -369,7 +374,8 @@ impl Run {
             contact: vec![],
             asymptotes: self.per_cell(&self.job.state().asymptotes)?.into_owned(),
         };
-        let Placed { inside, problem, acts } = place(&part.surface, &part.grid, part.material, &part.conditions, cx)?;
+        let Placed { inside, problem, acts } =
+            place(&part.surface, &part.grid, part.material, &part.conditions, cx)?.split(&part.together)?;
         let (inside, parameters) = (Some(inside), finer.parameters);
         let mut job = Optimization::on_symmetric_grid(&part.grid, inside, problem, symmetry, parameters, Some(state))?;
         if let Some(accelerator) = self.job.release() {
@@ -397,18 +403,18 @@ impl Run {
         &mut self.job
     }
 
-    /// What each condition of a part does to `solid`, which comes from [`Optimization::solid`] with this `level`. For a box
-    /// there are none.
-    pub fn effects(&self, solid: &Solid, level: f64) -> Result<Vec<Effect>, JobError> {
+    /// What each condition of a part does to `solid`, which comes from [`Optimization::solid`] for this
+    /// `level` and `load`. For a box there are none.
+    pub fn effects(&self, solid: &Solid, level: f64, load: usize) -> Result<Vec<Effect>, JobError> {
         let view = match &self.view {
             View::Refined { view, .. } => view,
             view => view,
         };
         let on = Shared { view, solid };
-        let contact = &self.job.state().contact;
+        let contact = self.job.contact(load);
         self.acts
             .as_ref()
-            .map_or(Ok(vec![]), |acts| acts.effects(&on, level, contact))
+            .map_or(Ok(vec![]), |acts| acts.effects(&on, level, contact, load))
     }
 
     /// A run that ended at its limit goes on with the next step.

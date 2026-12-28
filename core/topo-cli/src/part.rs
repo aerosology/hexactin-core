@@ -360,6 +360,7 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
             poisson: file.material.poisson,
         },
         conditions,
+        together: vec![],
         chosen,
     };
     let mut stage = Stage::Part(part, start);

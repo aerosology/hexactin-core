@@ -250,6 +250,20 @@ pub(crate) fn packed(effect: Effect) -> [f64; 10] {
 }
 
 #[wasm_bindgen]
+pub struct Evaluated {
+    /// One for each load
+    #[wasm_bindgen(getter_with_clone)]
+    pub compliances: Vec<f64>,
+    /// One value per cell of the design, for each load
+    #[wasm_bindgen(getter_with_clone)]
+    pub compliance_changes: Vec<Float64Array>,
+    pub volume: f64,
+    #[wasm_bindgen(getter_with_clone)]
+    pub volume_change: Float64Array,
+    pub solver_iterations: usize,
+}
+
+#[wasm_bindgen]
 pub struct OptimizationIteration {
     pub number: usize,
     pub compliance: f64,
@@ -330,6 +344,45 @@ impl OptimizationJob {
         Ok(())
     }
 
+    /// Whether the optimization exists and more than `step` and `last` can be called.
+    pub fn started(&self) -> bool {
+        self.running().is_ok()
+    }
+
+    /// What follows belongs to the job `id`.
+    pub fn go_on_as(&mut self, id: u32) {
+        self.id = id;
+    }
+
+    /// For each cell of the design 0 if it is free, 1 if it stays solid, 2 if it stays void
+    pub fn zones(&self) -> Result<Vec<u8>, Failure> {
+        let number = |zone: &Zone| match zone {
+            Zone::Free => 0,
+            Zone::Solid => 1,
+            Zone::Void => 2,
+        };
+        Ok(self.running()?.job().zones().iter().map(number).collect())
+    }
+
+    /// As `Optimization::evaluate`. `show_density` and `solid` then refer to this design.
+    pub fn evaluate(&mut self, design: &js_sys::Float64Array, beta: f64) -> Result<Evaluated, Failure> {
+        let cx = context(self.id);
+        let Stage::Running(run) = &mut self.stage else {
+            return Err(not_running());
+        };
+        let mut copy = try_vec(0.0, design.length() as usize)?;
+        design.copy_to(&mut copy);
+        let found = run.job_mut().evaluate(&cx, copy, beta)?;
+        let changes = found.compliances.iter().map(|(_, change)| float64(change));
+        Ok(Evaluated {
+            compliances: found.compliances.iter().map(|(compliance, _)| *compliance).collect(),
+            compliance_changes: changes.collect::<Result<_, _>>()?,
+            volume: found.volume,
+            volume_change: float64(&found.volume_change)?,
+            solver_iterations: found.solver_iterations,
+        })
+    }
+
     pub fn last(&self) -> Option<OptimizationIteration> {
         self.running().ok()?.job().last().map(|i| OptimizationIteration {
             number: i.number,
@@ -361,17 +414,17 @@ impl OptimizationJob {
         Ok(self.shown.as_ptr())
     }
 
-    /// What the load does to the part that is solid where the shown density exceeds `level`; nothing if that does not
+    /// What the load `number`, counted from 0, does to the part that is solid where the shown density exceeds `level`; nothing if that does not
     /// carry it.
-    pub fn solid(&mut self, level: f64) -> Result<Option<SolidPart>, Failure> {
+    pub fn solid(&mut self, level: f64, number: usize) -> Result<Option<SolidPart>, Failure> {
         let cx = context(self.id);
         let Stage::Running(run) = &mut self.stage else {
             return Err(not_running());
         };
-        let Some(solid) = run.job_mut().solid(&cx, level)? else {
+        let Some(solid) = run.job_mut().solid(&cx, level, number)? else {
             return Ok(None);
         };
-        let effects: Vec<_> = run.effects(&solid, level)?.into_iter().map(packed).collect();
+        let effects: Vec<_> = run.effects(&solid, level, number)?.into_iter().map(packed).collect();
         Ok(Some(SolidPart {
             stress: self.read_off(solid.stress.as_chunks::<1>().0)?,
             displacement: self.read_off(solid.displacement.as_chunks::<3>().0)?,

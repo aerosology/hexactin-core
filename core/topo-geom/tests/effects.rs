@@ -99,6 +99,7 @@ impl Case {
                 poisson: self.poisson,
             },
             conditions,
+            together: vec![],
             chosen: self.chosen.clone(),
         };
         let parameters = Parameters {
@@ -130,10 +131,10 @@ impl Case {
         while run.step(cx).unwrap() == Status::Running {}
         let solid = run
             .job_mut()
-            .solid(cx, 0.4)
+            .solid(cx, 0.4, 0)
             .unwrap()
             .expect("a part that carries its load");
-        run.effects(&solid, 0.4).unwrap()
+        run.effects(&solid, 0.4, 0).unwrap()
     }
 }
 

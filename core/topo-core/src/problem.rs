@@ -119,6 +119,7 @@ const MOST_TURNING: usize = 4;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
     pub material: Material,
+    /// Three per node. Several loads, one after another, are each solved for themselves; an optimization takes one.
     pub load: Vec<f64>,
     /// Forces beside `load`. With one the goal is the mean compliance over their directions and how much it varies, see
     /// [`Parameters::conservatism`].
@@ -174,7 +175,8 @@ impl Problem {
                 format!("{found} values for the {name}, {wanted} needed")
             })
         };
-        size("loads", self.load.len(), 3 * nodes)?;
+        let loads = self.load.len() / (3 * nodes).max(1);
+        size("loads", self.load.len(), 3 * nodes * loads.max(1))?;
         size("fixed components", self.fixed.len(), 3 * nodes)?;
         if !self.springs.is_empty() {
             size("springs", self.springs.len(), 3 * nodes)?;
@@ -212,19 +214,30 @@ impl Problem {
                 format!("nothing holds the part in the {name} direction: add a support")
             })?;
         }
-        self.check_turning(nodes)?;
-        require(self.load.iter().any(|f| *f != 0.0) || !self.turning.is_empty(), || {
-            "there is no load: add a force".into()
+        require(loads == 1 || self.output.is_empty(), || {
+            "a mechanism can have one load only".into()
         })?;
+        self.check_turning(nodes)?;
+        let of_load = |n: usize, what: &str| match loads {
+            1 => what.to_string(),
+            _ => format!("load {}: {what}", n + 1),
+        };
+        for (n, load) in self.load.chunks_exact(3 * nodes).enumerate() {
+            require(load.iter().any(|f| *f != 0.0) || !self.turning.is_empty(), || {
+                of_load(n, "there is no load: add a force")
+            })?;
+        }
         let moves = |turning: &Turning| {
             let mut held = turning.spread.iter().zip(self.fixed.as_chunks::<3>().0);
             let axes = turning.aim.axes();
             held.any(|(spread, fixed)| *spread != 0.0 && (0..3).any(|c| axes[c] && !fixed[c]))
         };
-        require(
-            self.load.iter().zip(&self.fixed).any(|(f, fixed)| *f != 0.0 && !fixed) || self.turning.iter().any(moves),
-            || "all loads act on fixed places, where they do nothing".into(),
-        )?;
+        for (n, load) in self.load.chunks_exact(3 * nodes).enumerate() {
+            require(
+                load.iter().zip(&self.fixed).any(|(f, fixed)| *f != 0.0 && !fixed) || self.turning.iter().any(moves),
+                || of_load(n, "all loads act on fixed places, where they do nothing"),
+            )?;
+        }
         require(self.zones.contains(&Zone::Free), || {
             "the solid and void zones leave nothing to optimize".into()
         })?;
@@ -248,6 +261,9 @@ impl Problem {
         if self.turning.is_empty() {
             return Ok(());
         }
+        require(self.load.len() == 3 * nodes, || {
+            "a force of uncertain direction cannot be computed beside other loads: fix its direction".into()
+        })?;
         let number = self.turning.len();
         require(number <= MOST_TURNING, || {
             format!("{number} forces have an uncertain direction, but only {MOST_TURNING} can: fix that of the others")
@@ -634,6 +650,16 @@ mod tests {
             p.output = vec![0.0; 24];
             p.output[..3].fill(1.0);
         });
+        assert_eq!(refusal(|p| p.load.extend_from_within(..)), "");
+        says("load 2: there is no load", |p| p.load.extend([0.0; 24]));
+        says("load 2: all loads act on fixed places", |p| {
+            p.load.extend([1.0; 3]);
+            p.load.extend([0.0; 21]);
+        });
+        says("one load only", |p| {
+            p.load.extend_from_within(..);
+            p.output = vec![1.0; 24];
+        });
     }
 
     #[test]
@@ -670,6 +696,7 @@ mod tests {
             p.turning[0].spread = vec![1.0; 7]
         });
         says("mechanism", down, Aim::Any, |p| p.output = vec![1.0; 24]);
+        says("beside other loads", down, Aim::Any, |p| p.load = vec![1.0; 48]);
         says("a bolt", down, Aim::Any, |p| {
             p.contacts = vec![Contact {
                 spring: ON_FACE,

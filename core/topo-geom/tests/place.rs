@@ -1340,7 +1340,7 @@ fn a_single_layer_between_held_faces_does_not_move_along_z() {
         let mut job = Optimization::on_cut_grid(&grid(1), &held.inside, held.problem, parameters, None).unwrap();
         let solid = with(|cx| {
             job.step(cx).unwrap();
-            job.solid(cx, 0.0).unwrap().unwrap()
+            job.solid(cx, 0.0, 0).unwrap().unwrap()
         });
         let u = solid.displacement.as_chunks::<3>().0;
         let strain = (u[4 * n][0] - u[0][0]) / (4.0 * unit);

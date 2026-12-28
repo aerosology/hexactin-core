@@ -389,3 +389,63 @@ test('a result calculated once more is the same with one and with several thread
   expect(seen.fractions.length).toBeGreaterThan(2);
   expect(seen.other).toEqual(seen.one);
 });
+
+test('an optimizer outside gets what the one in the core works with, and each load as if it were alone', async ({ page }) => {
+  test.setTimeout(180_000);
+  const seen = await page.evaluate(async (cellSize) => {
+    const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
+    const opened = (await geometry.run(await topo.bracket())).result;
+    const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: ['y'] })).result;
+    // Halved, and without a bolt, whose contact would be found anew
+    const inside = topo.bracketPart(opened, grid, cellSize, 19, true);
+    const { density, deformation, iterations } = (await engine.run(inside)).result;
+    const { state: { design } } = (await engine.run({ ...inside, parameters: { ...inside.parameters, maxIterations: 18 } })).result;
+    const place = async (conditions: typeof inside.conditions, loads?: number[][], symmetry = inside.symmetry ?? []) => {
+      const { penalty, epsilon, filterRadius } = inside.parameters;
+      return (await engine.run({ ...inside, kind: 'analyze-part', conditions, symmetry, ...(loads && { loads }), parameters: { penalty, epsilon, filterRadius } })).result.zones;
+    };
+    const evaluate = async (of: Float64Array, beta = 2) => (await engine.run({ kind: 'evaluate', design: of.slice(), beta })).result;
+    const farthest = (a: ArrayLike<number>, b: ArrayLike<number>) => Array.from(a).reduce((most, x, i) => Math.max(most, Math.abs(x - (b[i] ?? NaN))), a.length === b.length ? 0 : NaN);
+    const most = (a: ArrayLike<number>) => Array.from(a).reduce((most, x) => Math.max(most, Math.abs(x)), 0);
+
+    const zones = await place(inside.conditions);
+    const same = await evaluate(design);
+    const { loads: [moved] } = (await engine.run({ kind: 'deform' })).result;
+    if (typeof moved !== 'object' || typeof deformation !== 'object') throw new Error('the part carries its load');
+
+    // With a bolt, which touches other places under the second load
+    const { conditions } = topo.bracketPart(opened, grid, cellSize, 1);
+    const [first, second] = [2, 3];
+    const others = conditions.filter((_, i) => i !== first && i !== second);
+    const full = new Float64Array((await place(conditions, [[first], [second]], [])).length).fill(0.6);
+    const both = await evaluate(full);
+    const forces = (await engine.run({ kind: 'deform' })).result.loads.map((d) => (typeof d === 'object' ? d.effects?.map((e) => e.type === 'moved' && most(e.force) > 0) : []));
+    const alone: Awaited<ReturnType<typeof evaluate>>['loads'][number][] = [];
+    for (const n of [first, second]) {
+      const one = conditions[n];
+      if (!one) throw new Error('there is a force');
+      await place([...others, one], undefined, []);
+      alone.push(...(await evaluate(full)).loads);
+    }
+    const found = (await geometry.run({ kind: 'find-symmetry', surface: inside.surface, conditions, loads: [[first], [second]] })).result.found;
+    return {
+      cells: [zones.length, design.length], last: iterations.at(-1), compliance: same.loads[0]?.compliance, volume: same.volume, shown: farthest(same.density, density),
+      moved: [moved.effects?.length, deformation.effects?.length],
+      pairs: both.loads.map((l, i) => [l.compliance, alone[i]?.compliance ?? NaN, farthest(l.change, alone[i]?.change ?? []) / most(l.change)]),
+      forces, found: found.map((f) => f.symmetry),
+    };
+  }, CELL);
+  expect(seen.cells[0]).toBe(seen.cells[1]);
+  expect(Math.abs((seen.compliance ?? NaN) / (seen.last?.compliance ?? NaN) - 1)).toBeLessThan(1e-6);
+  // The filter starts from another vector.
+  expect(seen.volume).toBeCloseTo(seen.last?.volume ?? NaN, 9);
+  expect(seen.shown).toBeLessThan(1e-6);
+  expect(seen.moved).toEqual([2, 2]);
+  for (const [both = NaN, alone = NaN, change] of seen.pairs) {
+    expect(Math.abs(both / alone - 1)).toBeLessThan(1e-5);
+    expect(change).toBeLessThan(1e-4);
+  }
+  const only = (n: number) => Array.from({ length: 8 }, (_, i) => i === n);
+  expect(seen.forces).toEqual([only(2), only(3)]);
+  expect(seen.found).toContain('y');
+});

@@ -325,10 +325,12 @@ impl Recalculation {
             acts,
             acting,
         } = placed;
-        let Some(solid) = job.solid(cx, LEVEL)? else {
+        let Some(solid) = job.solid(cx, LEVEL, 0)? else {
             return bad("the result does not carry the load");
         };
-        let mut of_others = acts.effects(&Whole(&solid), LEVEL, &job.state().contact)?.into_iter();
+        let mut of_others = acts
+            .effects(&Whole(&solid), LEVEL, &job.state().contact, 0)?
+            .into_iter();
         let effects = acting.into_iter().map(|acts| {
             let effect = if acts { of_others.next() } else { None };
             effect.unwrap_or(Effect::None)

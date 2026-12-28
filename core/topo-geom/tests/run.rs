@@ -102,6 +102,7 @@ impl Case {
                 poisson: 0.3,
             },
             conditions,
+            together: vec![],
             chosen: self.chosen,
         };
         let start = Start {
@@ -234,7 +235,7 @@ fn the_page_sees_the_whole_fine_grid_at_any_time() {
             close(at(4, 3, 4), 0.5 * (at(4, 2, 4) + at(4, 4, 4)), 1e-6);
             let solid = run
                 .job_mut()
-                .solid(cx, 0.2)
+                .solid(cx, 0.2, 0)
                 .unwrap()
                 .expect("a part that carries its load");
             let mut moved = vec![[0.0; 3]; run.nodes()];
@@ -422,6 +423,7 @@ fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<(V
                     poisson: 0.3,
                 },
                 conditions,
+                together: vec![],
                 chosen: chosen.to_vec(),
             },
             Start {

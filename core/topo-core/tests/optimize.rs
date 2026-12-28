@@ -328,7 +328,7 @@ fn a_rod_moves_its_output_as_computed_by_hand() {
     let input = force / (a + resists);
     let output = sign * input * resists / b;
     let last = job.last().unwrap();
-    let solid = job.solid(&cx, 0.5).unwrap().unwrap();
+    let solid = job.solid(&cx, 0.5, 0).unwrap().unwrap();
     for (found, by_hand) in [
         (last.compliance / force, input),
         (last.output.unwrap(), output),
@@ -411,7 +411,7 @@ fn goes_on(mut case: Case) {
         cancel: &cancel,
         id: 1,
     };
-    job.solid(&cx, 0.5).unwrap();
+    job.solid(&cx, 0.5, 0).unwrap();
     assert_eq!((job.state().clone(), job.physical().to_vec()), before);
 
     job.set_max_iterations(18);

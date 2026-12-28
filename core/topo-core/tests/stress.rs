@@ -18,7 +18,7 @@ fn solid(job: &mut Optimization, steps: usize, threads: usize) -> Option<Solid> 
         cancel: &cancel,
         id: 1,
     };
-    job.solid(&cx, 0.5).unwrap()
+    job.solid(&cx, 0.5, 0).unwrap()
 }
 
 fn gauss() -> [f64; 2] {
@@ -409,7 +409,7 @@ fn a_run_can_begin_with_the_solid_part() {
         };
         job.step(&cx).unwrap();
         if first {
-            assert!(job.solid(&cx, 0.5).unwrap().is_some());
+            assert!(job.solid(&cx, 0.5, 0).unwrap().is_some());
         }
         job.set_max_iterations(1000);
         iterate(&mut job, 3).unwrap();

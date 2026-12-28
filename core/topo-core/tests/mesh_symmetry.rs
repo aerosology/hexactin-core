@@ -98,7 +98,7 @@ fn run(mesh: &Mesh, problem: &Problem, parameters: Parameters, chosen: &[Image],
                     .map(|i| [i.compliance, i.volume, i.change, i.output.unwrap_or(1.0)]),
             );
         }
-        let solid = job.solid(cx, 0.5).unwrap().unwrap();
+        let solid = job.solid(cx, 0.5, 0).unwrap().unwrap();
         rows.push([solid.output.unwrap_or(1.0); 4]);
         let one = |values: &[f64]| folded.unfold(values.as_chunks::<1>().0).unwrap().into_flattened();
         Outcome {
