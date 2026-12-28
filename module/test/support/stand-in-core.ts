@@ -26,15 +26,18 @@ export interface StandInOptions {
   readonly noRoom?: boolean;
   /** Free to choose among so many threads, which change nothing here. */
   readonly mostThreads?: number;
+  /** Solves on a graphics card that takes a millisecond for each system. */
+  readonly card?: boolean;
 }
 
 /** `rest` fills in what the stand-in does not replace: a real core, or nothing. */
-export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false, mostThreads }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
+export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false, mostThreads, card = false }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 1000, shared });
   const cancelWord = new Int32Array(memory.buffer, 0, 1);
   let used = 16;
   const live = new Set<Tracked>();
   const given: unknown[][] = [];
+  let waited = 0;
 
   /** Nothing is used twice, so a late reader finds the poison. */
   function allocate(length: number): number {
@@ -188,6 +191,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     private holds = new Uint8Array();
     private effects = new Float64Array();
     private readonly mechanism: boolean;
+    private solve: () => void = () => undefined;
     static on_part(id: number, problem: PartProblem, p: OptimizationParameters) {
       problem.take();
       if (p.coarse_iterations !== undefined) given.push(['coarse', p.coarse_iterations]);
@@ -232,6 +236,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       }
       if (this.done >= this.limit) return true;
       compute(this.id);
+      this.solve();
       this.done++;
       this.own = true;
       this.memory = Math.sin(1 + this.memory + this.done);
@@ -239,6 +244,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       if (this.done % 10 === 0) this.b *= 2;
       return this.done >= this.limit || this.done >= 1000;
     }
+    accelerate(_set: unknown, solve: () => void) { this.use(); this.solve = solve; }
     started() { this.use(); return this.before === 0; }
     go_on_as(id: number) { this.running(); this.id = id; }
     zones() { this.running(); return new Uint8Array(this.values.length).fill(1, 0, 1); }
@@ -247,6 +253,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       this.running();
       if (design.length !== this.values.length) throw error('bad-input', 'a design needs a density for each cell');
       compute(this.id);
+      this.solve();
       this.done = 10 * beta;
       return new Evaluated(Float64Array.of(beta, 2 * beta), [design.map((x) => -x), design.map((x) => -2 * x)], new Float64Array(design.length).fill(0.1));
     }
@@ -287,6 +294,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     solid(level: number, load: number) {
       this.running();
       if (load > 1) return undefined;
+      this.solve();
       if (noRoom) throw error('out-of-memory', 'not enough memory');
       return this.done > 1 ? new SolidPart(new Float32Array(this.count).fill(this.done), new Float32Array(3 * this.count).fill(-level - load), this.mechanism ? this.done / 20 : undefined, this.effects) : undefined;
     }
@@ -412,6 +420,18 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       threads: 1,
       ...(mostThreads !== undefined && { mostThreads }),
       cancelWord: shared ? cancelWord : null,
+      ...(card && {
+        graphics: {
+          name: 'stand-in',
+          set: () => undefined,
+          solve: () => { waited++; return undefined; },
+          takeWaited: () => {
+            const taken = { set: 0, solve: waited, givenUp: 0 };
+            waited = 0;
+            return taken;
+          },
+        },
+      }),
     },
     given,
     alive: () => [...live].map((o) => o.constructor.name),

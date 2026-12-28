@@ -608,6 +608,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   }
 
   return (id, spec) => {
+    // Not for this job: the last one ended with solving for the deformation, or was cancelled.
+    graphics?.takeWaited();
     switch (spec.kind) {
       case 'system-check':
         return systemCheck(id, spec);
