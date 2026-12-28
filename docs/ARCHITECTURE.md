@@ -165,8 +165,9 @@ anywhere in the part. The update is that of a mechanism.
   moves 1.015 and 0.999 times as far as allowed (200 iterations); the stiffest part of that weight moves 1.022 times as far. The bracket with
   solid zones, 400 iterations: 0.3997 mm of 0.4 mm with 54 % of the material.
 - **Limits:** where so much displacement is allowed that struts would get thinner than cells and filter can show, the part moves less than allowed or does
-  not carry the load. Without solid zones around the loads a run is less steady, as for the stiffest part.
-- **Time:** three solves in an iteration instead of one, two before β = 8.
+  not carry the load. On coarse grids thin struts can also come and go until the end, so that single iterations move several times too far. Without solid zones around the loads a run is less steady, as for the stiffest part.
+- **Time:** three solves in an iteration instead of one, two before β = 8. For a full box with p = 3 the graphics card also gets new buffers for each of the
+  two parts; around a part it does not.
 - When β doubles the displacement jumps by some percent. A run should not end right after that.
 
 **Forces of uncertain direction** (`Problem::turning`, `opt/directions.rs`) keep their size and turn: anywhere, or in a plane around the entered

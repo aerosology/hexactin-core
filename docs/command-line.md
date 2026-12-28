@@ -40,8 +40,8 @@ bit for bit on every number of threads, and the same design as in the browser.
   A mesh file has to fall onto itself.
 - `"continuation": { "coarseIterations": 60 }` may be left out. So many iterations are then computed with cubes twice as large, which is faster and
   changes the result a little; see "Mesh continuation" in [ARCHITECTURE.md](ARCHITECTURE.md).
-- `"mostDisplacement": 0.5` among the parameters makes the part as light as possible, while nothing in it moves farther than this length. Set
-  `volumeFraction` to 1 for it. See "As light as possible" in [ARCHITECTURE.md](ARCHITECTURE.md).
+- `"mostDisplacement": 0.5` among the parameters makes the part as light as possible, while nothing in it moves farther than this length. `volumeFraction`
+  then has to be 1. See "As light as possible" in [ARCHITECTURE.md](ARCHITECTURE.md).
 - Every other parameter is needed, except `mostCompliance` for a mechanism and `conservatism` for forces of uncertain direction, which are needed there and
   only there. What they mean is in `OptimizeParameters` in [interface/protocol.ts](../interface/protocol.ts).
 - `"bendingModes": true` among the parameters is for mesh files only and may be left out. Thin walls then need fewer hexahedra; see "Bending modes" in

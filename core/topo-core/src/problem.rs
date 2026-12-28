@@ -504,7 +504,7 @@ pub struct Parameters {
     /// would only give way.
     pub most_compliance: Option<f64>,
     /// The part becomes as light as possible instead of as stiff as possible, and no place in it moves farther than this
-    /// length. The volume fraction still is the most material it may have. The run finds its own even density to start with.
+    /// length. The volume fraction then has to be 1. The run finds its own even density to start with.
     pub most_displacement: Option<f64>,
     /// With [`Problem::turning`], and needed there, 0 to 1: weight of the standard deviation of the compliance beside
     /// its mean.

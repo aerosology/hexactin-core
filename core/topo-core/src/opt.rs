@@ -65,7 +65,8 @@ pub struct Iteration {
     pub compliance: f64,
     /// Movement of the [output](Problem::output) of a mechanism.
     pub output: Option<f64>,
-    /// How far the place moves that moves farthest, where this is [limited](Parameters::most_displacement).
+    /// How far the place moves that moves farthest, where this is [limited](Parameters::most_displacement). From β = 8 on
+    /// in the finished part; `None` where that does not carry the load.
     pub displacement: Option<f64>,
     pub volume: f64,
     /// Of a cell density.
@@ -389,6 +390,8 @@ impl Optimization {
             output,
             ..
         } = problem;
+        // A light run finds its own start, from the full part.
+        let from = from.filter(|_| lightest.is_none() || started);
         let state = match from {
             Some(state) => state,
             None => {
@@ -798,7 +801,7 @@ impl Optimization {
     /// The next [`State::finished`], and how far the finished part moves where its design moves `design`. A thin strut may
     /// be there in one iteration and be cut in the next. So the factor rises at once but falls slowly, or the part would
     /// lose and gain the strut for ever.
-    fn follow_finished(&mut self, cx: &Context<'_>, design: f64) -> Result<(f64, f64), JobError> {
+    fn follow_finished(&mut self, cx: &Context<'_>, design: f64) -> Result<(f64, Option<f64>), JobError> {
         let before = self.state.finished;
         let level = lightest::shown_from(&self.physical);
         let Some(Carried {
@@ -807,7 +810,7 @@ impl Optimization {
         }) = self.carry(cx, level, 0)?
         else {
             // Struts too thin to be part of it: more material until it carries the load
-            return Ok((RISES * before, before * design));
+            return Ok((RISES * before, None));
         };
         let moves = match &self.lightest {
             Some(lightest) => lightest.farthest(self.on.volume_shares(), &density, &u),
@@ -815,7 +818,7 @@ impl Optimization {
         };
         let now = (moves / design).min(APART);
         let falls = before * crate::math::pow(now / before, FALLS);
-        Ok((if now > before { now } else { falls }, moves))
+        Ok((if now > before { now } else { falls }, Some(moves)))
     }
 
     fn analyze(&mut self, cx: &Context<'_>, beta: f64) -> Result<Analysis, JobError> {
@@ -1145,7 +1148,7 @@ impl Job for Optimization {
                 let (finished, moves) = self.follow_finished(cx, largest.value)?;
                 self.state.finished = finished;
                 largest.value *= finished;
-                Some(moves)
+                moves
             }
             largest => largest.as_ref().map(|(largest, _)| largest.value),
         };

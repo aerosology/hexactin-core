@@ -181,7 +181,7 @@ export type Condition =
   | { readonly type: 'solid' | 'void'; readonly blocks: readonly Block[] };
 
 export interface OptimizeParameters {
-  /** The most material the part may have. A part that becomes as stiff as possible uses all of it. */
+  /** How much of the material the part keeps; with `mostDisplacement` it has to be 1. */
   readonly volumeFraction: number;
   readonly penalty: number;
   /** Stiffness of the void relative to the material. */
@@ -478,7 +478,10 @@ export interface Iteration {
   readonly compliance: number;
   /** How far the output of a mechanism moves; several outputs add up. */
   readonly output?: number;
-  /** With `mostDisplacement`: how far the place moves that moves farthest; once β has reached 8, in the finished part. */
+  /**
+   * With `mostDisplacement`: how far the place moves that moves farthest; once β has reached 8, in the finished part, and left out while
+   * that does not carry the load.
+   */
   readonly displacement?: number;
   readonly volume: number;
   readonly change: number;

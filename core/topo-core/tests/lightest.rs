@@ -5,7 +5,7 @@ use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::opt::{Iteration, Optimization, State};
 use topo_core::pool::NativePool;
-use topo_core::problem::{Aim, Block, Condition, Material, Parameters, Problem, Turning, Zone};
+use topo_core::problem::{Aim, Block, Condition, Material, Parameters, Problem, Turning};
 use topo_core::symmetry::{Symmetry, Turn};
 
 const PARAMETERS: Parameters = Parameters {
@@ -187,6 +187,16 @@ fn a_saved_run_goes_on_where_it_was() {
             job.state().clone()
         };
         let whole = run(None, 90);
+        // Without an iteration there is nothing to go on from.
+        let unstarted = State {
+            design: vec![0.5; whole.design.len()],
+            iterations: 0,
+            beta: 1.0,
+            contact: vec![],
+            asymptotes: vec![],
+            finished: 1.0,
+        };
+        assert_eq!(run(Some(unstarted), 90), whole);
         assert!(whole.finished != 1.0, "{}", whole.finished);
         for at in [5, 85] {
             let rest = run(Some(run(None, at)), 90);
@@ -288,10 +298,7 @@ fn what_cannot_be_is_refused() {
         parameters.conservatism = Some(1.0);
     };
     says(&refusal(MOST, &turning), "uncertain direction");
-    // The most material still holds.
-    let solid = |problem: &mut Problem, parameters: &mut Parameters| {
-        problem.zones[40..].fill(Zone::Solid);
-        parameters.volume_fraction = 0.5;
-    };
-    says(&refusal(MOST, &solid), "solid zones alone");
+    // Both limits together might leave no part at all.
+    let half = |_: &mut Problem, parameters: &mut Parameters| parameters.volume_fraction = 0.5;
+    says(&refusal(MOST, &half), "has to be 1");
 }

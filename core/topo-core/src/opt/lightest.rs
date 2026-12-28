@@ -43,6 +43,9 @@ impl Lightest {
         if !problem.turning.is_empty() {
             return bad("the displacement cannot be limited with forces of uncertain direction");
         }
+        if parameters.volume_fraction != 1.0 {
+            return bad("a part as light as possible finds its volume itself: its volume fraction has to be 1");
+        }
         let nodes = problem.fixed.len() / 3;
         if problem.load.len() > 3 * nodes {
             return bad("the displacement can be limited for one load only");
@@ -133,7 +136,7 @@ pub fn start(full: f64, most: f64, parameters: &Parameters) -> Result<f64, JobEr
         )));
     }
     let even = crate::math::pow(share, 1.0 / parameters.penalty);
-    Ok(even.max(THINNEST).min(parameters.volume_fraction))
+    Ok(even.max(THINNEST))
 }
 
 #[cfg(test)]
