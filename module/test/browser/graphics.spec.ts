@@ -12,7 +12,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 /** Runs in the page: the same job on the processor and with the card. */
-async function onBoth(job: 'box' | 'half of a box' | 'box with springs' | 'bracket' | 'bracket, large cubes first') {
+async function onBoth(job: 'box' | 'long beam' | 'half of a box' | 'box with springs' | 'bracket' | 'bracket, large cubes first') {
   // Uneven, with an odd number of cells and long ones, in the units of another problem, and enough cells for a grid between the finest and the coarsest.
   const box: typeof topo.beam = {
     ...topo.beam,
@@ -42,6 +42,16 @@ async function onBoth(job: 'box' | 'half of a box' | 'box with springs' | 'brack
     conditions: box.conditions.map((c) => (c.type === 'load' ? { ...c, blocks: [{ min: [58, 0, 0], max: [58, 38.4, 55] }], traction: [0, 0, 100] as const } : c)),
     symmetry: ['y'],
   };
+  /** Bends so evenly that neighboring nodes move nearly alike, on three coarser grids. */
+  const long: typeof topo.beam = {
+    ...topo.beam,
+    grid: { cells: [16, 96, 16], size: [1, 1, 1], origin: [0, 0, 0] },
+    conditions: [
+      { type: 'fixed', blocks: [{ min: [0, 0, 0], max: [16, 0, 16] }], components: [true, true, true] },
+      { type: 'load', blocks: [{ min: [6, 96, 6], max: [10, 96, 10] }], traction: [0, 0, -2] },
+    ],
+    parameters: { ...topo.beam.parameters, maxIterations: 8 },
+  };
   /** With `continuation` the card goes from the large cubes on to the small ones. */
   const bracket = async (continuation: boolean) => {
     const [cellSize, geometry] = [2.5, topo.client({ lazy: true, build: 'single' })];
@@ -51,7 +61,7 @@ async function onBoth(job: 'box' | 'half of a box' | 'box with springs' | 'brack
     const part = topo.bracketPart(opened, grid, cellSize, 8);
     return continuation ? { ...part, continuation: { coarseIterations: 3 } } : part;
   };
-  const spec = job === 'box' ? box : job === 'half of a box' ? half : job === 'box with springs' ? sprung : await bracket(job !== 'bracket');
+  const spec = job === 'box' ? box : job === 'long beam' ? long : job === 'half of a box' ? half : job === 'box with springs' ? sprung : await bracket(job !== 'bracket');
   const runs = [];
   for (const graphics of [false, true]) {
     const engine = topo.client({ graphics: graphics && 'software-too' });
@@ -72,7 +82,7 @@ async function onBoth(job: 'box' | 'half of a box' | 'box with springs' | 'brack
   return runs;
 }
 
-for (const job of ['box', 'half of a box', 'box with springs', 'bracket', 'bracket, large cubes first'] as const) {
+for (const job of ['box', 'long beam', 'half of a box', 'box with springs', 'bracket', 'bracket, large cubes first'] as const) {
   test(`the graphics card finds the same design: ${job}`, async ({ page }) => {
     const { build } = test.info().project.metadata;
     test.skip(test.info().project.name !== 'chromium', 'needs WebGPU and shared memory');
