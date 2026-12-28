@@ -34,8 +34,8 @@ interface Level {
   /** With the numbers of the first and of the second step of the smoother. */
   readonly uniforms: readonly [GPUBuffer, GPUBuffer];
   readonly transfer: GPUBuffer;
-  /** For the two steps, where there are two: the first and the forces that belong to it, sums and numbers. */
-  readonly twice: Record<'p' | 'kp' | 'pieces' | 'numbers', GPUBuffer> | null;
+  /** For the two steps, where there are two: the matrix of the core, the first and the forces that belong to it, sums and numbers. */
+  readonly twice: Record<'matrix' | 'p' | 'kp' | 'pieces' | 'numbers', GPUBuffer> | null;
 }
 
 interface Pass {
@@ -49,7 +49,7 @@ interface Plan {
   readonly shape: string;
   readonly levels: readonly Level[];
   readonly buffers: Record<'density' | 'weights' | 'sprung' | 'springs' | 'held' | 'element' | 'forces' | 'matrix' | 'z' | 'p' | 'q' | 'x' | 'numbers' | 'back', GPUBuffer>;
-  /** Turn `matrix` into that of each level between the finest and the coarsest, which has to be there one after the other. */
+  /** Turn `matrix`, or that of `twice`, into that of each level between the finest and the coarsest. It has to be in `matrix` one after the other. */
   readonly halve: readonly Pass[];
   readonly first: readonly Pass[];
   readonly iteration: readonly Pass[];
@@ -138,7 +138,7 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
     const buffers: Plan['buffers'] = {
       density: storage(top.len), weights: storage(weights === 'none' ? 1 : weightsLength(top)), sprung: storage(Math.max(1, sprung)), springs: storage(Math.max(1, 192 * sprung)),
       held: storage(top.len), element: uniform(32), forces: storage(24 * top.cells[0] * top.cells[1] * top.cells[2]),
-      matrix: storage(Math.max(1, ...grids.slice(1, -1).map((grid) => matrixLength(grid)))),
+      matrix: storage(Math.max(1, ...grids.slice(1, -1).map((grid) => (grid.twice ? 0 : matrixLength(grid))))),
       z: storage(size), p: storage(size), q: storage(size), x: storage(size), numbers: storage(NUMBERS_BYTES / 4),
       back: device.createBuffer({ size: NUMBERS_BYTES + 4 * size, usage: MAP_READ | COPY_DST }),
     };
@@ -152,13 +152,13 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
         },
         uniforms: [uniform(32), uniform(32)],
         transfer: uniform(80),
-        twice: grid.twice ? { p: vector(), kp: vector(), pieces: storage(piecesLength(3 * grid.len)), numbers: storage(4) } : null,
+        twice: grid.twice ? { matrix: storage(matrixLength(grid)), p: vector(), kp: vector(), pieces: storage(piecesLength(3 * grid.len)), numbers: storage(4) } : null,
       };
     });
     const { density, held, element, forces } = buffers;
-    const apply = (l: number, { grid, buffers: { matrix }, uniforms }: Level, use: Parameters<typeof stencil>[0], step: 0 | 1, x: GPUBuffer, more: Record<number, GPUBuffer>): Pass[] => {
+    const apply = (l: number, { grid, buffers: { matrix }, uniforms, twice }: Level, use: Parameters<typeof stencil>[0], step: 0 | 1, x: GPUBuffer, more: Record<number, GPUBuffer>): Pass[] => {
       const name = `${use} ${String(l)}`;
-      if (l > 0) return [pass(name, stencil(use), over(grid), { 0: uniforms[step], 1: x, 3: matrix, ...more })];
+      if (l > 0) return [pass(name, stencil(use), over(grid), { 0: uniforms[step], 1: x, 3: use === 'product' && twice ? twice.matrix : matrix, ...more })];
       return [
         pass('cells', cells(weights), over(grid), { 0: uniforms[step], 1: x, 2: element, ...(weights !== 'stiffness' && { 3: density }), ...(weights !== 'none' && { 4: buffers.weights }), 7: forces }),
         ...(sprung ? [pass('springs', SPRINGS, [sprung / 64], { 0: uniforms[step], 1: x, 3: buffers.sprung, 4: buffers.springs, 7: forces })] : []),
@@ -215,7 +215,7 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
     const correction = [...cycle(0), products(z, [z, q, r], size, pieces)];
     return {
       shape, levels, buffers,
-      halve: levels.slice(1, -1).map(({ grid, uniforms, buffers: { matrix } }) => pass('halve', HALVE, over(grid), { 0: uniforms[0], 3: buffers.matrix, 7: matrix })),
+      halve: levels.slice(1, -1).map(({ grid, uniforms, twice, buffers: { matrix } }) => pass('halve', HALVE, over(grid), { 0: uniforms[0], 3: (twice ?? buffers).matrix, 7: matrix })),
       first: [...correction, add(FIRST)],
       iteration: [
         pass('direction', DIRECTION, [size / 1024], { 0: numbers, 1: z, 2: p }),
@@ -274,7 +274,7 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
         queue.writeBuffer(buffers.sprung, 0, new Uint32Array(memory.buffer, sprungCells, sprung));
         queue.writeBuffer(buffers.springs, 0, floats(springs, 192 * sprung));
       }
-      for (const [l, { buffers: to, uniforms, transfer }] of levels.entries()) {
+      for (const [l, { buffers: to, uniforms, transfer, twice }] of levels.entries()) {
         const [grid, next] = [grids[l] ?? last, grids[l + 1]];
         queue.writeBuffer(uniforms[0], 0, gridNumbers(grid, grid.steps[0]));
         queue.writeBuffer(uniforms[1], 0, gridNumbers(grid, grid.steps[1]));
@@ -282,7 +282,7 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
         queue.writeBuffer(to.inverse, 0, floats(grid.inverse, 6 * grid.len));
         if (!next) queue.writeBuffer(to.matrix, 0, floats(direct, directLength));
         else if (l > 0) {
-          queue.writeBuffer(buffers.matrix, 0, floats(grid.matrix, matrixLength(grid)));
+          queue.writeBuffer((twice ?? buffers).matrix, 0, floats(grid.matrix, matrixLength(grid)));
           const encoder = device.createCommandEncoder();
           compute(encoder, halve.slice(l - 1, l));
           queue.submit([encoder.finish()]);
@@ -358,7 +358,7 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
       return times;
     };
     const steps = await measure(plan.iteration);
-    const from = plan.levels.length > 2 ? plan.buffers.matrix : plan.buffers.z;
+    const from = plan.levels[1]?.twice?.matrix ?? plan.buffers.z;
     const to = storage(from.size / 4);
     const ms = await time((encoder, repeats) => {
       for (let i = 0; i < repeats; i++) encoder.copyBufferToBuffer(from, 0, to, 0, from.size);

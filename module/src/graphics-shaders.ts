@@ -220,40 +220,56 @@ fn main(@builtin(global_invocation_id) at: vec3u) {
   }
 }`;
 
-/** K x on a coarser grid, from its matrix in half precision. */
-export const stencil = (use: Use): string => /* wgsl */ `
+/**
+ * How the matrix of a coarser grid is read. Half precision is enough to smooth. The length of a step needs the core's own matrix: where
+ * neighbors move nearly alike, their forces nearly cancel, and rounded numbers leave a wrong energy.
+ */
+const BLOCKS = {
+  half: {
+    perNode: HALVED, type: 'u32', scale: /* wgsl */ 'f = ldexp(f, vec3i(i32(unpack2x16float(matrix[start + 4u * g.row]).y)));',
+    block: /* wgsl */ `
+          let a0 = unpack2x16float(matrix[a]);
+          let a1 = unpack2x16float(matrix[a + g.row]);
+          let a2 = unpack2x16float(matrix[a + 2u * g.row]);
+          let a3 = unpack2x16float(matrix[a + 3u * g.row]);
+          let a4 = unpack2x16float(matrix[a + 4u * g.row]);
+          f += vec3f(dot(vec3f(a0, a1.x), v), dot(vec3f(a1.y, a2), v), dot(vec3f(a3, a4.x), v));`,
+  },
+  single: {
+    perNode: 243, type: 'f32', scale: '',
+    block: /* wgsl */ `
+          for (var c = 0u; c < 3u; c++) { f[c] += dot(vec3f(matrix[a + 3u * c * g.row], matrix[a + (3u * c + 1u) * g.row], matrix[a + (3u * c + 2u) * g.row]), v); }`,
+  },
+};
+
+/** K x on a coarser grid. */
+export const stencil = (use: Use, { perNode, type, scale, block } = BLOCKS[use === 'product' ? 'single' : 'half']): string => /* wgsl */ `
 ${GRID}
 ${BESIDE}
 @group(0) @binding(0) var<uniform> g: Grid;
 @group(0) @binding(1) var<storage, read> x: array<f32>;
-@group(0) @binding(3) var<storage, read> matrix: array<u32>;
+@group(0) @binding(3) var<storage, read> matrix: array<${type}>;
 ${USES[use].bindings}
 
 @compute @workgroup_size(16, 4, 1)
 fn main(@builtin(global_invocation_id) at: vec3u) {
   if (any(at > g.cells)) { return; }
   let n = node(g, at);
-  var a = first(g, at, ${String(HALVED)}u);
+  let start = first(g, at, ${String(perNode)}u);
+  var a = start;
   var f = vec3f(0);
-  let power = i32(unpack2x16float(matrix[a + 4u * g.row]).y);
   for (var k = 0u; k < 3u; k++) {
     for (var j = 0u; j < 3u; j++) {
       for (var i = 0u; i < 3u; i++) {
         if (!outside(g, at, vec3u(i, j, k))) {
           let m = n + i + g.row * (j + (g.cells.y + 1u) * k) - 1u - g.row * (g.cells.y + 2u);
-          let v = vec3f(x[m], x[m + g.len], x[m + 2u * g.len]);
-          let a0 = unpack2x16float(matrix[a]);
-          let a1 = unpack2x16float(matrix[a + g.row]);
-          let a2 = unpack2x16float(matrix[a + 2u * g.row]);
-          let a3 = unpack2x16float(matrix[a + 3u * g.row]);
-          let a4 = unpack2x16float(matrix[a + 4u * g.row]);
-          f += vec3f(dot(vec3f(a0, a1.x), v), dot(vec3f(a1.y, a2), v), dot(vec3f(a3, a4.x), v));
+          let v = vec3f(x[m], x[m + g.len], x[m + 2u * g.len]);${block}
         }
-        a += 5u * g.row;
+        a += ${String(perNode / 27)}u * g.row;
       }
     }
   }
-  f = ldexp(f, vec3i(power));
+  ${scale}
   ${USES[use].code}
 }`;
 

@@ -209,7 +209,9 @@ Only when the page asks for it (`graphics` in `init`), and only for grids of cub
 - **The finest grid** goes through memory in two passes, cells then nodes. Computing it in groups that share fast memory took 40 times as long on Chromium's
   software card and twice as long on an Intel Iris Xe at 41,472 cells; at 331,776 cells it was a tenth faster there.
 - **The matrices of the coarser grids** lie on the card in half precision, scaled per node. The first of them is as much memory as everything on the
-  finest grid, and memory is what limits a card built into the processor. It costs no iteration.
+  finest grid, and memory is what limits a card built into the processor. It costs no iteration. Only the lengths of the two steps
+  on them ("Struts and coarser grids") come from the matrices as the processor made them: where a long part bends, neighbors move
+  nearly alike and their forces nearly cancel, so rounded numbers gave wrong lengths and a system of Beam 3D took 225 steps instead of 6.
 - **Measured** on an Intel Iris Xe against 8 threads of its i5-1235U, one run each: 1.3 times as fast over a whole run at 41,472 cells and 1.4 times
   at 331,776, there 1.55 times in late iterations. About 0.7 of their 1.8 s are the processor's other work, so no card gets beyond 3.8 times. Chromium
   on Linux gives a page the card only if it draws with Vulkan itself (`module/bench/index.html`).
