@@ -209,14 +209,15 @@ impl Stage {
                     chosen,
                 } = part;
                 if let Some(volume) = volume {
-                    let (mut problem, mut acts) = place_on_mesh(&surface, &volume, material, &conditions, cx)?;
-                    acts.split(&mut problem, &together)?;
                     let folded = if chosen.is_empty() {
                         None
                     } else {
                         let images = images(&surface, &conditions, &together, &chosen, cx)?;
                         Some(Folded::new(&volume.mesh, &images, cx)?)
                     };
+                    let (mut problem, mut acts) =
+                        place_on_mesh(&surface, &volume, material, &conditions, folded.as_ref(), cx)?;
+                    acts.split(&mut problem, &together)?;
                     let on_mesh = OnMesh {
                         surface,
                         volume,
@@ -227,8 +228,8 @@ impl Stage {
                     };
                     return Ok(Self::PlacedOnMesh(Box::new(on_mesh), start));
                 }
-                let placed = place(&surface, &grid, material, &conditions, cx)?.split(&together)?;
                 let symmetry = symmetry(&surface, &conditions, &together, &chosen, cx)?;
+                let placed = place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?.split(&together)?;
                 Ok(Self::Placed(grid, placed, symmetry, start))
             }
             Self::Placed(grid, placed, symmetry, Start { parameters, from, .. }) => {
@@ -320,7 +321,15 @@ impl Run {
             },
             None => None,
         };
-        let job = place(&part.surface, &coarse, part.material, &part.conditions, cx).and_then(|placed| {
+        let job = place(
+            &part.surface,
+            &coarse,
+            part.material,
+            &part.conditions,
+            Some(&symmetry),
+            cx,
+        )
+        .and_then(|placed| {
             let placed = placed.split(&part.together)?;
             Optimization::on_symmetric_grid(
                 &coarse,
@@ -374,8 +383,15 @@ impl Run {
             contact: vec![],
             asymptotes: self.per_cell(&self.job.state().asymptotes)?.into_owned(),
         };
-        let Placed { inside, problem, acts } =
-            place(&part.surface, &part.grid, part.material, &part.conditions, cx)?.split(&part.together)?;
+        let Placed { inside, problem, acts } = place(
+            &part.surface,
+            &part.grid,
+            part.material,
+            &part.conditions,
+            Some(symmetry),
+            cx,
+        )?
+        .split(&part.together)?;
         let (inside, parameters) = (Some(inside), finer.parameters);
         let mut job = Optimization::on_symmetric_grid(&part.grid, inside, problem, symmetry, parameters, Some(state))?;
         if let Some(accelerator) = self.job.release() {

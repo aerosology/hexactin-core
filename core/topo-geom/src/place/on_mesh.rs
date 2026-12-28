@@ -11,11 +11,14 @@ use crate::{Surface, Volume};
 use topo_core::discretization::{CellKind, Mesh};
 use topo_core::job::{Context, JobError, try_vec};
 use topo_core::math;
+use topo_core::mesh::Folded;
 use topo_core::problem::{FaceSpring, Material, PAIRS, Problem, Turning, Zone};
 
 /// Puts conditions on the faces of a part onto its own mesh. Where a condition has one triangle of a side of a cell,
 /// the whole side counts, except for bolts. Supports and springs go to the nodes. A zone has the cells that touch its
 /// faces, and those whose center is at most its depth away. A spot is met exactly instead.
+///
+/// With `folded`, zones count for their images as well, and no load goes there into a void one.
 ///
 /// Surface and volume may come from the page: what does not fit together is refused.
 pub fn place_on_mesh(
@@ -23,6 +26,7 @@ pub fn place_on_mesh(
     volume: &Volume,
     material: Material,
     conditions: &[FaceCondition],
+    folded: Option<&Folded>,
     cx: &Context<'_>,
 ) -> Result<(Problem, Acts), JobError> {
     cx.check_cancelled()?;
@@ -36,6 +40,9 @@ pub fn place_on_mesh(
     let mut all_acts = Acts::new(material.young, &conditions, &shape);
     for one in &conditions {
         own.add_zone(&shape, one, &mut problem.zones, cx)?;
+    }
+    if let Some(folded) = folded {
+        folded.join_zones(&mut problem.zones)?;
     }
     let zones = problem.zones.clone();
     let is_void = |cell: u32| zones[cell as usize] == Zone::Void;

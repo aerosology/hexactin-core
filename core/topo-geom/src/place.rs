@@ -37,7 +37,7 @@ use topo_core::discretization::{Grid, number, place as place_of};
 use topo_core::job::{Context, JobError, try_vec};
 use topo_core::pool::Parts;
 use topo_core::problem::{Aim, Contact, FaceSpring, Material, PAIRS, Problem, Turning, Zone};
-use topo_core::symmetry::Turn;
+use topo_core::symmetry::{Symmetry, Turn};
 pub use zone::Body;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,12 +229,14 @@ fn volume(shares: &[f32; 8]) -> f64 {
 }
 
 /// Puts the part and its conditions onto a grid. Refuses points that are no numbers and triangles without a point, as
-/// the surface may come from the page.
+/// the surface may come from the page. With a `symmetry`, zones count for their images as well, and no load goes there
+/// into a void one.
 pub fn place(
     surface: &Surface,
     grid: &Grid,
     material: Material,
     conditions: &[FaceCondition],
+    symmetry: Option<&Symmetry>,
     cx: &Context<'_>,
 ) -> Result<Placed, JobError> {
     cx.check_cancelled()?;
@@ -336,6 +338,9 @@ pub fn place(
             }
         }
         acts.add_new_springs(n, &problem, before, |cell| acts::corners_of(grid, cell))?;
+    }
+    if let Some(symmetry) = symmetry {
+        symmetry.join_zones(grid, &mut problem.zones)?;
     }
     add_loads(&spread, &conditions, &shape, &mut problem, &mut acts, cx)?;
     if grid.cells[2] == 1 && problem.contacts.is_empty() && is_held_along_z(&shape, &conditions) {
