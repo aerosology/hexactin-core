@@ -115,7 +115,8 @@ fn fit(part: &Part, angle: f64, size: f64, kind: Kind, cx: &Context<'_>) -> Resu
     if part.report.bodies != 1 && !close {
         return bad("a mesh along the surface needs a part in one piece");
     }
-    if volume / (size * size * size) > MOST_CELLS {
+    // How many a single layer has does not depend on its thickness; the mesher for plates looks at that.
+    if kind != Kind::Flat && volume / (size * size * size) > MOST_CELLS {
         return bad("the cells are too small for this part");
     }
     let faces = part.faces(angle)?;

@@ -13,6 +13,7 @@ use super::mirror;
 use super::shapes::{Shapes, across as beside};
 use super::{Cells, Numbers, count, spaced, tidy};
 use crate::Surface;
+use crate::scan::bad;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use outline::{Near, Outline};
 use pose::Pose;
@@ -213,7 +214,7 @@ impl Plate {
         };
         let whole = Outline::new(&loops, turn);
         if whole.area() / (size * size) > super::MOST_CELLS {
-            return Ok(None);
+            return bad("the cells are too small for this part");
         }
         let [a, b] = mirrors;
         let mut tries = vec![[a, b], [a, None], [None, b], [None, None]];

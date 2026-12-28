@@ -585,6 +585,20 @@ fn a_flat_part_gets_the_same_mesh_everywhere() {
 }
 
 #[test]
+fn a_thick_plate_gets_as_many_cells_in_a_layer_as_a_thin_one() {
+    let cells = |thick: f64, size: f64| {
+        let part = open("disk.stl", &binary(&moved(&disk(), |[x, y, z]| [x, y, thick * z]))).unwrap();
+        try_flat(&Pool::new(), &part, size).map(|made| made.part.volume.unwrap().mesh.kinds.len())
+    };
+    // 1.7 million cubes of this size would fit into the thick one.
+    let thin = cells(1.0, 0.045).unwrap();
+    assert!(thin > 20_000);
+    assert_eq!(cells(8.0, 0.045).unwrap(), thin);
+    let refusal = cells(8.0, 0.006).unwrap_err().to_string();
+    assert!(refusal.contains("the cells are too small"), "{refusal}");
+}
+
+#[test]
 fn what_is_not_flat_gets_no_single_layer() {
     let reason = |part: &Part, size| try_flat(&Pool::new(), part, size).err().unwrap().to_string();
     assert!(reason(&bracket(), 3.0).contains("needs a flat part"));
