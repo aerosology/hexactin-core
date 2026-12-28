@@ -384,13 +384,13 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
   }
 
-  function fitMesh(id: JobId, { cellSize, angle }: JobSpec<'fit-mesh'>): RunningJob {
+  function fitMesh(id: JobId, { cellSize, angle, layer = false }: JobSpec<'fit-mesh'>): RunningJob {
     const open = part;
     if (!open) throw badInput('no part is open');
     let fitted: FitMeshResult | undefined;
     return {
       step() {
-        const made = open.body_fitted(id, cellSize, angle);
+        const made = open.body_fitted(id, cellSize, angle, layer);
         const [liesOn, worst, leftOut] = [made.lies_on(), made.worst(), made.left_out()];
         const own = made.take();
         try {

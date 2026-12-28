@@ -1,7 +1,8 @@
-//! The density filter on a free mesh: (R² K + M) x = b, solved by conjugate gradients. Where the radius spans many
-//! cells, multigrid preconditions; otherwise the diagonal is enough.
+//! The density filter on a free mesh: (R² K + M) x = b, solved by conjugate gradients. On a single layer of
+//! cells a direct solver preconditions; elsewhere multigrid where the radius spans many cells, and otherwise the diagonal.
 
 use super::multigrid::{Multigrid, Nodes, Smoothing};
+use super::sheet::{Layer, Sheet};
 use super::sparse::Graph;
 use crate::job::{Context, JobError, try_vec};
 use crate::vector::{change, convert, dot, to_single};
@@ -19,6 +20,9 @@ pub struct Filter {
     values: Vec<[[f64; 1]; 1]>,
     inverse: Vec<f64>,
     multigrid: Option<Multigrid<1, 1>>,
+    sheet: Option<Sheet<1>>,
+    /// In single precision, for `sheet`: the right-hand side and the solution
+    single: [Vec<[f32; 1]>; 2],
     pub b: Vec<f64>,
     r: Vec<f64>,
     z: Vec<f64>,
@@ -27,14 +31,21 @@ pub struct Filter {
 }
 
 impl Filter {
-    pub fn new(graph: Arc<Graph>, values: Vec<[[f64; 1]; 1]>) -> Result<Self, JobError> {
+    pub fn new(graph: Arc<Graph>, values: Vec<[[f64; 1]; 1]>, layer: Option<Arc<Layer>>) -> Result<Self, JobError> {
         let nodes = graph.full.rows();
         let mut inverse = try_vec(0.0, nodes)?;
         for (i, inverse) in inverse.iter_mut().enumerate() {
             *inverse = 1.0 / values[graph.half.row(i).start][0][0];
         }
         let vector = || try_vec(0.0, nodes);
+        let sheet = layer.and_then(|layer| {
+            let unknowns = vec![(0, false); layer.pairs.len()];
+            Sheet::new(layer, &graph, 1, unknowns)
+        });
+        let of_sheet = if sheet.is_some() { nodes } else { 0 };
         Ok(Self {
+            sheet,
+            single: [try_vec([0.0], of_sheet)?, try_vec([0.0], of_sheet)?],
             graph,
             values,
             inverse,
@@ -52,9 +63,35 @@ impl Filter {
         self.multigrid.is_some()
     }
 
+    #[cfg(test)]
+    pub fn is_direct(&self) -> bool {
+        self.sheet.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn solve_without_sheet(&mut self) {
+        self.sheet = None;
+    }
+
     /// For the right-hand side in `b`, from the start vector `x`. `points` are the places of the nodes.
     pub fn solve(&mut self, cx: &Context<'_>, points: &[[f64; 3]], x: &mut [f64]) -> Result<(), JobError> {
-        let solved = self.conjugate_gradients(cx, x);
+        if let Some(sheet) = &mut self.sheet
+            && !sheet.prepare(cx, &self.values, self.b.as_chunks().0)?
+        {
+            self.sheet = None;
+        }
+        if let Some(mut sheet) = self.sheet.take() {
+            let [mut from, mut to] = std::mem::take(&mut self.single);
+            x.fill(0.0);
+            let solved = self.conjugate_gradients(cx, x, |r, z| {
+                let size = to_single(cx.pool, [r], [from.as_flattened_mut()]);
+                sheet.solve(cx.pool, &from, &mut to);
+                convert(cx.pool, [to.as_flattened()], [z], |z| f64::from(z) * size);
+            });
+            (self.sheet, self.single) = (Some(sheet), [from, to]);
+            return solved.map(|_| ());
+        }
+        let solved = self.solve_roughly(cx, x);
         let enough = match solved {
             Ok(iterations) => iterations <= PATIENCE,
             // On very flat cells the diagonal alone is not enough.
@@ -77,26 +114,16 @@ impl Filter {
         multigrid.update(cx, &scaled)?;
         self.multigrid = Some(multigrid);
         if solved.is_err() {
-            self.conjugate_gradients(cx, x)?;
+            self.solve_roughly(cx, x)?;
         }
         Ok(())
     }
 
-    fn conjugate_gradients(&mut self, cx: &Context<'_>, x: &mut [f64]) -> Result<usize, JobError> {
+    fn solve_roughly(&mut self, cx: &Context<'_>, x: &mut [f64]) -> Result<usize, JobError> {
         let pool = cx.pool;
-        let Self {
-            graph,
-            values,
-            inverse,
-            multigrid,
-            b,
-            r,
-            z,
-            p,
-            q,
-        } = self;
-        let mut precondition = |r: &[f64], z: &mut [f64]| {
-            let Some(multigrid) = multigrid.as_mut() else {
+        let (mut multigrid, inverse) = (self.multigrid.take(), std::mem::take(&mut self.inverse));
+        let solved = self.conjugate_gradients(cx, x, |r, z| {
+            let Some(multigrid) = &mut multigrid else {
                 change(pool, [z], |piece, [z]| {
                     for ((z, r), inverse) in z.iter_mut().zip(&r[piece.clone()]).zip(&inverse[piece]) {
                         *z = r * inverse;
@@ -108,7 +135,28 @@ impl Filter {
             convert(pool, [multigrid.solve(pool).as_flattened()], [z], |z| {
                 f64::from(z) * size
             });
-        };
+        });
+        (self.multigrid, self.inverse) = (multigrid, inverse);
+        solved
+    }
+
+    fn conjugate_gradients(
+        &mut self,
+        cx: &Context<'_>,
+        x: &mut [f64],
+        mut precondition: impl FnMut(&[f64], &mut [f64]),
+    ) -> Result<usize, JobError> {
+        let pool = cx.pool;
+        let Self {
+            graph,
+            values,
+            b,
+            r,
+            z,
+            p,
+            q,
+            ..
+        } = self;
         let add_product = |factor: f64, x: &[f64], y: &mut [f64]| {
             graph.add_product(pool, factor, values, x.as_chunks::<1>().0, y.as_chunks_mut::<1>().0);
         };

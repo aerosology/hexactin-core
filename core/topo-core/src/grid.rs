@@ -3,7 +3,6 @@
 mod coarsen;
 mod elasticity;
 mod filter;
-mod fronts;
 mod layout;
 mod multigrid;
 mod plane;

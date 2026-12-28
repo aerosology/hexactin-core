@@ -6,7 +6,7 @@ use crate::{Failure, bad, context, step};
 use js_sys::Uint8Array;
 use topo_core::job::try_vec;
 use topo_geom::place::{mesh_size, sampling_grid};
-use topo_geom::{Faces, Fitted, Format, OpenFile, Part, Repair, Unit, Volume, body_fitted};
+use topo_geom::{Faces, Fitted, Format, OpenFile, Part, Repair, Unit, Volume, body_fitted, flat_fitted};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -110,9 +110,10 @@ impl OpenPart {
         GridPlan::of_layer(&self.0.surface, cell, chosen, id)
     }
 
-    /// One step of the job `id`. `angle` is as in `faces`.
-    pub fn body_fitted(&self, id: u32, cell: f64, angle: f64) -> Result<FittedPart, Failure> {
-        Ok(FittedPart(body_fitted(&self.0, angle, cell, &context(id))?))
+    /// One step of the job `id`. `angle` is as in `faces`, `layer` as in `FitMeshSpec`.
+    pub fn body_fitted(&self, id: u32, cell: f64, angle: f64, layer: bool) -> Result<FittedPart, Failure> {
+        let fit = if layer { flat_fitted } else { body_fitted };
+        Ok(FittedPart(fit(&self.0, angle, cell, &context(id))?))
     }
 
     /// The smallest x, y and z, then the largest.

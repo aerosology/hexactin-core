@@ -522,6 +522,24 @@ fn the_filter_works_on_flat_cells() {
     assert!((dot(on.volume_shares(), &density) - mean).abs() < 1e-7);
 }
 
+#[test]
+fn the_filter_solves_a_single_layer_directly() {
+    let mesh = layer(2, Cut::Hexahedra);
+    let mut on = Free::new(&mesh, &problem(&mesh), &PARAMETERS, &[]).unwrap();
+    assert!(on.filter.is_direct());
+    with_threads(2, |cx| {
+        // Also for values that differ between the planes
+        let b = noise(mesh.points.len(), 1);
+        let mut found = [vec![0.0; mesh.points.len()], vec![0.0; mesh.points.len()]];
+        let mut cells = vec![0.0; mesh.kinds.len()];
+        on.filter_transposed(cx, &b, &mut found[0], &mut cells).unwrap();
+        on.filter.solve_without_sheet();
+        on.filter_transposed(cx, &b, &mut found[1], &mut cells).unwrap();
+        let [direct, other] = found;
+        assert!(largest_difference(&direct, &other) < 1e-7 * other.iter().fold(0.0, |a: f64, b| a.max(b.abs())));
+    });
+}
+
 fn corner_spring(cell: usize) -> FaceSpring {
     let pairs = (0..8).flat_map(|i| (i..8).map(move |j| (i, j)));
     let mut entries = pairs.map(|(i, j)| match (i < 3 && j < 3, i == j) {
@@ -617,6 +635,81 @@ fn the_solver_needs_few_iterations() {
             coarse <= 20 && fine <= coarse + 5 && beams <= 60,
             "{cut:?}: {coarse} {fine} {beams}"
         );
+    }
+}
+
+/// A single layer whose nodes all moved within their plane, normal to `axis`
+fn layer(axis: usize, cut: Cut) -> Mesh {
+    let mut mesh = cut_box([24, 14, 1], [0.5, 0.5, 0.7], cut);
+    let count = mesh.points.len() / 2;
+    let moves = noise(2 * count, 3);
+    for (i, x) in mesh.points.iter_mut().enumerate() {
+        let inside = x[0] > 0.0;
+        for d in 0..2 {
+            x[d] += if inside {
+                0.2 * (moves[2 * (i % count) + d] - 0.5)
+            } else {
+                0.0
+            };
+        }
+        x.rotate_left(2 - axis);
+    }
+    shuffled(&mesh).0
+}
+
+/// The direct solver for a single layer against multigrid, also where the planes are loaded or supported differently.
+#[test]
+fn a_single_layer_needs_hardly_any_iterations() {
+    for (axis, cut) in [(2, Cut::Hexahedra), (2, Cut::Prisms), (0, Cut::Hexahedra)] {
+        for (flat, even, sprung) in [
+            (true, true, false),
+            (true, false, false),
+            (false, false, false),
+            (false, true, true),
+        ] {
+            let mesh = layer(axis, cut);
+            let mut problem = problem(&mesh);
+            // Before the axes were turned
+            let own = |x: &[f64; 3]| {
+                let mut x = *x;
+                x.rotate_right(2 - axis);
+                x
+            };
+            for (fixed, x) in problem.fixed.as_chunks_mut::<3>().0.iter_mut().zip(&mesh.points) {
+                let clamped = own(x)[0] == 0.0;
+                *fixed = std::array::from_fn(|d| clamped || (flat && d == axis));
+            }
+            if sprung {
+                problem.face_springs.push(corner_spring(5));
+            }
+            let mut on = Free::new(&mesh, &problem, &PARAMETERS, &[]).unwrap();
+            let load: Vec<f64> = mesh
+                .points
+                .iter()
+                .zip(on.volume_shares())
+                .flat_map(|(x, share)| {
+                    let acts = even || own(x)[2] > 0.0;
+                    let mut f = [0.3, 1.0, if even { 0.0 } else { 0.5 }].map(|f| if acts { f * share } else { 0.0 });
+                    f.rotate_left(2 - axis);
+                    f
+                })
+                .collect();
+            // Two beams in a void a million times softer
+            let is_solid = |x: &[f64; 3]| (own(x)[1] - 3.5).abs() > 1.5;
+            let physical: Vec<f64> = mesh.points.iter().map(|x| f64::from(is_solid(x))).collect();
+            with_threads(3, |cx| {
+                on.set_density(cx, &physical).unwrap();
+                let (mut u, mut other) = (vec![0.0; load.len()], vec![0.0; load.len()]);
+                let iterations = on.solve(cx, &load, &mut u).unwrap();
+                let name = format!("{axis} {cut:?} {flat} {even} {sprung}: {iterations}");
+                println!("{name}");
+                assert!(!on.on_levels && iterations <= 10, "{name}");
+                on.sheet = None;
+                on.solve(cx, &load, &mut other).unwrap();
+                let most = other.iter().fold(0.0, |most: f64, u| most.max(u.abs()));
+                assert!(largest_difference(&u, &other) < 1e-5 * most, "{name}");
+            });
+        }
     }
 }
 

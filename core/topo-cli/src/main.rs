@@ -1,7 +1,7 @@
 //! `hexactine faces <file> [--angle A]`: the faces of a part with their numbers. `hexactine optimize <job.json> <result.stl>
 //! [--threads N]`: computes a job on them. `docs/command-line.md` describes both.
 //!
-//! `hexactine mesh <file> <size> <result.msh> [--angle A]`: hexahedra that follow the faces of a part.
+//! `hexactine mesh <file> <size> <result.msh> [--angle A] [--layer]`: hexahedra that follow the faces of a part.
 //!
 //! `hexactine check [--cells N] [--threads N]`: the system check natively, printed as JSON.
 //!
@@ -25,7 +25,7 @@ use topo_core::symmetry::{Symmetry, Turn};
 
 const USAGE: &str = "usage: hexactine faces <file> [--angle A]
        hexactine optimize <job.json> <result.stl> [--threads N]
-       hexactine mesh <file> <size> <result.msh> [--angle A]
+       hexactine mesh <file> <size> <result.msh> [--angle A] [--layer]
        hexactine check [--cells N] [--threads N]
        hexactine run <case.json> [--free] [--threads N] [--iterations N] [--half AXES]";
 
@@ -144,11 +144,20 @@ fn faces(path: &str, options: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 fn mesh(path: &str, size: &str, result: &str, options: &[String]) -> Result<(), Box<dyn Error>> {
-    let angle = match options {
-        [] => 30.0,
-        [name, value] if name == "--angle" => value.parse()?,
-        _ => return Err(USAGE.into()),
-    };
+    let (mut angle, mut layer, mut rest) = (30.0, false, options);
+    while let [name, others @ ..] = rest {
+        rest = match (name.as_str(), others) {
+            ("--layer", _) => {
+                layer = true;
+                others
+            }
+            ("--angle", [value, others @ ..]) => {
+                angle = value.parse()?;
+                others
+            }
+            _ => return Err(USAGE.into()),
+        };
+    }
     let pool = NativePool::new(std::thread::available_parallelism()?.get())?;
     let cancel = CancelWord::new();
     let cx = Context {
@@ -157,7 +166,7 @@ fn mesh(path: &str, size: &str, result: &str, options: &[String]) -> Result<(), 
         id: 1,
     };
     let start = Instant::now();
-    let (text, fitted) = part::mesh(Path::new(path), size.parse()?, angle, &cx)?;
+    let (text, fitted) = part::mesh(Path::new(path), size.parse()?, angle, layer, &cx)?;
     std::fs::write(result, text).map_err(|e| format!("{result}: {e}"))?;
     println!(
         "{} hexahedra in {:.2} s, {:.2} % of the volume, worst corner {:.2} of a right one, {:.1} % of the surface left out",

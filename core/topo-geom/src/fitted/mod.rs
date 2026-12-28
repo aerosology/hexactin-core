@@ -1,13 +1,14 @@
 //! Hexahedra that follow the faces of a part: rows along flat faces, rings around holes and round faces.
 //!
-//! Two kinds of parts get rows throughout, in any position: walls of round tubes with holes across them (`tube.rs`), and
-//! parts of flat faces and cylinders along three directions at right angles (`blocks.rs`). All others get cubes inside
-//! and a layer along the surface (`overlay.rs`). A mesh that does not fill the part is refused with the reason.
+//! Three kinds of parts get rows throughout, in any position: walls of round tubes with holes across them (`tube.rs`),
+//! parts of flat faces and cylinders along three directions at right angles (`blocks.rs`), and flat parts with any outline
+//! (`plate`). All others get cubes inside and a layer along the surface (`overlay.rs`). A mesh that does not fill the part is refused with the reason.
 
 mod blocks;
 mod ledges;
 mod mirror;
 mod overlay;
+mod plate;
 mod rows;
 mod shapes;
 mod skin;
@@ -72,20 +73,35 @@ struct Sides {
     faces: Vec<u32>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Any,
+    /// Close to the part everywhere
+    Close,
+    /// A single layer
+    Flat,
+}
+
 /// A mesh for the part with cells of about `size`. Where the part is mirrored across one of
 /// the directions of its rows, the mesh is as well, with borders between cells on the plane. `angle` separates its faces, as in [`Part::faces`].
 pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
-    fit(part, angle, size, false, cx)
+    fit(part, angle, size, Kind::Any, cx)
+}
+
+/// The same with a single layer across the thickness of a flat part, as a plane problem needs it. Its rows follow the outline.
+pub fn flat_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
+    fit(part, angle, size, Kind::Flat, cx)
 }
 
 /// The same for the surface of a result, whose walls may be only two cells thick: holes get no rows of their own, which
 /// could break such a wall. A mesh is refused where it is farther than [`CLOSE`] from the part or the part from it, but for
 /// a [`FEW`] points.
 pub fn closely_fitted(result: &Part, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
-    fit(result, ANGLE_OF_RESULT, size, true, cx)
+    fit(result, ANGLE_OF_RESULT, size, Kind::Close, cx)
 }
 
-fn fit(part: &Part, angle: f64, size: f64, close: bool, cx: &Context<'_>) -> Result<Fitted, JobError> {
+fn fit(part: &Part, angle: f64, size: f64, kind: Kind, cx: &Context<'_>) -> Result<Fitted, JobError> {
+    let close = kind == Kind::Close;
     if !(size.is_finite() && size > 0.0) {
         return bad(format!("the size of the cells must be positive, not {size}"));
     }
@@ -134,7 +150,7 @@ fn fit(part: &Part, angle: f64, size: f64, close: bool, cx: &Context<'_>) -> Res
     };
     // Borders on the mirror planes of the part first; they can be what makes a cell too thin.
     const TRIES: [bool; 2] = [true, false];
-    if found.other.is_none() {
+    if found.other.is_none() && kind != Kind::Flat {
         for mirrored in TRIES {
             let made = match tube::Tube::find(&found) {
                 Some(tube) => tube.and_then(|tube| tube.mesh(&scaled, mirrored, size, cx)),
@@ -148,6 +164,24 @@ fn fit(part: &Part, angle: f64, size: f64, close: bool, cx: &Context<'_>) -> Res
                 }
             }
         }
+    }
+    if kind != Kind::Close
+        && let Some(plate) = plate::Plate::find(&scaled, &found)
+    {
+        let layers = (kind == Kind::Flat).then_some(1);
+        // No wall is too narrow, for each layer fills it.
+        let narrow = vec![false; faces.areas.len()];
+        if let Some(made) = plate.mesh(&scaled, crate::angle::cos(angle.to_radians()), layers, size, cx)? {
+            match origin.fitted(made, None, &narrow, &found.widths, cx) {
+                Err(JobError::BadInput(_)) => {}
+                done => return done,
+            }
+        }
+        if kind == Kind::Flat {
+            return bad("the outline is too fine for cells of this size; smaller ones may help");
+        }
+    } else if kind == Kind::Flat {
+        return bad("a single layer of cells needs a flat part of the same thickness throughout");
     }
     let layered = |faces: &Faces, rows: bool, mirrored: bool| {
         let found = shapes(&scaled, faces, size);
