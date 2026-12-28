@@ -87,7 +87,7 @@ const PARAMETERS: Parameters = Parameters {
 fn error(case: &Case, cell: f64, by: f64) -> f64 {
     let grid = shifted(&case.surface, cell, by);
     with(|cx| {
-        let placed = place(&case.surface, &grid, case.material, &case.conditions, cx)?;
+        let placed = place(&case.surface, &grid, case.material, &case.conditions, None, cx)?;
         let solid = State {
             design: vec![1.0; grid.cell_count()],
             iterations: 0,

@@ -326,7 +326,8 @@ integrated over the pieces. So neither triangles nor cells change its size or pl
 a spring without give over its pieces, as for bolts, because nodes would hold more or less than the spot.
 
 A **zone** lies behind faces or in a body of its own (`place/zone.rs`), a box or a cylinder, and has the cells with their center in it. Forces and
-outputs leave out what of their faces lies in front of a void cell: nothing would carry them there. So a part can be a plain block whose hollows
+outputs leave out what of their faces lies in front of a void cell: nothing would carry them there. With a symmetry the zones count for
+their images first. So a part can be a plain block whose hollows
 are zones. The border then follows the cells. Supports and springs are not cut, as a held void does no harm.
 
 A **face** is a set of triangles. Boundary conditions refer to triangles, not to face numbers: the Python version learned that numbers

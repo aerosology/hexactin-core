@@ -298,6 +298,23 @@ impl Symmetry {
         Ok(())
     }
 
+    /// A zone counts for all its images, solid before void.
+    pub fn join_zones(&self, grid: &Grid, zones: &mut [Zone]) -> Result<(), JobError> {
+        self.check(grid)?;
+        let orbits = orbits(&self.turns, grid.cells, grid.cells)?;
+        let mut joined = try_vec(Zone::Free, orbits.len())?;
+        for (first, zone) in orbits.iter().zip(&*zones) {
+            let all = &mut joined[*first as usize];
+            if *all != Zone::Solid && *zone != Zone::Free {
+                *all = *zone;
+            }
+        }
+        for (first, zone) in orbits.iter().zip(zones) {
+            *zone = joined[*first as usize];
+        }
+        Ok(())
+    }
+
     /// The half, quarter or eighth of the problem that is computed. What two halves have in common only nearly, because
     /// the triangles of a surface differ, becomes their mean.
     pub(crate) fn reduce(
@@ -306,19 +323,7 @@ impl Symmetry {
         inside: &mut Vec<[f32; 8]>,
         problem: &mut Problem,
     ) -> Result<Grid, JobError> {
-        self.check(grid)?;
-        // A zone counts for all its images, solid before void.
-        let orbits = orbits(&self.turns, grid.cells, grid.cells)?;
-        let mut zones = try_vec(Zone::Free, orbits.len())?;
-        for (first, zone) in orbits.iter().zip(&problem.zones) {
-            let all = &mut zones[*first as usize];
-            if *all != Zone::Solid && *zone != Zone::Free {
-                *all = *zone;
-            }
-        }
-        for (first, zone) in orbits.iter().zip(&mut problem.zones) {
-            *zone = zones[*first as usize];
-        }
+        self.join_zones(grid, &mut problem.zones)?;
         let mut half = *grid;
         if self.halved.contains(&true) && !problem.turning.is_empty() {
             return Err(JobError::BadInput(

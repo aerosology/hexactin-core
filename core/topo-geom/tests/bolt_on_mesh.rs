@@ -129,7 +129,7 @@ fn seat(contacts: &[Contact]) -> f64 {
 fn in_cubes(surface: &Surface, cell: f64, conditions: &[FaceCondition]) -> Result<(Grid, Placed), JobError> {
     with(2, |cx| {
         let grid = plan(surface, cell, &[], false, cx)?.grid;
-        Ok((grid, place(surface, &grid, STEEL, conditions, cx)?))
+        Ok((grid, place(surface, &grid, STEEL, conditions, None, cx)?))
     })
 }
 
@@ -311,7 +311,7 @@ fn tilted(surface: &Surface, outline: Outline, ends: [bool; 2], length: f64) -> 
 fn on_mesh(part: &Part, conditions: &[FaceCondition]) -> Result<Problem, JobError> {
     let volume = part.volume.as_ref().unwrap();
     with(2, |cx| {
-        place_on_mesh(&part.surface, volume, STEEL, conditions, cx).map(|(problem, _)| problem)
+        place_on_mesh(&part.surface, volume, STEEL, conditions, None, cx).map(|(problem, _)| problem)
     })
 }
 

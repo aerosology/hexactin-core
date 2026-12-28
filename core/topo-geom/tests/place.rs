@@ -11,7 +11,7 @@ use topo_core::job::{CancelWord, Context, Job, JobError};
 use topo_core::opt::Optimization;
 use topo_core::pool::{NativePool, Pool};
 use topo_core::problem::{Aim, FaceSpring, Material, Parameters, Problem, Zone};
-use topo_core::symmetry::Turn;
+use topo_core::symmetry::{Symmetry, Turn};
 use topo_geom::Surface;
 use topo_geom::place::{Body, FaceCondition, Per, Placed, Plan, Spot, place, plan, plan_layer};
 
@@ -34,7 +34,7 @@ fn planned(surface: &Surface, cell: f64) -> Plan {
 }
 
 fn placed(surface: &Surface, grid: &Grid, conditions: &[FaceCondition]) -> Placed {
-    with(|cx| place(surface, grid, STEEL, conditions, cx)).unwrap()
+    with(|cx| place(surface, grid, STEEL, conditions, None, cx)).unwrap()
 }
 
 #[track_caller]
@@ -594,7 +594,7 @@ fn beside(second: Vec<Triangle>, supports: Supports<'_>) -> (Surface, Grid, Vec<
         per: Per::Total,
         aim: None,
     });
-    let placed = with(|cx| place(&both, &grid, STEEL, &conditions, cx));
+    let placed = with(|cx| place(&both, &grid, STEEL, &conditions, None, cx));
     (both, grid, second, placed)
 }
 
@@ -755,7 +755,7 @@ fn rounding_in_a_file_does_not_hold_a_loose_body() {
             for grid in [planned(&both, scale).grid, exact] {
                 for held in [&side, &first] {
                     let conditions = [fixed(held, [true; 3]), force.clone()];
-                    let message = refused(with(|cx| place(&both, &grid, STEEL, &conditions, cx)));
+                    let message = refused(with(|cx| place(&both, &grid, STEEL, &conditions, None, cx)));
                     assert!(message.contains("acts on a body that nothing holds"), "{message}");
                 }
                 let both_held = fixed(&[side[0], second[0]], [true; 3]);
@@ -776,7 +776,7 @@ fn a_force_that_only_pulls_at_supports_is_refused() {
         per: Per::Total,
         aim: None,
     };
-    let try_with = |conditions: &[FaceCondition]| with(|cx| place(&block, &grid, STEEL, conditions, cx));
+    let try_with = |conditions: &[FaceCondition]| with(|cx| place(&block, &grid, STEEL, conditions, None, cx));
     let all = facing(&block, Some(0), 1.0);
     let hold = [fixed(&left, [true, false, false]), fixed(&all, [false, true, true])];
     let with_forces = |forces: &[FaceCondition]| try_with(&[&hold[..], forces].concat());
@@ -818,7 +818,7 @@ fn a_force_that_only_pulls_at_supports_is_refused() {
     flat.extend([[half, b, c], [a, b, half]]);
     let flat = surface(&flat);
     let conditions = [fixed(&[0, 12], [true; 3]), force(&[0, 12, 13], [5.0, 0.0, 0.0])];
-    let message = refused(with(|cx| place(&flat, &grid, STEEL, &conditions, cx)));
+    let message = refused(with(|cx| place(&flat, &grid, STEEL, &conditions, None, cx)));
     assert!(message.contains("held in their direction"), "{message}");
     // One of its triangles is free.
     with_forces(&[force(&[left[0], left[1], all[0]], [5.0, 0.0, 0.0])]).unwrap();
@@ -987,6 +987,24 @@ fn a_force_acts_beside_a_void_zone_only() {
                 assert_eq!(first, Some((from / cell) as usize));
             }
         }
+        // The image of the zone empties the other end too.
+        let force = FaceCondition::Force {
+            triangles: top.clone(),
+            force: [0.0, 0.0, 7.0],
+            per: Per::Total,
+            aim: None,
+        };
+        let mirror = Symmetry::new(&[Turn::mirror(0)], [true, false, false]);
+        let conditions = [fixed(&bottom, [true; 3]), force, hollow(2.0)];
+        let load = with(|cx| place(&block, &grid, STEEL, &conditions, Some(&mirror), cx))
+            .unwrap()
+            .problem
+            .load;
+        close(load.iter().sum(), 7.0, 1e-9);
+        for (n, _) in load.iter().enumerate().filter(|(_, f)| **f != 0.0) {
+            let x = (n / 3 % nodes[0]) as f64 * cell;
+            assert!((2.0..=6.0).contains(&x), "{x}");
+        }
         let up = FaceCondition::Force {
             triangles: top.clone(),
             force: [0.0, 0.0, 1.0],
@@ -994,7 +1012,7 @@ fn a_force_acts_beside_a_void_zone_only() {
             aim: None,
         };
         let conditions = [fixed(&bottom, [true; 3]), up, hollow(8.0)];
-        let message = refused(with(|cx| place(&block, &grid, STEEL, &conditions, cx)));
+        let message = refused(with(|cx| place(&block, &grid, STEEL, &conditions, None, cx)));
         assert!(
             message.contains("condition 2 (force) acts only on faces in a void zone"),
             "{message}"
@@ -1135,7 +1153,15 @@ fn threads_and_the_order_of_triangles_change_nothing() {
             id: 1,
         };
         assert_eq!(plan(&original, 1.7, &[], false, &cx).unwrap(), first);
-        let found = place(&original, &first.grid, STEEL, &conditions(&original, 1.0, 1.0), &cx).unwrap();
+        let found = place(
+            &original,
+            &first.grid,
+            STEEL,
+            &conditions(&original, 1.0, 1.0),
+            None,
+            &cx,
+        )
+        .unwrap();
         assert!(bits(&found) == expected);
     }
 
@@ -1231,7 +1257,7 @@ fn what_cannot_be_placed_is_refused_by_name() {
     let good = surface(&cuboid([0.0; 3], [2.0; 3], 1));
     let grid = planned(&good, 0.5).grid;
     let says = |surface: &Surface, conditions: &[FaceCondition], text: &str| {
-        let message = refused(with(|cx| place(surface, &grid, STEEL, conditions, cx)));
+        let message = refused(with(|cx| place(surface, &grid, STEEL, conditions, None, cx)));
         assert!(message.contains(text), "{message:?} does not contain {text:?}");
     };
     let change = |change: fn(&mut Surface)| {
@@ -1349,13 +1375,18 @@ fn a_large_part_is_fast_and_a_cancel_faster() {
         ("all", &conditions[..]),
     ] {
         let before = Instant::now();
-        place(&ball, &plan.grid, STEEL, conditions, &at(1)).unwrap();
+        place(&ball, &plan.grid, STEEL, conditions, None, &at(1)).unwrap();
         println!("{name}: {:?}", before.elapsed());
     }
     for wait in [0, 30, 100, 200] {
         let slow = [zone(&all, 5.0, Zone::Solid), zone(&all, 30.0, Zone::Solid)];
         std::thread::scope(|s| {
-            let job = s.spawn(|| (place(&ball, &plan.grid, STEEL, &slow, &at(2)).err(), Instant::now()));
+            let job = s.spawn(|| {
+                (
+                    place(&ball, &plan.grid, STEEL, &slow, None, &at(2)).err(),
+                    Instant::now(),
+                )
+            });
             std::thread::sleep(Duration::from_millis(wait));
             let asked = Instant::now();
             cancel.request(2);
@@ -1388,13 +1419,13 @@ fn a_flat_plate_is_cancelled_as_fast() {
         id: 2,
     };
     let before = Instant::now();
-    place(&plate, &grid, STEEL, &force, &cx).unwrap();
+    place(&plate, &grid, STEEL, &force, None, &cx).unwrap();
     let whole = before.elapsed();
     // The shares come first, the force takes the second half.
     for part in [0.1, 0.5, 0.6] {
         cancel.request(0);
         std::thread::scope(|s| {
-            let run = s.spawn(|| (place(&plate, &grid, STEEL, &force, &cx).err(), Instant::now()));
+            let run = s.spawn(|| (place(&plate, &grid, STEEL, &force, None, &cx).err(), Instant::now()));
             std::thread::sleep(whole.mul_f64(part));
             let asked = Instant::now();
             cancel.request(2);
