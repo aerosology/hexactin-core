@@ -393,6 +393,38 @@ export interface DeformResult {
   readonly loads: readonly OptimizeResult['deformation'][];
 }
 
+/**
+ * Takes a finished part in place of a design, for what forces of any kind do to it: solid where the density exceeds `level`, as
+ * `save-result` makes it without smoothing. `bad-input` without an `analyze-part` before it, or with one that had a `mesh` or a `symmetry`.
+ */
+export interface PlaceDensitySpec {
+  readonly kind: 'place-density';
+  /** At the nodes of the grid. */
+  readonly density: Float32Array;
+  readonly level: number;
+}
+
+export interface PlaceDensityResult {
+  readonly kind: 'place-density';
+  /** Of the solid part, divided among the nodes with a density above `level`. Bodies that join no force with a support have none. */
+  readonly volumes: Float32Array;
+}
+
+/** What forces at the nodes do to the part of the last `place-density`, instead of those in its conditions; `bad-input` without one. */
+export interface DisplaceSpec {
+  readonly kind: 'displace';
+  /** x, y, z of each node. Each list acts for itself. Moved to the engine: empty afterwards. */
+  readonly forces: readonly Float32Array[];
+  /** What bolts touch is as under this one of the `loads`, whatever the forces, so the displacement is linear in them. Without it as under the first. */
+  readonly load?: number;
+}
+
+export interface DisplaceResult {
+  readonly kind: 'displace';
+  /** For each list x, y, z of each node; `not-carried`: the supports do not hold the part against it. */
+  readonly displacements: readonly (Float32Array | 'not-carried')[];
+}
+
 /** The engine keeps it for `resume` until the next one, a cancel, an error or a crash. */
 export interface OptimizeSpec {
   readonly kind: 'optimize';
@@ -644,6 +676,8 @@ export interface Jobs {
   readonly 'analyze-part': { readonly spec: AnalyzePartSpec; readonly progress: never; readonly result: AnalyzePartResult };
   readonly evaluate: { readonly spec: EvaluateSpec; readonly progress: never; readonly result: EvaluateResult };
   readonly deform: { readonly spec: DeformSpec; readonly progress: never; readonly result: DeformResult };
+  readonly 'place-density': { readonly spec: PlaceDensitySpec; readonly progress: never; readonly result: PlaceDensityResult };
+  readonly displace: { readonly spec: DisplaceSpec; readonly progress: never; readonly result: DisplaceResult };
   readonly resume: { readonly spec: ResumeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
 }
 export type JobKind = keyof Jobs;

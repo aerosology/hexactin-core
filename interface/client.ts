@@ -74,6 +74,13 @@ interface CurrentJob {
   settle(outcome: Finished | EngineError): void;
 }
 
+/** The arrays of a job that the page gives away. */
+function movedWith(spec: JobSpec): ArrayBufferLike[] {
+  if ('bytes' in spec) return [spec.bytes];
+  if ('design' in spec) return [spec.design.buffer];
+  return 'forces' in spec ? spec.forces.map(({ buffer }) => buffer) : [];
+}
+
 export class EngineClient implements Engine {
   private worker: EngineWorker | null = null;
   private current: CurrentJob | null = null;
@@ -140,7 +147,7 @@ export class EngineClient implements Engine {
         return;
       }
       try {
-        this.worker?.postMessage({ type: 'start', id, spec }, 'bytes' in spec ? [spec.bytes] : 'design' in spec ? [spec.design.buffer] : []);
+        this.worker?.postMessage({ type: 'start', id, spec }, movedWith(spec));
       } catch (e) {
         // For example a file's bytes that were already moved to an engine.
         job.settle(new EngineError('bad-input', messageOf(e)));

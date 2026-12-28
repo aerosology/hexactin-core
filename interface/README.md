@@ -13,7 +13,7 @@ between them: no shared memory, no functions. Neither side has to know how the o
 A core is a folder of static files with a module script `worker.js` in it, served from the address of the page:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/0.11.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/0.12.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -49,14 +49,15 @@ page                                     core
   Everything else is in the job itself, so files and optimizations may run on two workers.
 - **An optimizer of one's own** needs no part of the core: `analyze-part` places a part once, `evaluate` then takes a design and gives back the
   compliance and the volume with their derivatives, for one or several loads, and `deform` says how the solid part moves under each. The core
-  decides nothing about the next design. It keeps the last `analyze-part` or the last optimization, not both.
+  decides nothing about the next design. `place-density` takes a finished part instead of a design, and `displace` says how that moves
+  under any forces at its nodes. The core keeps the last `analyze-part` or the last optimization, not both.
 - **Kinds of jobs** are the keys of `Jobs` in `protocol.ts`, with what each takes, reports and returns. A core that lacks one answers `bad-input`.
 
 ## Large arrays
 
 Every array is moved (a transfer list with `postMessage`), not copied: this costs the same few microseconds for any size. The sender cannot
-use it afterwards. A page that still needs an array of a job leaves it out of the transfer list; `client.ts` moves only the bytes of a file and the
-design of an `evaluate`.
+use it afterwards. A page that still needs an array of a job leaves it out of the transfer list; `client.ts` moves only the bytes of a file, the
+design of an `evaluate` and the forces of a `displace`.
 
 A running optimization reports about 20 times a second at most. The density comes with a report only if the page has answered the one
 before with `density-read`, otherwise the report has `null` in its place. So a slow page gets the newest state and never a queue.

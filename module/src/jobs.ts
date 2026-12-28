@@ -538,6 +538,16 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     return { kind: 'deform', loads: Array.from({ length: loads }, (_, load) => deformationOf(job, level, load)) };
   });
 
+  const placeDensity = (id: JobId, { density, level }: JobSpec<'place-density'>): RunningJob => analyzed(id, (of) => {
+    of.level = null;
+    return { kind: 'place-density', volumes: of.job.place_density(density, level) };
+  });
+
+  const displace = (id: JobId, { forces, load = 0 }: JobSpec<'displace'>): RunningJob => analyzed(id, ({ job }) => {
+    const [number = 0] = whole([load], 'number of the load');
+    return { kind: 'displace', displacements: forces.map((force) => job.displace(number, force) ?? 'not-carried') };
+  });
+
   function optimization(job: OptimizationJob): RunningJob {
     const { set_threads } = api;
     if (choice) set_threads(choice.inUse);
@@ -631,6 +641,10 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return evaluate(id, spec);
       case 'deform':
         return deform(id);
+      case 'place-density':
+        return placeDensity(id, spec);
+      case 'displace':
+        return displace(id, spec);
       case 'resume':
         if (!kept) throw badInput('there is no run to go on with');
         kept.resume(id, spec.maxIterations);

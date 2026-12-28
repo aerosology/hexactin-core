@@ -136,6 +136,11 @@ its contacts, displacements and a filter step for its derivative. Compared with 
 164,368 cells, Chromium in the cloud, 4 threads); the messages take 1 to 3 ms of it. The loop inside takes one load only, and a mechanism or a force of
 uncertain direction cannot be combined with several.
 
+**Any forces on a finished part** (`Optimization::place_density`, `Optimization::displace`): a density from anywhere takes the place of the design, solid
+above a level as below, and any force at its nodes that of the loads. The contacts are those that hold under a load of the problem, so the displacement
+is linear in the force. The volume around each node comes with it, so that a force can be spread over the material. It goes to the solid nodes only: on a
+node in the void, held by hardly anything else, a force would do more work on the void than on the part.
+
 **Stress and displacement** are those of the saved part, not of the design with its partly filled cells. When a run ends or is stopped,
 `Optimization::solid` solves once more: solid where the density exceeds the level at which the surface is drawn and saved, void elsewhere.
 Each quadrature point gets the share of its piece of the cell that lies above that level, from the density there and how much it varies

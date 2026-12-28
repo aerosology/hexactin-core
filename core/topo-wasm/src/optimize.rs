@@ -383,6 +383,22 @@ impl OptimizationJob {
         })
     }
 
+    /// As `Optimization::place_density`, on a grid that is computed as a whole
+    pub fn place_density(&mut self, density: &js_sys::Float32Array, level: f64) -> Result<Float32Array, Failure> {
+        let cx = context(self.id);
+        let density = doubled(density)?;
+        let volumes = self.running_mut()?.job_mut().place_density(&cx, density, level)?;
+        self.read_off(volumes.as_chunks::<1>().0)
+    }
+
+    /// As `Optimization::displace`
+    pub fn displace(&mut self, number: usize, force: &js_sys::Float32Array) -> Result<Option<Float32Array>, Failure> {
+        let cx = context(self.id);
+        let force = doubled(force)?;
+        let moved = self.running_mut()?.job_mut().displace(&cx, number, &force)?;
+        moved.map(|u| self.read_off(u.as_chunks::<3>().0)).transpose()
+    }
+
     pub fn last(&self) -> Option<OptimizationIteration> {
         self.running().ok()?.job().last().map(|i| OptimizationIteration {
             number: i.number,
@@ -471,12 +487,27 @@ impl OptimizationJob {
         float32(shown.as_flattened())
     }
 
+    fn running_mut(&mut self) -> Result<&mut Run, Failure> {
+        match &mut self.stage {
+            Stage::Running(run) => Ok(run),
+            _ => Err(not_running()),
+        }
+    }
+
     fn running(&self) -> Result<&Run, Failure> {
         match &self.stage {
             Stage::Running(run) => Ok(run),
             _ => Err(not_running()),
         }
     }
+}
+
+fn doubled(values: &js_sys::Float32Array) -> Result<Vec<f64>, Failure> {
+    let mut single = try_vec(0.0f32, values.length() as usize)?;
+    values.copy_to(&mut single);
+    let mut double = try_vec(0.0, single.len())?;
+    double.iter_mut().zip(&single).for_each(|(to, x)| *to = f64::from(*x));
+    Ok(double)
 }
 
 fn not_running() -> Failure {
