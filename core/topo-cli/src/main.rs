@@ -158,6 +158,7 @@ fn mesh(path: &str, size: &str, result: &str, options: &[String]) -> Result<(), 
             _ => return Err(USAGE.into()),
         };
     }
+    let as_vtu = part::is_vtu(result)?;
     let pool = NativePool::new(std::thread::available_parallelism()?.get())?;
     let cancel = CancelWord::new();
     let cx = Context {
@@ -168,7 +169,7 @@ fn mesh(path: &str, size: &str, result: &str, options: &[String]) -> Result<(), 
     let start = Instant::now();
     let fitted = part::mesh(Path::new(path), size.parse()?, angle, layer, &cx)?;
     let took = start.elapsed().as_secs_f64();
-    std::fs::write(result, part::mesh_file(result, &fitted, &cx)?).map_err(|e| format!("{result}: {e}"))?;
+    std::fs::write(result, part::mesh_file(as_vtu, &fitted, &cx)?).map_err(|e| format!("{result}: {e}"))?;
     println!(
         "{} hexahedra in {:.2} s, {:.2} % of the volume, worst corner {:.2} of a right one, {:.1} % of the surface left out",
         fitted.part.volume.map_or(0, |v| v.mesh.kinds.len()),

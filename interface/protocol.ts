@@ -533,7 +533,7 @@ export interface OptimizeResult {
   readonly iterations: readonly Iteration[];
   /** Physical densities, one per node, of the last iteration. */
   readonly density: Float32Array;
-  /** Only with `mesh`: the same at the nodes of that. */
+  /** Only with `mesh`, and if there is memory for it: the same at the nodes of that. */
   readonly meshDensity?: Float32Array;
   /** `not-carried`: the solid part is in pieces, or a load acts beside it. */
   readonly deformation: Deformation | 'not-carried' | 'no-memory';

@@ -208,6 +208,9 @@ describe.each([
     await start({ shared, noRoom: true });
     expect(resultOf('optimize', await run(2, job(2)))).toMatchObject({ deformation: 'no-memory', state: { iterations: 2 } });
     expect(standIn.alive()).toEqual(['OptimizationJob']);
+    const cells = { points: new Float64Array(12), cellSizes: Uint32Array.of(4), nodes: Uint32Array.of(0, 1, 2, 3), nodeOfPoint: new Uint32Array(), cellOfTriangle: new Uint32Array() };
+    const onMesh = resultOf('optimize', await run(3, { ...part(1), mesh: cells }));
+    expect([onMesh.meshDensity, onMesh.state.iterations]).toEqual([undefined, 1]);
   });
 
   it('says that it has converged', async () => {

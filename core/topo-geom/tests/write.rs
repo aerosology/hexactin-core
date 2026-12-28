@@ -143,4 +143,17 @@ fn what_does_not_fit_is_refused() {
     refused(&mesh, None);
     mesh.nodes.pop();
     refused(&mesh, None);
+    let mut mesh = mesh_of(&part).clone();
+    mesh.points[1][2] = f64::NAN;
+    refused(&mesh, None);
+    refused(&Mesh::default(), None);
+
+    let (surface, grid, _) = cylinder_in(1.0, 1.0);
+    let (mut half, mut beside) = (grid, grid);
+    half.cells[0] /= 2;
+    beside.origin[1] += 50.0;
+    for grid in [half, beside] {
+        let refused = on(1, |cx| cubes(&surface, &grid, cx)).unwrap_err();
+        assert!(refused.to_string().contains("beyond the grid"), "{refused}");
+    }
 }

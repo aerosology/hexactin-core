@@ -295,7 +295,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       this.shown().fill(this.done);
       return this.at;
     }
-    mesh_density() { this.running(); return this.withMesh ? new Float32Array(4).fill(this.done) : undefined; }
+    mesh_density() { this.running(); if (noRoom) throw error('out-of-memory', 'not enough memory'); return this.withMesh ? new Float32Array(4).fill(this.done) : undefined; }
     nodes() { this.running(); return this.count; }
     /** Nothing carries the load in the first iteration. */
     solid(level: number, load: number) {

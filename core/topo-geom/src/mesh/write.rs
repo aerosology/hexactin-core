@@ -1,16 +1,19 @@
 //! Meshes as files that [`msh`](super::msh) and [`vtu`](super::vtu) read again, coordinates bit for bit.
 
-use crate::memory::{CHUNK, append};
-use crate::scan::bad;
+use crate::memory::{CHUNK, append, make_room};
+use crate::scan::{bad, usable};
 use std::io::Write as _;
 use topo_core::discretization::{CellKind, Mesh};
 use topo_core::job::{Context, JobError};
 
-/// The nodes of each cell. Refuses those that do not exist, as the mesh may come from the page.
+/// The nodes of each cell. Refuses what could not be read again, as the mesh may come from the page.
 fn cells(mesh: &Mesh) -> Result<impl Iterator<Item = (CellKind, &[u32])>, JobError> {
     let listed: usize = mesh.kinds.iter().map(|k| k.nodes()).sum();
     if listed != mesh.nodes.len() || mesh.nodes.iter().any(|n| *n as usize >= mesh.points.len()) {
         return bad("the cells of the mesh do not fit its nodes");
+    }
+    if mesh.kinds.is_empty() || !mesh.points.as_flattened().iter().all(|x| usable(*x)) {
+        return bad("the mesh has no cells, or a coordinate that is not a usable number");
     }
     let mut rest = mesh.nodes.as_slice();
     Ok(mesh.kinds.iter().map(move |kind| {
@@ -99,7 +102,9 @@ pub fn vtu(mesh: &Mesh, density: Option<&[f32]>, cx: &Context<'_>) -> Result<Vec
         array("type=\"UInt8\" Name=\"types\"", count),
     );
 
+    const END: &[u8] = b"\n</AppendedData>\n</VTKFile>\n";
     let mut out = head.into_bytes();
+    make_room(&mut out, offset + END.len())?;
     let begin = |out: &mut Vec<u8>, bytes: usize| append(out, &(bytes as u64).to_le_bytes());
     if let Some(density) = density {
         begin(&mut out, 4 * points)?;
@@ -134,6 +139,6 @@ pub fn vtu(mesh: &Mesh, density: Option<&[f32]>, cx: &Context<'_>) -> Result<Vec
         });
         Ok(())
     })?;
-    append(&mut out, b"\n</AppendedData>\n</VTKFile>\n")?;
+    append(&mut out, END)?;
     Ok(out)
 }

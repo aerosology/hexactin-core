@@ -272,14 +272,18 @@ pub fn mesh(path: &Path, size: f64, angle: f64, layer: bool, cx: &Context<'_>) -
     Ok(fit(&read(path, cx)?, angle, size, cx)?)
 }
 
-/// As the ending of its name says.
-pub fn mesh_file(name: &str, fitted: &Fitted, cx: &Context<'_>) -> Result<Vec<u8>> {
-    let mesh = &fitted.part.volume.as_ref().ok_or("the part has no mesh")?.mesh;
-    match name.rsplit('.').next() {
-        Some("msh") => Ok(msh(mesh, cx)?),
-        Some("vtu") => Ok(vtu(mesh, None, cx)?),
+/// Whether a mesh goes to a `.vtu` or a `.msh` file.
+pub fn is_vtu(name: &str) -> Result<bool> {
+    match name.to_ascii_lowercase().rsplit('.').next() {
+        Some("vtu") => Ok(true),
+        Some("msh") => Ok(false),
         _ => Err(format!("{name}: a mesh can be written as .msh or .vtu").into()),
     }
+}
+
+pub fn mesh_file(as_vtu: bool, fitted: &Fitted, cx: &Context<'_>) -> Result<Vec<u8>> {
+    let mesh = &fitted.part.volume.as_ref().ok_or("the part has no mesh")?.mesh;
+    Ok(if as_vtu { vtu(mesh, None, cx)? } else { msh(mesh, cx)? })
 }
 
 /// One line per face: its number, area, number of triangles and bounding box.

@@ -266,9 +266,15 @@ function lastIteration(job: OptimizationJob): Iteration | null {
   return { number, compliance, ...(output !== undefined && { output }), volume, change, beta, solverIterations };
 }
 
+/** Left out when memory runs out: the design must not be lost for it. */
 function meshDensityOf(job: OptimizationJob): Pick<OptimizeResult, 'meshDensity'> {
-  const meshDensity = job.mesh_density();
-  return meshDensity ? { meshDensity } : {};
+  try {
+    const meshDensity = job.mesh_density();
+    return meshDensity ? { meshDensity } : {};
+  } catch (e) {
+    if (e instanceof Error && e.name === 'out-of-memory') return {};
+    throw e;
+  }
 }
 
 /** Comes after the design, which must not be lost when memory runs out here. */
