@@ -49,6 +49,7 @@ impl Accelerator for Graphics {
             numbers.extend(grid.halved.map(|h| f64::from(u8::from(h))));
             numbers.extend([place(grid.matrix), place(grid.inverse)]);
             numbers.extend(grid.steps.as_flattened());
+            numbers.push(f64::from(u8::from(grid.twice)));
         }
         Self::call(&self.set, &numbers).is_some()
     }
