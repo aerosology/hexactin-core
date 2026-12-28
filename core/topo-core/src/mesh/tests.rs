@@ -21,6 +21,7 @@ const PARAMETERS: Parameters = Parameters {
     max_iterations: 12,
     tolerance: 1e-9,
     most_compliance: None,
+    most_displacement: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -875,6 +876,7 @@ fn a_bar_on_springs_moves_as_in_the_book() {
                     beta: 1.0,
                     contact: vec![],
                     asymptotes: vec![],
+                    finished: 1.0,
                 };
                 let parameters = Parameters {
                     volume_fraction: 1.0,
@@ -1193,6 +1195,7 @@ fn a_saved_design_must_fit_the_mesh() {
             beta: 1.0,
             contact: vec![],
             asymptotes: vec![],
+            finished: 1.0,
         };
         Optimization::on_mesh(&mesh, problem.clone(), PARAMETERS, Some(from)).is_err()
     };

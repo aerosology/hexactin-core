@@ -20,6 +20,7 @@ const PARAMETERS: Parameters = Parameters {
     max_iterations: 14,
     tolerance: 1e-9,
     most_compliance: None,
+    most_displacement: None,
     conservatism: None,
     bending_modes: false,
 };

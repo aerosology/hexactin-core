@@ -150,13 +150,14 @@ function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Ap
   p.max_iterations = parameters.maxIterations;
   p.tolerance = parameters.tolerance;
   p.most_compliance = parameters.mostCompliance;
+  p.most_displacement = parameters.mostDisplacement;
   p.conservatism = parameters.conservatism;
   p.bending_modes = parameters.bendingModes ?? false;
   return p;
 }
 
-const goOn = (p: InstanceType<Api['OptimizationParameters']>, { design, iterations, beta, contact, asymptotes }: DesignState): void => {
-  p.go_on_from(design, iterations, beta, contact, asymptotes);
+const goOn = (p: InstanceType<Api['OptimizationParameters']>, { design, iterations, beta, contact, asymptotes, finished }: DesignState): void => {
+  p.go_on_from(design, iterations, beta, contact, asymptotes, finished);
 };
 
 function onGrid<T>(api: Api, { grid, material, conditions }: Pick<OptimizeSpec, 'grid' | 'material' | 'conditions'>, use: (problem: GridProblem) => T): T {
@@ -261,9 +262,9 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
 function lastIteration(job: OptimizationJob): Iteration | null {
   const last = job.last();
   if (!last) return null;
-  const { number, compliance, output, volume, change, beta, solver_iterations: solverIterations } = last;
+  const { number, compliance, output, displacement, volume, change, beta, solver_iterations: solverIterations } = last;
   last.free();
-  return { number, compliance, ...(output !== undefined && { output }), volume, change, beta, solverIterations };
+  return { number, compliance, ...(output !== undefined && { output }), ...(displacement !== undefined && { displacement }), volume, change, beta, solverIterations };
 }
 
 /** Comes after the design, which must not be lost when memory runs out here. */
@@ -600,7 +601,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
           ended: stopped ? 'stopped' : job.converged() ? 'converged' : 'max-iterations',
           iterations: takeFresh(),
           density,
-          state: { design: job.design(), iterations: job.iterations(), beta: job.beta(), contact: job.contact(), asymptotes: job.asymptotes() },
+          state: { design: job.design(), iterations: job.iterations(), beta: job.beta(), contact: job.contact(), asymptotes: job.asymptotes(), finished: job.finished() },
           deformation: deformationOf(job, shownFrom(density)),
         };
       },

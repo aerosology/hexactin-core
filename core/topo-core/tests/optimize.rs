@@ -62,6 +62,7 @@ impl Case {
                 max_iterations: 18,
                 tolerance: 1e-9,
                 most_compliance: None,
+                most_displacement: None,
                 conservatism: None,
                 bending_modes: false,
             },
@@ -309,6 +310,7 @@ fn a_rod_moves_its_output_as_computed_by_hand() {
         beta: 1.0,
         contact: vec![],
         asymptotes: vec![],
+        finished: 1.0,
     };
     let parameters = Parameters {
         max_iterations: 1,

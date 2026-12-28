@@ -503,6 +503,9 @@ pub struct Parameters {
     /// Needed for a mechanism, and only there: the most compliance, load times displacement. Without a limit the part
     /// would only give way.
     pub most_compliance: Option<f64>,
+    /// The part becomes as light as possible instead of as stiff as possible, and no place in it moves farther than this
+    /// length. The volume fraction still is the most material it may have. The run finds its own even density to start with.
+    pub most_displacement: Option<f64>,
     /// With [`Problem::turning`], and needed there, 0 to 1: weight of the standard deviation of the compliance beside
     /// its mean.
     pub conservatism: Option<f64>,
@@ -539,6 +542,8 @@ impl Parameters {
         positive("tolerance", self.tolerance)?;
         self.most_compliance
             .map_or(Ok(()), |most| positive("limit of the compliance", most))?;
+        self.most_displacement
+            .map_or(Ok(()), |most| positive("limit of the displacement", most))?;
         require(self.conservatism.is_none_or(|x| (0.0..=1.0).contains(&x)), || {
             "the conservatism must be between 0 and 1".into()
         })
@@ -856,6 +861,7 @@ mod tests {
             max_iterations: 200,
             tolerance: 1e-5,
             most_compliance: None,
+            most_displacement: None,
             conservatism: None,
             bending_modes: false,
         };

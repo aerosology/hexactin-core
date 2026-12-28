@@ -40,7 +40,9 @@ bit for bit on every number of threads, and the same design as in the browser.
   A mesh file has to fall onto itself.
 - `"continuation": { "coarseIterations": 60 }` may be left out. So many iterations are then computed with cubes twice as large, which is faster and
   changes the result a little; see "Mesh continuation" in [ARCHITECTURE.md](ARCHITECTURE.md).
-- Every parameter is needed, except `mostCompliance` for a mechanism and `conservatism` for forces of uncertain direction, which are needed there and
+- `"mostDisplacement": 0.5` among the parameters makes the part as light as possible, while nothing in it moves farther than this length. Set
+  `volumeFraction` to 1 for it. See "As light as possible" in [ARCHITECTURE.md](ARCHITECTURE.md).
+- Every other parameter is needed, except `mostCompliance` for a mechanism and `conservatism` for forces of uncertain direction, which are needed there and
   only there. What they mean is in `OptimizeParameters` in [interface/protocol.ts](../interface/protocol.ts).
 - `"bendingModes": true` among the parameters is for mesh files only and may be left out. Thin walls then need fewer hexahedra; see "Bending modes" in
   [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -58,7 +60,7 @@ bit for bit on every number of threads, and the same design as in the browser.
 All but `bolt` take `"within": { "center": [20, 25, 10], "radius": 6 }` as well: the condition then acts only on what lies that close to the center, on a
 flat face a circle. Several can lie on one face.
 
-[fixtures/jobs/](../fixtures/jobs) has four complete jobs.
+[fixtures/jobs/](../fixtures/jobs) has five complete jobs.
 
 **What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold),
 computes stress and deformation, and calculates a result once more on a mesh along its surface. The surface from the command line may reach up to one cell beyond the part where material lies at its sides.

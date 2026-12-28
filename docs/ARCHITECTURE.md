@@ -65,7 +65,8 @@ core/topo-core/src/
   stress.rs         von Mises stress at the nodes, for both
   symmetry.rs       mirrorings and quarter turns: half a grid of cubes, and designs that stay symmetric
                     (the share of a free mesh: mesh/folded.rs)
-  opt.rs, opt/      the loop as a Job, Heaviside, optimality criteria, MMA (`asymptotes.rs`), uncertain directions
+  opt.rs, opt/      the loop as a Job, Heaviside, optimality criteria, MMA (`asymptotes.rs`), uncertain directions,
+                    a limited displacement (`lightest.rs`)
 ```
 
 The optimizer knows only one trait, `Discretization` in `discretization.rs`, so both discretizations share filter logic, projection,
@@ -146,6 +147,28 @@ give way. Optimality criteria cannot do that, so the update is then the method o
 two multipliers of the limits: no matrix, and exact to rounding. An actuator is a force and a spring on the same faces, an effector a spring and
 an output; the core knows only these three.
 
+**As light as possible** (`Parameters::most_displacement`, `opt/lightest.rs`). The goal is then the volume, and the limit is the largest displacement
+anywhere in the part. The update is that of a mechanism.
+
+- **Its derivative.** The largest of many values has none where it goes from one node to another. So the direction comes from a mean over the volume to
+  the power of 16, which takes a second solve, and the size from the largest displacement itself. Neither depends on units or mesh.
+- **The start** is an even density with which the part moves about as far as allowed. It follows from one solve for the full part. If that already moves
+  too far, the run is refused.
+- **What counts is the finished part.** At its walls a design has densities in between, which make it softer than the part that is saved: by a tenth to a half,
+  the more the larger the cells. The limit would then be met with too much material. So from β = 8 on each iteration also solves for the finished part,
+  and the displacement of the design counts times the ratio of both (`State::finished`). A thin strut may be in the finished part in one iteration and be
+  missing in the next. So the ratio rises at once but falls by a fifth of the way only; without that some runs swung to and fro and kept up to 40 % more
+  material. While the finished part does not carry the load, the ratio rises as well, which adds material.
+- **Where the design comes apart** (more than 1.5 times as far as allowed), the rest of it is not strained any more and would vanish as well. The displacement
+  itself is then the goal until the part holds together again.
+- **Checked:** a plate twice as long as high that may move twice as far as the full one keeps 37.9 % of its material with 16 and with 32 cells across and
+  moves 1.015 and 0.999 times as far as allowed (200 iterations); the stiffest part of that weight moves 1.022 times as far. The bracket with
+  solid zones, 400 iterations: 0.3997 mm of 0.4 mm with 54 % of the material.
+- **Limits:** where so much displacement is allowed that struts would get thinner than cells and filter can show, the part moves less than allowed or does
+  not carry the load. Without solid zones around the loads a run is less steady, as for the stiffest part.
+- **Time:** three solves in an iteration instead of one, two before β = 8.
+- When β doubles the displacement jumps by some percent. A run should not end right after that.
+
 **Forces of uncertain direction** (`Problem::turning`, `opt/directions.rs`) keep their size and turn: anywhere, or in a plane around the entered
 direction by a normally distributed angle whose ± value is two standard deviations. Each is a sum of forces along x, y and z, so the
 displacement of every direction is the same sum of three solutions. The goal is √(mean² + (κ · standard deviation)²) of the compliance, after Torii, as in the
@@ -155,7 +178,7 @@ A mechanism cannot be computed this way yet, and neither can a bolt: where it pu
 uses the directions as entered.
 
 **Stop and resume.** `Optimization` stays alive after its end; further steps equal the uninterrupted run bit for bit. A saved `State`
-(design, iterations, β, contacts that hold, asymptotes of a mechanism) lacks the start vectors, so going on from it agrees up to the tolerance of the solver.
+(design, iterations, β, contacts that hold, asymptotes, ratio of the finished part) lacks the start vectors, so going on from it agrees up to the tolerance of the solver.
 
 **An optimizer outside** (`Optimization::evaluate`) gives the design and gets the compliance of each load, the volume and their derivatives with
 respect to it; filter, projection, zones and symmetry are those of an optimization. `Problem::load` then holds several loads one after another, each with

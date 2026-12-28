@@ -296,6 +296,7 @@ impl Case {
             // The references never stop early.
             tolerance: 1e-12,
             most_compliance,
+            most_displacement: None,
             conservatism: json["conservatism"].as_f64(),
             bending_modes: json["bendingModes"].as_bool().unwrap_or(false),
         };

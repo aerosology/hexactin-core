@@ -138,6 +138,8 @@ pub struct OptimizationParameters {
     pub tolerance: f64,
     /// For a mechanism only, and needed there.
     pub most_compliance: Option<f64>,
+    /// The part then becomes as light as possible, and nothing in it moves farther than this.
+    pub most_displacement: Option<f64>,
     /// With forces of uncertain direction only, and needed there.
     pub conservatism: Option<f64>,
     /// For a free mesh only.
@@ -155,7 +157,7 @@ impl OptimizationParameters {
     }
 
     /// The run goes on from this `design`, after `iterations` iterations, with `beta`, with the `contact` that was
-    /// found and with the `asymptotes` of a mechanism. Otherwise it starts anew.
+    /// found, with the `asymptotes` and with the factor `finished` that it reported. Otherwise it starts anew.
     pub fn go_on_from(
         &mut self,
         design: Vec<f64>,
@@ -163,6 +165,7 @@ impl OptimizationParameters {
         beta: f64,
         contact: Option<Vec<u8>>,
         asymptotes: Option<Vec<f64>>,
+        finished: Option<f64>,
     ) -> Result<(), Failure> {
         self.from = Some(State {
             design,
@@ -170,6 +173,7 @@ impl OptimizationParameters {
             beta,
             contact: contact.unwrap_or_default().into_iter().map(|c| c != 0).collect(),
             asymptotes: asymptotes.unwrap_or_default(),
+            finished: finished.unwrap_or(1.0),
         });
         Ok(())
     }
@@ -199,6 +203,7 @@ impl OptimizationParameters {
             max_iterations: count(self.max_iterations, "number of iterations")?,
             tolerance: self.tolerance,
             most_compliance: self.most_compliance,
+            most_displacement: self.most_displacement,
             conservatism: self.conservatism,
             bending_modes: self.bending_modes,
         };
@@ -268,6 +273,7 @@ pub struct OptimizationIteration {
     pub number: usize,
     pub compliance: f64,
     pub output: Option<f64>,
+    pub displacement: Option<f64>,
     pub volume: f64,
     pub change: f64,
     pub beta: f64,
@@ -404,6 +410,7 @@ impl OptimizationJob {
             number: i.number,
             compliance: i.compliance,
             output: i.output,
+            displacement: i.displacement,
             volume: i.volume,
             change: i.change,
             beta: i.beta,
@@ -471,6 +478,11 @@ impl OptimizationJob {
     pub fn asymptotes(&self) -> Result<Float64Array, Failure> {
         let run = self.running()?;
         float64(&run.per_cell(&run.job().state().asymptotes)?)
+    }
+
+    /// Of the state; 1 without a limited displacement.
+    pub fn finished(&self) -> Result<f64, Failure> {
+        Ok(self.running()?.job().state().finished)
     }
 
     /// Which contacts hold, 1 or 0 for each; empty without bolts, and while the cubes are twice as large.

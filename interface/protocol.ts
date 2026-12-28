@@ -181,6 +181,7 @@ export type Condition =
   | { readonly type: 'solid' | 'void'; readonly blocks: readonly Block[] };
 
 export interface OptimizeParameters {
+  /** The most material the part may have. A part that becomes as stiff as possible uses all of it. */
   readonly volumeFraction: number;
   readonly penalty: number;
   /** Stiffness of the void relative to the material. */
@@ -197,6 +198,11 @@ export interface OptimizeParameters {
   readonly tolerance: number;
   /** For mechanisms only: the most compliance, forces times their movement. */
   readonly mostCompliance?: number;
+  /**
+   * The part then becomes as light as possible, and the finished part moves nowhere farther than this length; a run that ends early may
+   * still be off. If even the full part moves farther, `bad-input` says by how much. Not for mechanisms and forces of uncertain direction.
+   */
+  readonly mostDisplacement?: number;
   /** With forces of uncertain direction and only there, 0 to 1: weight of the scatter of the compliance beside its mean. */
   readonly conservatism?: number;
   /**
@@ -224,8 +230,10 @@ export interface DesignState {
   readonly beta: number;
   /** Whether the part pushes on heads and nuts of bolts, 1 or 0 for each piece. Found anew when empty. */
   readonly contact?: Uint8Array;
-  /** What the optimizer of a mechanism remembers, four values per cell. */
+  /** What the optimizer of a mechanism or with `mostDisplacement` remembers, four values per cell. */
   readonly asymptotes?: Float64Array;
+  /** With `mostDisplacement`: how many times as far as the design the finished part is taken to move. 1 when left out. */
+  readonly finished?: number;
 }
 
 /**
@@ -470,6 +478,8 @@ export interface Iteration {
   readonly compliance: number;
   /** How far the output of a mechanism moves; several outputs add up. */
   readonly output?: number;
+  /** With `mostDisplacement`: how far the place moves that moves farthest; once β has reached 8, in the finished part. */
+  readonly displacement?: number;
   readonly volume: number;
   readonly change: number;
   readonly beta: number;
