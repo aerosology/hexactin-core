@@ -11,6 +11,7 @@ mod banded;
 pub mod check;
 pub mod discretization;
 pub mod faces;
+mod fronts;
 mod gradients;
 pub mod grid;
 pub mod job;

@@ -65,9 +65,9 @@ computes stress and deformation, and calculates a result once more on a mesh alo
 
 ## `hexactine mesh <file> <size> <result.msh>`
 
-Writes hexahedra of about this size that follow the faces of a part (Gmsh 2.2), and prints how well they fit. It works for closed parts of flat faces and cylinders at
-right angles and for round tubes with holes across them; other parts are refused with the reason, see "Hexahedra along the surface" in
-[ARCHITECTURE.md](ARCHITECTURE.md). `--angle` is that between faces, 30 if left out. Use `hexactine faces` on the result for the numbers of its faces, and
+Writes hexahedra of about this size that follow the faces of a part (Gmsh 2.2), and prints how well they fit. Parts it cannot mesh are refused with the reason, see "Hexahedra along the surface" in
+[ARCHITECTURE.md](ARCHITECTURE.md). `--layer` makes a single layer of cells
+in a flat part, for a plane problem. `--angle` is that between faces, 30 if left out. Use `hexactine faces` on the result for the numbers of its faces, and
 `"bendingModes": true` in the job for thin walls.
 
 ## `hexactine check`, `hexactine run <case.json>`

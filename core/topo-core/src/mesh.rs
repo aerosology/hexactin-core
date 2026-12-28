@@ -5,6 +5,7 @@ mod cells;
 mod filter;
 mod folded;
 mod multigrid;
+mod sheet;
 mod sorted;
 mod sparse;
 #[cfg(test)]
@@ -23,6 +24,7 @@ use crate::vector::{change, change_by, convert, slices, slices_mut, sum, to_sing
 use cells::{Shapes, Stiffness, by_kind};
 use filter::Filter;
 use multigrid::{Estimates, Multigrid, Nodes, Smoothing};
+use sheet::{Layer, Sheet};
 use sorted::{NONE, Sorted};
 use sparse::{Graph, Groups, Pattern};
 use std::sync::Arc;
@@ -34,6 +36,10 @@ const SMOOTHING: Smoothing = Smoothing { degree: 2, range: 10.0 };
 
 /// One value per node, three components.
 type Vector = Vec<[f64; 3]>;
+type Vector32 = Vec<[f32; 3]>;
+
+/// Iterations with [`Sheet`] before giving up. Two or three are usual.
+const MOST_ON_SHEET: usize = 30;
 
 pub struct Free {
     mesh: Sorted,
@@ -66,8 +72,14 @@ pub struct Free {
     volume: f64,
     physical: Vec<f64>,
     matrix: Vec<[[f64; 3]; 3]>,
-    /// Set up with the first density, where a cancel can reach it.
+    /// For a single layer of cells; see [`Free::solve_on_sheet`].
+    sheet: Option<Sheet<3>>,
+    /// In single precision, for `sheet`: the right-hand side and the solution
+    single: [Vector32; 2],
+    /// Set up where it is needed first, as a cancel can reach it there.
     multigrid: Option<Multigrid<3, 6>>,
+    /// Whether it has the current density.
+    on_levels: bool,
     /// Those of the multigrid method for the design, while it has the solid part.
     estimates: Option<Estimates<3, 6>>,
     /// Three components per place.
@@ -211,6 +223,28 @@ impl Planes {
         Some(&self.frames[at].1)
     }
 
+    /// How many each pair of nodes of a [`Layer`] has, and all of them. `None` where the nodes of a pair are not held
+    /// alike.
+    fn unknowns(&self, layer: &Layer, held: &[[bool; 3]]) -> Option<(usize, Vec<sheet::Unknown>)> {
+        let mut all = vec![];
+        for [low, high] in &layer.pairs {
+            let frame = self.frame(*low);
+            if held[*low as usize] != held[*high as usize] || frame != self.frame(*high) {
+                return None;
+            }
+            // The one across the planes comes last.
+            let across =
+                (0..3).find(|c| frame.map_or(*c == layer.across, |f| f[*c][layer.across].abs() > 1.0 - 1e-6))?;
+            all.push([((across + 1) % 3, false), ((across + 2) % 3, false), (across, true)]);
+        }
+        let flat = all
+            .iter()
+            .zip(&layer.pairs)
+            .all(|(own, [low, _])| held[*low as usize][own[2].0]);
+        let each = if flat { 2 } else { 3 };
+        Some((each, all.iter().flat_map(|own| &own[..each]).copied().collect()))
+    }
+
     fn images(&self, place: u32) -> &[Image] {
         match self.images.binary_search_by_key(&place, |i| i.0) {
             Ok(at) => &self.images[at].1,
@@ -327,7 +361,16 @@ impl Free {
             *held = std::array::from_fn(|c| problem.fixed[3 * *node as usize + c]);
         }
         let planes = Planes::new(planes, &mesh.place, &mut held);
+        let layer = Layer::new(&mesh, &graph).map(Arc::new);
+        let sheet = layer.as_ref().and_then(|layer| {
+            let (each, unknowns) = planes.unknowns(layer, &held)?;
+            Sheet::new(layer.clone(), &graph, each, unknowns)
+        });
+        let of_sheet = if sheet.is_some() { nodes } else { 0 };
         Ok(Self {
+            sheet,
+            single: [try_vec([0.0; 3], of_sheet)?, try_vec([0.0; 3], of_sheet)?],
+            on_levels: false,
             stiffness,
             shear: problem.material.shear() / mesh.length,
             faces,
@@ -341,7 +384,7 @@ impl Free {
             held,
             planes,
             springs,
-            filter: Filter::new(graph.clone(), values)?,
+            filter: Filter::new(graph.clone(), values, layer)?,
             filtered: try_vec(0.0, nodes)?,
             physical: try_vec(0.0, nodes)?,
             matrix: try_vec([[0.0; 3]; 3], graph.half.entries())?,
@@ -496,6 +539,14 @@ impl Free {
         self.physical = own;
         self.assemble(cx.pool);
         cx.check_cancelled()?;
+        if let Some(sheet) = &mut self.sheet {
+            sheet.forget();
+        }
+        self.on_levels = false;
+        Ok(())
+    }
+
+    fn update_levels(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
         if self.multigrid.is_none() {
             let held: Vec<bool> = self.held.iter().map(|h| *h == [true; 3]).collect();
             let graph = self.graph.clone();
@@ -508,11 +559,49 @@ impl Free {
         if let Some(multigrid) = &mut self.multigrid {
             multigrid.update(cx, &self.matrix)?;
         }
+        self.on_levels = true;
         Ok(())
+    }
+
+    /// Solves for `gradients.b`; `NotConverged` where that is not possible.
+    fn solve_on_sheet(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
+        let (pool, load) = (cx.pool, self.gradients.b[0].as_chunks().0);
+        let Some(sheet) = &mut self.sheet else {
+            return Err(JobError::NotConverged { iterations: 0 });
+        };
+        if !sheet.prepare(cx, &self.matrix, load)? {
+            return Err(JobError::NotConverged { iterations: 0 });
+        }
+        let [from, to] = &mut self.single;
+        self.gradients.solve(
+            cx,
+            Preconditioner::NearlyExact,
+            MOST_ON_SHEET,
+            |p, q| {
+                change(pool, slices_mut(q), |_, [q]| q.fill(0.0));
+                let (p, q) = (p[0].as_chunks().0, q[0].as_chunks_mut().0);
+                self.graph.add_product(pool, 1.0, &self.matrix, p, q);
+            },
+            |r, z| {
+                let size = to_single(pool, slices(r), [from.as_flattened_mut()]);
+                sheet.solve(pool, from, to);
+                convert(pool, [to.as_flattened()], slices_mut(z), |z| f64::from(z) * size);
+            },
+        )
     }
 
     fn solve_by_place(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
         let pool = cx.pool;
+        if self.sheet.is_some() {
+            match self.solve_on_sheet(cx) {
+                Err(JobError::NotConverged { iterations: 0 }) => {}
+                Err(JobError::NotConverged { .. }) => self.gradients.x[0].fill(0.0),
+                done => return done,
+            }
+        }
+        if !self.on_levels {
+            self.update_levels(cx)?;
+        }
         let Some(multigrid) = &mut self.multigrid else {
             return Err(JobError::BadInput("the density comes before the load".into()));
         };

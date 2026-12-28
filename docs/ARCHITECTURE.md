@@ -58,7 +58,8 @@ core/topo-core/src/
   problem.rs        what is solved: material, nodal loads, fixed components, springs, zones, parameters
   discretization.rs the trait below
   grid/             cubes: matrix-free operator, geometric multigrid, filter, cut cells, springs; a direct solver for a single layer
-  mesh/             free meshes: half-stored block matrix, algebraic multigrid
+  mesh/             free meshes: half-stored block matrix, algebraic multigrid; a direct solver for a single layer
+  fronts.rs         Cholesky's method for nodes in a plane, for that of both
   gradients.rs      conjugate gradients, for the solver of both
   faces.rs          springs over faces and contacts, for both
   stress.rs         von Mises stress at the nodes, for both
@@ -99,7 +100,7 @@ at the start.
 - A load that hangs on void, because the design has come apart, can take more iterations than with one step (120 and 95 in one case).
 - The graphics card does the same.
 
-**A single layer of cells** (`grid/plane.rs`, `grid/fronts.rs`) is what a plane problem is. Both planes of nodes then move alike along x and y and
+**A single layer of cells** (`grid/plane.rs`, `mesh/sheet.rs`, `fronts.rs`) is what a plane problem is. Both planes of nodes then move alike along x and y and
 opposite along z, so one of them stands for both, with two or three unknowns per node.
 - Cholesky's method solves for it: a multifrontal factorization, in the order that comes from cutting the grid in halves again and again. It is in
   single precision and preconditions the conjugate gradients, which so need two or three iterations up to the same tolerance.
@@ -112,6 +113,11 @@ opposite along z, so one of them stands for both, with two or three unknowns per
   soft layer of a support over a face is missing then: Disk 2D is 1.3 % stiffer with 28,000 cells and 0.9 % with 230,400.
 - Measured in Chromium in the cloud with 3 threads, median time per iteration: Beam 2D 93 ms before, 37 ms now, 18 ms with the half that reversed
   loads allow; Disk 2D by half 525 ms before (28,000 cells), 33 ms now.
+
+On a free mesh `mesh/sheet.rs` finds the pairs of nodes above one another, and cuts the plane where few cells lie across. Any displacement is there the
+sum of one that moves both planes alike and one the other way round. Both are solved for, the second only from the first load that needs it, so
+the planes may differ in load and supports; mostly one or two iterations are enough. Disk 2D along its outline, 26,300 cells and 400 iterations on 2
+threads: 222 s with multigrid, 86 s now.
 
 **Contacts** (`Problem::contacts`) are springs over pieces of a face that hold only where the part pushes on them: the head and nut of a bolt.
 The first steps of a job search which ones hold in the design it starts with; from then on each iteration sets them for the next one from
@@ -272,12 +278,14 @@ For a plane problem `plan_layer` lays a single layer of cells as thick as the pa
 A mesh file is computed on its own cells: `place/on_mesh.rs` puts the same conditions on the outer sides of these. For the view and for saving,
 `place/sampling.rs` reads its density off on a grid, so nothing after the solver has to know free meshes.
 
-**Hexahedra along the surface** (`fitted/`, `body_fitted`). From a closed surface alone, without anything to choose but the size of the cells. Two kinds
+**Hexahedra along the surface** (`fitted/`, `body_fitted`). From a closed surface alone, without anything to choose but the size of the cells. Three kinds
 of parts get rows throughout, in any position and unit:
 
 - *Round tubes with holes across the wall* (`tube.rs`): meshed unrolled, then rolled up in layers. Lines through the wall follow the bore close to a hole.
 - *Flat faces and cylinders along three directions at right angles* (`blocks.rs`): bricks between lines through the faces, and around each cylinder a block with
   even rings.
+
+- *Flat parts with any outline* (`plate/`): see below.
 
 `shapes.rs` finds planes and cylinders, `rows.rs` finds the numbers of cells closest to the wanted size that match around every block, exactly
 the same for mirrored rows; then the points in between are evened out.
@@ -286,7 +294,23 @@ the same for mirrored rows; then the points in between are evened out.
 so that a [symmetry](#symmetry) can leave out the cells beyond. There are then at least as many cells between two faces as without the plane. In a few
 cases, mostly with cells about as large as a thin wall, only a mesh without these borders works; then that one is made.
 
-*All other parts* (`overlay.rs`), and those that the first two cannot mesh:
+*Flat parts* (`plate/`) of the same thickness throughout, with any outline and any holes. The outline is meshed in its plane and stacked in layers: a single one
+for a plane problem (`flat_fitted`, `layer` of the job `fit-mesh`), otherwise an even number. The rows follow the outline and every hole, and only a
+few nodes have other than four cells around them: twelve for a disk with four holes, the fewest possible for such rows, whatever the size of the cells.
+
+1. `pose.rs`, `outline.rs`: coordinates that hardly depend on where the part lies. Of a mirrored part a half or a quarter is meshed and unfolded.
+2. `triangles.rs`: triangles between the outline and points inside (Bowyer and Watson).
+3. `field.rs`: at each point the direction of the rows, all four ways equal. It is a complex number to the fourth power, smoothed and set back to length 1 by
+   turns (Viertel and Osting 2019), and follows the outline for the first few rows, so that the irregular nodes keep away from the holes.
+4. `map.rs`: coordinates that grow by one from row to row along these directions (Bommer, Zimmer and Kobbelt 2009). Where the directions do not close around an
+   irregular point the plane is cut; the jumps across the cuts and the outline get whole numbers, one after another, the closest first.
+5. `squares.rs`: the unit squares of these coordinates are the cells. The points at the rim move onto the outline, and those inside are evened out
+   if that makes the worst cell better.
+
+If coordinates fold over, other sizes are tried, also larger cells each divided into 4 to 25. Of 13 outlines in 13 sizes, 167 of 169 get a mesh; the others are
+refused where a single layer is asked for, and otherwise get the next one.
+
+*All other parts* (`overlay.rs`), and those that the ones above cannot mesh:
 
 1. `voxels.rs`: cubes along the largest flat faces, with lines through them; those at least half inside stay. Cubes that touch only in an edge or a corner are
    joined or parted. Around a hole cubes come out, as far as nothing breaks. A wall with a slight draft keeps the same cubes over its whole height.

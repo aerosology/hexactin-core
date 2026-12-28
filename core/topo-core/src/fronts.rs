@@ -1,15 +1,16 @@
-//! A direct solver for the nodes of a plane grid: Cholesky's method on small dense matrices, the fronts. The order of
-//! elimination comes from cutting the grid in halves again and again: first the insides of the parts, each for itself,
-//! and last the lines that separate them. In single precision, so as a preconditioner.
+//! A direct solver for nodes in a plane: Cholesky's method on small dense matrices, the fronts. The order of elimination
+//! comes from cutting the plane in halves again and again: first the insides of the parts, each for itself, and last the
+//! lines that separate them. In single precision, so as a preconditioner.
 
 use crate::job::{Context, JobError, try_vec};
 use crate::pool::{Parts, Pool};
 use std::ops::Range;
-use std::simd::f32x8;
+use std::simd::Select;
+use std::simd::prelude::*;
 
-/// A rectangle with at most this many nodes is not cut any more.
-const LEAF: usize = 20;
-/// The threads share out rectangles with this part of all nodes; the lines between those come one after another.
+/// A part with at most this many nodes is not cut any more.
+pub const LEAF: usize = 20;
+/// The threads share out parts with this part of all nodes; the lines between those come one after another.
 const SHARE: usize = 24;
 /// But not smaller ones than this.
 const SMALLEST_SHARE: usize = 200;
@@ -17,8 +18,22 @@ const SMALLEST_SHARE: usize = 200;
 const BLOCK: usize = 64;
 /// Fewer rows than this are not worth a second thread.
 const FEW_ROWS: usize = 150;
+/// Smaller factors count as zero. Processors take far longer for products too small for single precision, and a matrix
+/// that acts only close by is full of them.
+const TINY: f32 = 1e-18;
 /// Of all factors together, 1 GB. The memory of a page ends at 4 GB.
 const MOST: usize = 1 << 28;
+
+/// Some nodes, and all that were cut off from the others by them before.
+pub struct Part {
+    /// Those eliminated here come first, then those around the part that are left.
+    pub nodes: Vec<u32>,
+    pub own: usize,
+    /// They come before this one, each right after all below it.
+    pub children: Vec<usize>,
+    /// Of nodes in all of it
+    pub size: usize,
+}
 
 struct Front {
     /// Those eliminated here come first, then those around them that are left. The number of a node says when it is eliminated.
@@ -31,12 +46,14 @@ struct Front {
     children: Vec<usize>,
     /// Which node of the parent each of those left is.
     up: Vec<u32>,
-    /// Those with a corner among the own nodes and none eliminated before, with the numbers of their corners in `nodes`.
-    cells: Vec<(u32, [u32; 4])>,
-    /// Of all below this one; they come right before it.
-    first: usize,
-    /// Of the rectangle
-    size: usize,
+}
+
+impl Front {
+    /// Which of its nodes this one is, given by its number.
+    fn place(&self, node: u32) -> u32 {
+        let found = self.nodes.binary_search(&node);
+        found.expect("a front has all nodes around its part") as u32
+    }
 }
 
 /// The number of a node without a cell
@@ -45,7 +62,7 @@ const NONE: u32 = u32::MAX;
 pub struct Fronts {
     /// Per node
     unknowns: usize,
-    /// When each node of the grid is eliminated
+    /// When each node is eliminated
     order: Vec<u32>,
     fronts: Vec<Front>,
     /// Each a front with all below it.
@@ -58,136 +75,46 @@ pub struct Fronts {
     rests: Vec<f32>,
 }
 
-struct Cutter<'a> {
-    nodes: [usize; 2],
-    used: &'a [bool],
-    /// When a node is eliminated
-    order: Vec<u32>,
-    next: u32,
-    fronts: Vec<Front>,
-}
-
-impl Cutter<'_> {
-    /// Returns the front of a rectangle of nodes, unless none of them is used.
-    fn cut(&mut self, x: Range<usize>, y: Range<usize>) -> Option<usize> {
-        let first = self.fronts.len();
-        let (width, height) = (x.len(), y.len());
-        let (line, parts) = if width * height <= LEAF {
-            ((x.clone(), y.clone()), vec![])
-        } else if width >= height {
-            let at = x.start + width / 2;
-            let parts = vec![(x.start..at, y.clone()), (at + 1..x.end, y.clone())];
-            ((at..at + 1, y.clone()), parts)
-        } else {
-            let at = y.start + height / 2;
-            let parts = vec![(x.clone(), y.start..at), (x.clone(), at + 1..y.end)];
-            ((x.clone(), at..at + 1), parts)
-        };
-        let children: Vec<usize> = parts.into_iter().filter_map(|(x, y)| self.cut(x, y)).collect();
-
-        let [nx, ny] = self.nodes;
-        let used = |x: Range<usize>, y: Range<usize>| {
-            let all = y.flat_map(move |j| x.clone().map(move |i| i + nx * j));
-            all.filter(|node| self.used[*node]).map(|node| node as u32)
-        };
-        let mut nodes: Vec<u32> = used(line.0, line.1).collect();
-        let own = nodes.len();
-        let wide = x.start.saturating_sub(1)..(x.end + 1).min(nx);
-        if y.start > 0 {
-            nodes.extend(used(wide.clone(), y.start - 1..y.start));
-        }
-        if x.start > 0 {
-            nodes.extend(used(x.start - 1..x.start, y.clone()));
-        }
-        if x.end < nx {
-            nodes.extend(used(x.end..x.end + 1, y.clone()));
-        }
-        if y.end < ny {
-            nodes.extend(used(wide, y.end..y.end + 1));
-        }
-        if own == 0 && children.is_empty() {
-            return None;
-        }
-        for node in &nodes[..own] {
-            self.order[*node as usize] = self.next;
-            self.next += 1;
-        }
-        self.fronts.push(Front {
-            nodes,
-            own,
-            start: self.next as usize - own,
-            rest: 0,
-            children,
-            up: vec![],
-            cells: vec![],
-            first,
-            size: width * height,
-        });
-        Some(self.fronts.len() - 1)
-    }
-}
-
-/// Corner `c` lies at the far end along x if `c & 1`, along y if `c >> 1`.
-pub fn corners(nx: usize, cell: usize) -> [usize; 4] {
-    let first = cell + cell / (nx - 1);
-    [first, first + 1, first + nx, first + nx + 1]
-}
-
 impl Fronts {
-    /// For the nodes of all cells for which `used` holds. `None` if the memory is not enough.
-    pub fn new(nodes: [usize; 2], unknowns: usize, used: impl Fn(usize) -> bool) -> Option<Self> {
-        let [nx, ny] = nodes;
-        let cells = || (0..(nx - 1) * (ny - 1)).filter(|cell| used(*cell));
-        let mut of_part = try_vec(false, nx * ny).ok()?;
-        for node in cells().flat_map(|cell| corners(nx, cell)) {
-            of_part[node] = true;
+    /// `parts` have some of all `nodes`, each as the own node of a single one. `None` if the memory is not enough.
+    pub fn new(nodes: usize, unknowns: usize, parts: &[Part]) -> Option<Self> {
+        let mut order = try_vec(NONE, nodes).ok()?;
+        for (next, node) in (0..).zip(parts.iter().flat_map(|part| &part.nodes[..part.own])) {
+            order[*node as usize] = next;
         }
-        let mut cutter = Cutter {
-            nodes,
-            used: &of_part,
-            order: try_vec(NONE, nx * ny).ok()?,
-            next: 0,
-            fronts: vec![],
-        };
-        cutter.cut(0..nx, 0..ny);
-        let Cutter { order, mut fronts, .. } = cutter;
-        let mut front_of = try_vec(0, nx * ny).ok()?;
-        let mut rests = 0;
-        for (f, front) in fronts.iter_mut().enumerate() {
-            front.nodes.iter_mut().for_each(|node| *node = order[*node as usize]);
-            front.nodes[front.own..].sort_unstable();
-            front_of[front.start..][..front.own].fill(f);
-            front.rest = rests;
-            rests += unknowns * (front.nodes.len() - front.own);
+        let (mut fronts, mut first, mut start, mut rests) = (vec![], vec![], 0, 0);
+        for (f, part) in parts.iter().enumerate() {
+            let mut nodes: Vec<u32> = part.nodes.iter().map(|node| order[*node as usize]).collect();
+            nodes[part.own..].sort_unstable();
+            first.push(part.children.first().map_or(f, |child| first[*child]));
+            let left = nodes.len() - part.own;
+            fronts.push(Front {
+                nodes,
+                own: part.own,
+                start,
+                rest: rests,
+                children: part.children.clone(),
+                up: vec![],
+            });
+            start += part.own;
+            rests += unknowns * left;
         }
-        let place = |front: &Front, node: u32| {
-            let found = front.nodes.binary_search(&node);
-            found.expect("a front has all nodes around its rectangle") as u32
-        };
         for f in 0..fronts.len() {
-            for child in std::mem::take(&mut fronts[f].children) {
-                let left = &fronts[child].nodes[fronts[child].own..];
-                fronts[child].up = left.iter().map(|node| place(&fronts[f], *node)).collect();
-                fronts[f].children.push(child);
+            for child in &parts[f].children {
+                let left = &fronts[*child].nodes[fronts[*child].own..];
+                fronts[*child].up = left.iter().map(|node| fronts[f].place(*node)).collect();
             }
         }
-        for cell in cells() {
-            let corners = corners(nx, cell).map(|node| order[node]);
-            let first = corners.into_iter().fold(NONE, u32::min);
-            let front = &mut fronts[front_of[first as usize]];
-            let at = corners.map(|node| place(front, node));
-            front.cells.push((cell as u32, at));
-        }
 
-        let share = (nx * ny / SHARE).max(SMALLEST_SHARE);
+        let share = (nodes / SHARE).max(SMALLEST_SHARE);
         let (mut trees, mut top) = (vec![], vec![]);
         let mut open: Vec<usize> = fronts.len().checked_sub(1).into_iter().collect();
         while let Some(f) = open.pop() {
-            if fronts[f].size <= share {
-                trees.push(fronts[f].first..f + 1);
+            if parts[f].size <= share {
+                trees.push(first[f]..f + 1);
             } else {
                 top.push(f);
-                open.extend(&fronts[f].children);
+                open.extend(&parts[f].children);
             }
         }
         // The largest first, so that no thread is left with one of them at the end.
@@ -211,12 +138,25 @@ impl Fronts {
         })
     }
 
-    /// `matrix` fills in the matrix of a cell, row by row with the unknowns of a corner side by side, or returns false
-    /// to give up. Returns false then, and where the matrix is not positive definite or the memory not enough.
+    pub fn count(&self) -> usize {
+        self.fronts.len()
+    }
+
+    /// The front that eliminates the first of these nodes, and which of its nodes they are. All must belong to a cell.
+    pub fn find<const N: usize>(&self, nodes: [usize; N]) -> (usize, [u32; N]) {
+        let nodes = nodes.map(|node| self.order[node]);
+        let first = nodes.into_iter().fold(NONE, u32::min) as usize;
+        let f = self.fronts.partition_point(|front| front.start <= first) - 1;
+        (f, nodes.map(|node| self.fronts[f].place(node)))
+    }
+
+    /// `fill` adds the entries that a front eliminates to its matrix, row by row with the unknowns of a node side by side,
+    /// or returns false to give up; only the lower half counts. Returns false then, and where the matrix is not positive
+    /// definite or the memory not enough.
     pub fn factorize(
         &mut self,
         cx: &Context<'_>,
-        matrix: &(dyn Fn(usize, &mut [f64]) -> bool + Sync),
+        fill: &(dyn Fn(usize, &mut [f32]) -> bool + Sync),
     ) -> Result<bool, JobError> {
         let count = self.fronts.len();
         let (mut factors, mut rests) = (std::mem::take(&mut self.factors), vec![vec![]; count]);
@@ -231,7 +171,7 @@ impl Fronts {
                     done.part(f, 1)[0] = self.reduce(
                         cx.pool,
                         f,
-                        matrix,
+                        fill,
                         taken,
                         &mut factors.part(f, 1)[0],
                         &mut rests.part(f, 1)[0],
@@ -257,7 +197,7 @@ impl Fronts {
         &self,
         pool: &Pool,
         f: usize,
-        matrix: &(dyn Fn(usize, &mut [f64]) -> bool + Sync),
+        fill: &(dyn Fn(usize, &mut [f32]) -> bool + Sync),
         taken: impl Fn(usize) -> Vec<f32>,
         factor: &mut [f32],
         rest: &mut Vec<f32>,
@@ -269,19 +209,8 @@ impl Fronts {
             return false;
         };
         *rest = to_parent;
-        let mut of_cell = [0.0; 144];
-        let of_cell = &mut of_cell[..16 * d * d];
-        for (cell, at) in &front.cells {
-            if !matrix(*cell as usize, of_cell) {
-                return false;
-            }
-            for (row, from) in of_cell.chunks_exact(4 * d).enumerate() {
-                let to = &mut a[(d * at[row / d] as usize + row % d) * n..][..n];
-                for (at_column, from) in at.iter().zip(from.chunks_exact(d)) {
-                    let to = &mut to[d * *at_column as usize..][..d];
-                    to.iter_mut().zip(from).for_each(|(to, x)| *to += *x as f32);
-                }
-            }
+        if !fill(f, &mut a) {
+            return false;
         }
         for child in &front.children {
             let (from, up) = (taken(*child), &self.fronts[*child].up);
@@ -404,7 +333,8 @@ fn eliminate(pool: &Pool, a: &mut [f32], n: usize, own: usize) -> bool {
             let row = &mut row[0];
             row[..=i].copy_from_slice(&a[(k + i) * n + k..][..=i]);
             for (j, other) in done.iter().enumerate() {
-                row[j] = (row[j] - dot(&row[..j], &other[..j])) * other[j];
+                let x = (row[j] - dot(&row[..j], &other[..j])) * other[j];
+                row[j] = if x.abs() < TINY { 0.0 } else { x };
             }
             let pivot = row[i] - dot(&row[..i], &row[..i]);
             if !(pivot > 0.0 && pivot.is_finite()) {
@@ -430,7 +360,8 @@ fn eliminate(pool: &Pool, a: &mut [f32], n: usize, own: usize) -> bool {
             for (j, l) in square[..block].iter().enumerate() {
                 let (done, x) = x.split_at_mut(j);
                 let sum = done.iter().zip(l).fold(x[0], |sum, (x, l)| sum - *x * f32x8::splat(*l));
-                x[0] = sum * f32x8::splat(l[j]);
+                let value = sum * f32x8::splat(l[j]);
+                x[0] = value.abs().simd_lt(f32x8::splat(TINY)).select(zero, value);
             }
             for (r, row) in rows(g) {
                 x.iter().zip(row_of(row)).for_each(|(x, a)| *a = x[r]);

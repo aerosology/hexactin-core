@@ -8,8 +8,8 @@ use support::{Triangle, binary, fixture, open, patch, text};
 use topo_core::job::{CancelWord, Context, JobError};
 use topo_core::mesh::{Match, turns_of};
 use topo_core::pool::{NativePool, Pool};
-use topo_geom::place::{Allowed, symmetries, turns};
-use topo_geom::{Fitted, Part, body_fitted};
+use topo_geom::place::{Allowed, Sampling, mesh_size, sampling_layer, symmetries, turns};
+use topo_geom::{Fitted, Part, body_fitted, flat_fitted};
 
 fn try_fit(part: &Part, size: f64) -> Result<Fitted, JobError> {
     fit_with(&Pool::new(), part, size)
@@ -135,6 +135,71 @@ fn oblique([x, y, z]: [f64; 3]) -> [f64; 3] {
     let ((s, c), (t, d)) = (0.7f64.sin_cos(), 1.1f64.sin_cos());
     let (x, y) = (c * x - s * y, s * x + c * y);
     [x + 7.0, d * y - t * z - 20.0, t * y + d * z + 3.0]
+}
+
+/// A disk of radius 4 in the plane of x and y, with four holes of radius 0.6.
+fn disk() -> Vec<Triangle> {
+    const SIDES: usize = 90;
+    const THICK: f64 = 0.4;
+    let (large, small, at) = (4.0, 0.6, 1.7);
+    // Around one quarter: along x, along the rim, and back along y
+    let border = |a: f64| match 3.0 * a.rem_euclid(1.0) {
+        a if a < 1.0 => [large * a, 0.0],
+        a if a < 2.0 => [
+            large * (PI / 2.0 * (a - 1.0)).cos(),
+            large * (PI / 2.0 * (a - 1.0)).sin(),
+        ],
+        a => [0.0, large * (3.0 - a)],
+    };
+    let hole = |a: f64| {
+        let [x, y] = border(a).map(|x| x - at);
+        let long = x.hypot(y);
+        [at + small * x / long, at + small * y / long]
+    };
+    let mut all = vec![];
+    for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+        let up = |p: [f64; 2], z: f64| [x * p[0], y * p[1], z];
+        let mut quarter = patch(SIDES, 1, |a, out| {
+            up(if out < 0.5 { border(a) } else { hole(a) }, THICK)
+        });
+        quarter.extend(patch(SIDES, 1, |a, out| {
+            up(if out < 0.5 { hole(a) } else { border(a) }, 0.0)
+        }));
+        quarter.extend(patch(SIDES, 1, |a, z| up(hole(a), THICK * (1.0 - z))));
+        quarter.extend(patch(SIDES / 3, 1, |a, z| up(border((1.0 + a) / 3.0), THICK * z)));
+        if x * y < 0.0 {
+            quarter.iter_mut().for_each(|t| t.swap(0, 1));
+        }
+        all.extend(quarter);
+    }
+    all
+}
+
+fn try_flat(pool: &Pool, part: &Part, size: f64) -> Result<Fitted, JobError> {
+    let cancel = CancelWord::new();
+    let cx = Context {
+        pool,
+        cancel: &cancel,
+        id: 1,
+    };
+    flat_fitted(part, 30.0, size, &cx)
+}
+
+/// How many nodes inside the outline of a single layer have another number of cells around them than four.
+fn irregular(fitted: &Fitted) -> usize {
+    let mesh = &fitted.part.volume.as_ref().unwrap().mesh;
+    let (mut around, mut sides) = (vec![0; mesh.points.len()], std::collections::BTreeMap::new());
+    for cell in mesh.nodes.chunks(8) {
+        for i in 0..4 {
+            let (a, b) = (cell[i], cell[(i + 1) % 4]);
+            around[a as usize] += 1;
+            *sides.entry([a.min(b), a.max(b)]).or_insert(0) += 1;
+        }
+    }
+    for nodes in sides.iter().filter(|(_, count)| **count == 1).map(|(nodes, _)| nodes) {
+        nodes.iter().for_each(|n| around[*n as usize] = 0);
+    }
+    around.iter().filter(|n| **n != 0 && **n != 4).count()
 }
 
 fn bracket() -> Part {
@@ -414,6 +479,133 @@ fn place_unit_and_order_change_nothing() {
 }
 
 #[test]
+fn a_flat_part_gets_one_layer_whose_rows_follow_the_outline() {
+    let part = open("disk.stl", &binary(&disk())).unwrap();
+    for size in [0.35, 0.2, 0.1] {
+        let fitted = try_flat(&Pool::new(), &part, size).unwrap();
+        let mesh = &fitted.part.volume.as_ref().unwrap().mesh;
+        assert!(
+            mesh.points
+                .iter()
+                .all(|p| p[2].abs() < 1e-6 || (p[2] - 0.4).abs() < 1e-6)
+        );
+        // Rows along the rim and around the four holes need twelve places where five of them meet, at any size.
+        assert_eq!(irregular(&fitted), 12, "{size}");
+        assert!(
+            (fitted.volume - 1.0).abs() < 5e-3 && fitted.worst > 0.6,
+            "{size}: {}",
+            fitted.worst
+        );
+        let wanted = 45.7 / (size * size);
+        assert!(
+            (0.8..1.4).contains(&(mesh.kinds.len() as f64 / wanted)),
+            "{size}: {}",
+            mesh.kinds.len()
+        );
+        let known: std::collections::HashSet<_> = mesh
+            .points
+            .iter()
+            .map(|p| p.map(|x| (x * 1e4).round() as i64))
+            .collect();
+        assert!(
+            known
+                .iter()
+                .all(|[x, y, z]| known.contains(&[-x, *y, *z]) && known.contains(&[*x, -y, *z]))
+        );
+    }
+}
+
+#[test]
+fn a_single_layer_is_shown_in_a_single_layer() {
+    let pool = Pool::new();
+    for unit in [1.0, 1e-3] {
+        let part = open("disk.stl", &binary(&moved(&disk(), |p| p.map(|x| x * unit)))).unwrap();
+        for size in [0.35, 0.1] {
+            let Fitted { part: own, .. } = try_flat(&pool, &part, size * unit).unwrap();
+            let volume = own.volume.unwrap();
+            let grid = sampling_layer(&part.surface, &volume).unwrap();
+            assert_eq!(grid.cells[2], 1);
+            assert!((grid.size[2] / unit - 0.4).abs() < 1e-6 && grid.origin[2].abs() < 1e-6 * unit);
+            let share = mesh_size(&volume.mesh).unwrap().1 / volume.mesh.kinds.len() as f64;
+            let edge = grid.size[0] / (share / grid.size[2]).sqrt();
+            assert!(
+                grid.size[0] == grid.size[1] && edge > 0.3 && edge < 0.5,
+                "{size}: {edge}"
+            );
+
+            let slope = |x: f64| 0.5 + 0.1 * x / unit;
+            let density: Vec<[f64; 1]> = volume.mesh.points.iter().map(|p| [slope(p[0])]).collect();
+            let cancel = CancelWord::new();
+            let cx = Context {
+                pool: &pool,
+                cancel: &cancel,
+                id: 1,
+            };
+            let sampling = Sampling::new(&own.surface, volume, &grid, &cx).unwrap();
+            let mut shown = vec![[0f32; 1]; sampling.len()];
+            sampling.read(&density, &mut shown);
+            let across = grid.cells[0] + 1;
+            let layer = shown.len() / 2;
+            assert_eq!(shown[..layer], shown[layer..]);
+            let mut inside = 0;
+            for (n, [found]) in shown[..layer].iter().enumerate() {
+                let x = grid.origin[0] + (n % across) as f64 * grid.size[0];
+                let y = grid.origin[1] + (n / across) as f64 * grid.size[1];
+                if x.hypot(y) < 2.0 * unit && (x / unit - 1.0).hypot(y / unit - 1.0) > 1.0 {
+                    inside += usize::from((f64::from(*found) - slope(x)).abs() < 1e-5);
+                }
+            }
+            assert!(inside > 200, "{size}: {inside}");
+        }
+    }
+}
+
+#[test]
+fn a_flat_part_gets_the_same_mesh_everywhere() {
+    // Longer along x, so that it has no other mirror planes than two.
+    let own = moved(&disk(), |[x, y, z]| [1.2 * x, y, z]);
+    let mesh = |part: &[Triangle], size: f64, threads: usize| {
+        let part = open("part.stl", &binary(part)).unwrap();
+        outline(&try_flat(&NativePool::new(threads).unwrap(), &part, size).unwrap())
+    };
+    let one = mesh(&own, 0.25, 1);
+    assert_eq!(one, mesh(&own, 0.25, 3));
+    let backwards: Vec<_> = own.iter().rev().copied().collect();
+    for (name, other, unit) in [
+        ("meters", moved(&own, |p| p.map(|x| x * 1e-3)), 1e-3),
+        ("oblique", moved(&own, oblique), 1.0),
+        ("backwards", backwards, 1.0),
+    ] {
+        let other = mesh(&other, 0.25 * unit, 1);
+        assert_eq!((one.0, one.1), (other.0, other.1), "{name}");
+        for (a, b) in one.2.iter().zip(&other.2) {
+            assert!((b / unit - a).abs() < 0.01 * 0.25, "{name}: {a} {b}");
+        }
+    }
+}
+
+#[test]
+fn a_thick_plate_gets_as_many_cells_in_a_layer_as_a_thin_one() {
+    let cells = |thick: f64, size: f64| {
+        let part = open("disk.stl", &binary(&moved(&disk(), |[x, y, z]| [x, y, thick * z]))).unwrap();
+        try_flat(&Pool::new(), &part, size).map(|made| made.part.volume.unwrap().mesh.kinds.len())
+    };
+    // 1.7 million cubes of this size would fit into the thick one.
+    let thin = cells(1.0, 0.045).unwrap();
+    assert!(thin > 20_000);
+    assert_eq!(cells(8.0, 0.045).unwrap(), thin);
+    let refusal = cells(8.0, 0.006).unwrap_err().to_string();
+    assert!(refusal.contains("the cells are too small"), "{refusal}");
+}
+
+#[test]
+fn what_is_not_flat_gets_no_single_layer() {
+    let reason = |part: &Part, size| try_flat(&Pool::new(), part, size).err().unwrap().to_string();
+    assert!(reason(&bracket(), 3.0).contains("needs a flat part"));
+    assert!(reason(&cone(), 1.0).contains("needs a flat part"));
+}
+
+#[test]
 fn a_symmetric_part_gets_a_symmetric_mesh() {
     // The middle of the part, and the axes across its mirror planes
     for (part, middle, axes, size, within) in [
@@ -459,6 +651,7 @@ fn borders_between_cells_lie_on_the_mirror_planes_of_the_part() {
         ("cantilever", cantilever(), 2, [1.3, 0.8]),
         ("cone", cone(), 2, [2.0, 1.2]),
         ("ring", ring(), 3, [1.5, 1.0]),
+        ("disk", open("disk.stl", &binary(&disk())).unwrap(), 3, [0.4, 0.25]),
     ] {
         for unit in [1.0, 1e-3] {
             let part = open("part.stl", &binary(&moved(&triangles(&part), |p| p.map(|x| x * unit)))).unwrap();

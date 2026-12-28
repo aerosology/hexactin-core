@@ -26,7 +26,7 @@ pub use acts::{Acts, Effect};
 pub use bolt::{Hole, holes};
 use groups::Groups;
 pub use on_mesh::place_on_mesh;
-pub use sampling::{Sampling, mesh_size, sampling_grid};
+pub use sampling::{Sampling, mesh_size, sampling_grid, sampling_layer};
 use shape::{Layers, Shape};
 pub use spot::Spot;
 use spread::Spread;

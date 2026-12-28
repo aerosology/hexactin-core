@@ -200,19 +200,19 @@ test('a quarter of a symmetric mesh file gives the same design here and natively
   expect(checksum(seen.design)).toBe(await natively(file));
 });
 
-for (const name of ['tube', 'round_cantilever']) test(`a mesh along the surface of ${name} is the same here and natively, and an optimization runs on it`, async ({ page }) => {
+for (const [name, layer] of [['tube', false], ['round_cantilever', false], ['round_cantilever', true]] as const) test(`a mesh along the surface of ${name}${layer ? ' in one layer' : ''} is the same here and natively, and an optimization runs on it`, async ({ page }) => {
   test.setTimeout(180_000);
   const part = path(`fixtures/geometry/${name}.stl`);
   const made = join(await mkdtemp(join(tmpdir(), 'hexactine-')), 'made.msh');
-  await promisify(execFile)('cargo', ['run', '--quiet', '--profile', 'test', '--package', 'topo-cli', '--', 'mesh', part, '1.3', made], { cwd: path('core') });
-  const seen = await page.evaluate(async ({ part, made }) => {
+  await promisify(execFile)('cargo', ['run', '--quiet', '--profile', 'test', '--package', 'topo-cli', '--', 'mesh', part, '1.3', made, ...(layer ? ['--layer'] : [])], { cwd: path('core') });
+  const seen = await page.evaluate(async ({ part, made, layer }) => {
     const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
     const open = async (name: string, bytes: number[]) => (await engine.run({ kind: 'open-file', name, bytes: Uint8Array.from(bytes).buffer, angle: 30 })).result;
     const native = (await open('made.msh', made)).mesh;
     const { surface, faces, report } = await open('part.stl', part);
     const [{ result: fitted }, { result: threaded }] = [
-      await geometry.run({ kind: 'open-file', name: 'part.stl', bytes: Uint8Array.from(part).buffer, angle: 30 }).then(() => geometry.run({ kind: 'fit-mesh', cellSize: 1.3, angle: 30 })),
-      await engine.run({ kind: 'fit-mesh', cellSize: 1.3, angle: 30 }),
+      await geometry.run({ kind: 'open-file', name: 'part.stl', bytes: Uint8Array.from(part).buffer, angle: 30 }).then(() => geometry.run({ kind: 'fit-mesh', cellSize: 1.3, angle: 30, layer })),
+      await engine.run({ kind: 'fit-mesh', cellSize: 1.3, angle: 30, layer }),
     ];
     const { grid, cells } = fitted.mesh;
     // The two flat ends across y
@@ -234,7 +234,7 @@ for (const name of ['tube', 'round_cantilever']) test(`a mesh along the surface 
       cells: cells.cellSizes.length, native: same(native?.cells), threaded: same(threaded.mesh.cells),
       ended: result.ended, cellsDesigned: result.state.design.length,
     };
-  }, { part: [...await readFile(part)], made: [...await readFile(made)] });
+  }, { part: [...await readFile(part)], made: [...await readFile(made)], layer });
   expect(seen.cells).toBeGreaterThan(100);
   expect(seen).toMatchObject({ native: true, threaded: true, ended: 'max-iterations', cellsDesigned: seen.cells });
 });

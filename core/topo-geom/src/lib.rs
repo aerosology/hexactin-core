@@ -20,7 +20,7 @@ mod surface;
 mod vector;
 mod weld;
 
-pub use fitted::{Fitted, body_fitted};
+pub use fitted::{Fitted, body_fitted, flat_fitted};
 pub use iso::iso_surface;
 use scan::{bad, find, starts_with};
 use topo_core::discretization::Mesh;

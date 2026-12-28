@@ -2,12 +2,12 @@
 //! opposite displacements. One plane then stands for both, and [`Fronts`] solves for it.
 
 use super::elasticity::{Density, Elasticity, cell_matrices, stored_row};
-use super::fronts::{Fronts, corners};
 use super::layout::{Field, Layout};
 use super::multigrid::{Held, field};
 use crate::discretization::number;
 use crate::faces::Face;
-use crate::job::{Context, JobError};
+use crate::fronts::{Fronts, LEAF, Part};
+use crate::job::{Context, JobError, try_vec};
 use crate::pool::Pool;
 use crate::vector::{slices, slices_mut};
 use std::ops::Range;
@@ -24,9 +24,73 @@ fn sign(component: usize, corner: usize) -> f64 {
     if component == 2 && corner >= 4 { -1.0 } else { 1.0 }
 }
 
+struct Cutter<'a> {
+    nodes: [usize; 2],
+    used: &'a [bool],
+    parts: Vec<Part>,
+}
+
+impl Cutter<'_> {
+    /// Returns the part of a rectangle of nodes, unless none of them is used.
+    fn cut(&mut self, x: Range<usize>, y: Range<usize>) -> Option<usize> {
+        let (width, height) = (x.len(), y.len());
+        let (line, parts) = if width * height <= LEAF {
+            ((x.clone(), y.clone()), vec![])
+        } else if width >= height {
+            let at = x.start + width / 2;
+            let parts = vec![(x.start..at, y.clone()), (at + 1..x.end, y.clone())];
+            ((at..at + 1, y.clone()), parts)
+        } else {
+            let at = y.start + height / 2;
+            let parts = vec![(x.clone(), y.start..at), (x.clone(), at + 1..y.end)];
+            ((x.clone(), at..at + 1), parts)
+        };
+        let children: Vec<usize> = parts.into_iter().filter_map(|(x, y)| self.cut(x, y)).collect();
+
+        let [nx, ny] = self.nodes;
+        let used = |x: Range<usize>, y: Range<usize>| {
+            let all = y.flat_map(move |j| x.clone().map(move |i| i + nx * j));
+            all.filter(|node| self.used[*node]).map(|node| node as u32)
+        };
+        let mut nodes: Vec<u32> = used(line.0, line.1).collect();
+        let own = nodes.len();
+        let wide = x.start.saturating_sub(1)..(x.end + 1).min(nx);
+        if y.start > 0 {
+            nodes.extend(used(wide.clone(), y.start - 1..y.start));
+        }
+        if x.start > 0 {
+            nodes.extend(used(x.start - 1..x.start, y.clone()));
+        }
+        if x.end < nx {
+            nodes.extend(used(x.end..x.end + 1, y.clone()));
+        }
+        if y.end < ny {
+            nodes.extend(used(wide, y.end..y.end + 1));
+        }
+        if own == 0 && children.is_empty() {
+            return None;
+        }
+        self.parts.push(Part {
+            nodes,
+            own,
+            children,
+            size: width * height,
+        });
+        Some(self.parts.len() - 1)
+    }
+}
+
+/// Corner `c` lies at the far end along x if `c & 1`, along y if `c >> 1`.
+fn corners(nx: usize, cell: usize) -> [usize; 4] {
+    let first = cell + cell / (nx - 1);
+    [first, first + 1, first + nx, first + nx + 1]
+}
+
 pub struct Plane {
     layout: Layout,
     fronts: Fronts,
+    /// Those that each front eliminates first a node of, and which of its nodes their corners are.
+    cells: Vec<Vec<(u32, [u32; 4])>>,
     unknowns: usize,
     x: Vec<f32>,
 }
@@ -39,21 +103,60 @@ impl Plane {
         if nz != 1 {
             return None;
         }
+        let nodes = [nx + 1, ny + 1];
+        let count = nodes[0] * nodes[1];
+        let all = || (0..nx * ny).filter(|cell| used(*cell));
+        let mut of_part = try_vec(false, count).ok()?;
+        for node in all().flat_map(|cell| corners(nodes[0], cell)) {
+            of_part[node] = true;
+        }
+        let mut cutter = Cutter {
+            nodes,
+            used: &of_part,
+            parts: vec![],
+        };
+        cutter.cut(0..nodes[0], 0..nodes[1]);
+        let fronts = Fronts::new(count, unknowns, &cutter.parts)?;
+        let mut cells = vec![vec![]; fronts.count()];
+        for cell in all() {
+            let (front, at) = fronts.find(corners(nodes[0], cell));
+            cells[front].push((cell as u32, at));
+        }
         Some(Self {
             layout,
-            fronts: Fronts::new([nx + 1, ny + 1], unknowns, used)?,
+            fronts,
+            cells,
             unknowns,
-            x: vec![0.0; unknowns * (nx + 1) * (ny + 1)],
+            x: vec![0.0; unknowns * count],
         })
     }
 
-    /// As [`Fronts::factorize`]. The matrix of a cell is that of its four edges along z.
+    /// As [`Fronts::factorize`]. `matrix` fills in that of the four edges along z of a cell, row by row with the unknowns
+    /// of an edge side by side, or returns false to give up.
     pub fn factorize(
         &mut self,
         cx: &Context<'_>,
         matrix: &(dyn Fn(usize, &mut [f64]) -> bool + Sync),
     ) -> Result<bool, JobError> {
-        self.fronts.factorize(cx, matrix)
+        let (cells, d) = (&self.cells, self.unknowns);
+        self.fronts.factorize(cx, &|front, a| {
+            let n = a.len().isqrt();
+            let mut of_cell = [0.0; 144];
+            let of_cell = &mut of_cell[..16 * d * d];
+            for (cell, at) in &cells[front] {
+                if !matrix(*cell as usize, of_cell) {
+                    return false;
+                }
+                for (row, from) in of_cell.chunks_exact(4 * d).enumerate() {
+                    let to = &mut a[(d * at[row / d] as usize + row % d) * n..][..n];
+                    for (at_column, from) in at.iter().zip(from.chunks_exact(d)) {
+                        let to = &mut to[d * *at_column as usize..][..d];
+                        to.iter_mut().zip(from).for_each(|(to, x)| *to += *x as f32);
+                    }
+                }
+            }
+            true
+        })
     }
 
     /// Gives the nodes of both planes their mean value.
