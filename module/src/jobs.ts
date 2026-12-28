@@ -275,7 +275,7 @@ function deformationOf(job: OptimizationJob, level: number, load = 0): OptimizeR
 }
 
 /** What an iteration takes besides the solver, counted in iterations of the solver; measured with the examples. */
-const BESIDES_SOLVER = 8;
+const BESIDES_SOLVER = 6;
 
 export function createJobs({ api, memory, graphics, threads, mostThreads }: LoadedCore): (id: JobId, spec: JobSpec) => RunningJob | Promise<RunningJob> {
   let part: OpenPart | null = null;

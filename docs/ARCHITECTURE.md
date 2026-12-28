@@ -78,6 +78,27 @@ update, boundary conditions and results. What it settles:
 - **Zones** are pinned at nodes all of whose cells lie in the zone. Only the discretization knows the neighbors: `nodes_inside`.
 - **Volume** is linear in the physical density, so `volume_shares` is value and derivative at once.
 
+**Struts and coarser grids** (`cycle_twice` in `grid/multigrid.rs`). At the end of an optimization thin struts stand in void. Cells of a coarser grid that
+are as large as a strut are too stiff for it, so one cycle through the grids corrected too little, and the solver took three times as many iterations as
+at the start.
+- The two grids below the finest get two steps of conjugate gradients in each cycle, with the cycle below as their preconditioner. These steps find the right
+  length of each correction. An iteration of the solver takes about a third longer.
+- The preconditioner is then not quite linear. The conjugate gradients around it allow for that.
+- With one coarser grid less than that, or a free mesh, there is one step. On a free mesh two save a quarter of the iterations, but only about a tenth of the
+  time, as there most of it goes into the matrices.
+- Measured natively in the cloud with 4 threads, over whole runs, one step and two:
+
+  | | Iterations of the solver, mean of the run | Whole run |
+  |---|--:|--:|
+  | Beam 3D, 331,776 cells, 80 iterations | 32, 12 | 206 s, 130 s |
+  | Beam 3D, 41,472 cells, 80 iterations | 30, 15 | 27 s, 20 s |
+  | Beam 3D, 41,472 cells, 400 iterations | 31, 14 | 134 s, 99 s |
+  | A bracket in 122,880 cells, a quarter of them in the part, 80 iterations | 32, 24 | 54 s, 47 s |
+  | The same in cells of 1.6 mm instead of 1.25 mm | 25, 18 | 28 s, 27 s |
+
+- A load that hangs on void, because the design has come apart, can take more iterations than with one step (120 and 95 in one case).
+- The graphics card does the same.
+
 **A single layer of cells** (`grid/plane.rs`, `grid/fronts.rs`) is what a plane problem is. Both planes of nodes then move alike along x and y and
 opposite along z, so one of them stands for both, with two or three unknowns per node.
 - Cholesky's method solves for it: a multifrontal factorization, in the order that comes from cutting the grid in halves again and again. It is in

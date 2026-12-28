@@ -186,6 +186,7 @@ fn the_operator_and_the_preconditioner_are_symmetric() {
             let mut on = cubes(&grid, clamped(&grid), |_| ());
             on.set_density(cx, &noise(grid.node_count(), 1)).unwrap();
             on.update_grids(cx).unwrap();
+            on.multigrid.step_once();
             let (a, b) = (noise(3 * grid.node_count(), 2), noise(3 * grid.node_count(), 3));
             let (ab, ba) = (dot(&a, &forces(&on, cx, &b)), dot(&b, &forces(&on, cx, &a)));
             assert!((ab / ba - 1.0).abs() < 1e-13, "{grid:?}");
@@ -213,6 +214,33 @@ fn the_operator_and_the_preconditioner_are_symmetric() {
             assert!((ab - ba).abs() < 1e-5 * aa && aa > 0.0, "{grid:?}: {ab} {ba} {aa}");
         });
     }
+}
+
+/// Struts in void as at the end of an optimization, which the coarser cells are too stiff for.
+#[test]
+fn two_steps_on_the_coarser_grids_save_iterations_for_struts() {
+    let grid = grid([48, 32, 32], [0.5; 3]);
+    let is_solid = |x: [f64; 3]| x.iter().filter(|x| (2.0 * **x) as usize % 32 <= 8).count() >= 2;
+    let density: Vec<f64> = (0..grid.node_count())
+        .map(|n| f64::from(u8::from(is_solid(place(&grid, n)))))
+        .collect();
+    let load = everywhere(&grid, |x| {
+        [0.0, 0.0, if x[0] == 24.0 && is_solid(x) { 1.0 } else { 0.0 }]
+    });
+    let solve = |threads: usize, once: bool| {
+        with_threads(threads, |cx| {
+            let mut on = cubes(&grid, clamped(&grid), |_| ());
+            if once {
+                on.multigrid.step_once();
+            }
+            on.set_density(cx, &density).unwrap();
+            let mut u = vec![0.0; load.len()];
+            (on.solve(cx, &load, &mut u).unwrap(), u)
+        })
+    };
+    let (one, three, (many, _)) = (solve(1, false), solve(3, false), solve(3, true));
+    assert!(one == three, "threads change the result");
+    assert!(2 * one.0 < many, "{} {many}", one.0);
 }
 
 /// A bar under tension with free sides: u is linear, whatever the grid.

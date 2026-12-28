@@ -2,7 +2,9 @@
 /** Runs the solver on the graphics card, for a core that waits meanwhile. Both work on the memory of the core. */
 import { PROFILE, type Profile } from './graphics-profile';
 import { messageOf } from './issue';
-import { ADVANCE, cells, DIRECT, DIRECTION, FIRST, gather, HALVE, HALVED, LENGTH, NEXT, PRODUCTS, prolong, RESTRICT, SPRINGS, START, stencil, type Weights } from './graphics-shaders';
+import {
+  ADVANCE, cells, DIRECT, DIRECTION, FIRST, FIRST_STEP, gather, HALVE, HALVED, JOIN, LENGTH, NEXT, PRODUCTS, prolong, RESTRICT, SECOND_STEP, SPRINGS, START, stencil, TAKE, type Weights,
+} from './graphics-shaders';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -23,6 +25,7 @@ interface Grid {
   readonly matrix: number;
   readonly inverse: number;
   readonly steps: readonly [readonly [number, number], readonly [number, number]];
+  readonly twice: boolean;
 }
 
 interface Level {
@@ -31,6 +34,8 @@ interface Level {
   /** With the numbers of the first and of the second step of the smoother. */
   readonly uniforms: readonly [GPUBuffer, GPUBuffer];
   readonly transfer: GPUBuffer;
+  /** For the two steps, where there are two: the first and the forces that belong to it, sums and numbers. */
+  readonly twice: Record<'p' | 'kp' | 'pieces' | 'numbers', GPUBuffer> | null;
 }
 
 interface Pass {
@@ -56,16 +61,16 @@ const READ = 1;
 
 const HEAD = 13;
 const WEIGHTS: readonly Weights[] = ['none', 'shares', 'stiffness'];
-const PER_GRID = 14;
+const PER_GRID = 15;
 const NUMBERS_BYTES = 48;
 /** Iterations per submission: a system may reset a card that works on one for seconds. */
 const AT_ONCE = 8;
 
 function readGrids(numbers: Float64Array): Grid[] {
   return Array.from({ length: (numbers.length - HEAD) / PER_GRID }, (_, i) => {
-    const [nx = 0, ny = 0, nz = 0, row = 0, len = 0, hx = 0, hy = 0, hz = 0, matrix = 0, inverse = 0, k0 = 0, a0 = 0, k1 = 0, a1 = 0] =
+    const [nx = 0, ny = 0, nz = 0, row = 0, len = 0, hx = 0, hy = 0, hz = 0, matrix = 0, inverse = 0, k0 = 0, a0 = 0, k1 = 0, a1 = 0, twice = 0] =
       numbers.subarray(HEAD + PER_GRID * i);
-    return { cells: [nx, ny, nz], row, len, halved: [hx, hy, hz], matrix, inverse, steps: [[k0, a0], [k1, a1]] };
+    return { cells: [nx, ny, nz], row, len, halved: [hx, hy, hz], matrix, inverse, steps: [[k0, a0], [k1, a1]], twice: twice !== 0 };
   });
 }
 
@@ -82,6 +87,8 @@ function compute(encoder: GPUCommandEncoder, passes: readonly Pass[]): void {
   commands.end();
 }
 
+/** Of the sums of `PRODUCTS`. */
+const piecesLength = (length: number): number => 4 * Math.ceil(length / 4096);
 const nodesOf = ({ cells: [nx, ny, nz] }: Grid): number => (nx + 1) * (ny + 1) * (nz + 1);
 /** Of `System.weights`. */
 const weightsLength = ({ cells: [nx, ny, nz] }: Grid): number => 8 * 8 * Math.ceil(nx / 8) * ny * nz;
@@ -145,6 +152,7 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
         },
         uniforms: [uniform(32), uniform(32)],
         transfer: uniform(80),
+        twice: grid.twice ? { p: vector(), kp: vector(), pieces: storage(piecesLength(3 * grid.len)), numbers: storage(4) } : null,
       };
     });
     const { density, held, element, forces } = buffers;
@@ -158,6 +166,9 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
       ];
     };
 
+    const products = (x: GPUBuffer, [a, q, r]: readonly [GPUBuffer, GPUBuffer, GPUBuffer], length: number, pieces: GPUBuffer) =>
+      pass('products', PRODUCTS, [length / 4096], { 1: x, 2: q, 3: r, 4: pieces, 5: a });
+
     /** The solution ends in `odd`. */
     const cycle = (l: number): Pass[] => {
       const [level, next] = [levels[l], levels[l + 1]];
@@ -170,10 +181,28 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
         ...smooth(1, even, odd),
         ...apply(l, level, 'residual', 0, odd, { 5: b, 7: r }),
         pass(`restrict ${String(l)}`, RESTRICT, over(next.grid), { 0: transfer, 1: r, 7: next.buffers.b }),
-        ...cycle(l + 1),
+        ...(next.twice ? cycleTwice(l + 1, next, next.twice) : cycle(l + 1)),
         pass(`prolong ${String(l)}`, prolong(l === 0), over(grid), { 0: transfer, 1: next.buffers.odd, 7: odd, ...(l === 0 && { 8: held }) }),
         ...smooth(0, odd, even),
         ...smooth(1, even, odd),
+      ];
+    };
+
+    /** As `cycle`, and uses up `b`. */
+    const cycleTwice = (l: number, level: Level, { p, kp, pieces, numbers }: NonNullable<Level['twice']>): Pass[] => {
+      const { b, r: kx, odd: x } = level.buffers;
+      const length = 3 * level.grid.len;
+      return [
+        ...cycle(l),
+        ...apply(l, level, 'product', 0, x, { 7: kp }),
+        products(x, [b, kp, kp], length, pieces),
+        pass(`steps ${String(l)}`, FIRST_STEP, [1], { 0: numbers, 4: pieces }),
+        pass(`steps ${String(l)}`, TAKE, [length / 1024], { 0: numbers, 1: x, 2: kp, 3: p, 4: b }),
+        ...cycle(l),
+        ...apply(l, level, 'product', 0, x, { 7: kx }),
+        products(x, [b, kp, kx], length, pieces),
+        pass(`steps ${String(l)}`, SECOND_STEP, [1], { 0: numbers, 4: pieces }),
+        pass(`steps ${String(l)}`, JOIN, [length / 1024], { 0: numbers, 1: p, 2: x }),
       ];
     };
 
@@ -181,10 +210,9 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
     if (!level) throw new Error('no grid');
     const { z, p, q, x, numbers } = buffers;
     const { b: r } = level.buffers;
-    const pieces = storage(4 * Math.ceil(size / 4096));
-    const products = (a: GPUBuffer) => pass('products', PRODUCTS, [size / 4096], { 1: a, 2: q, 3: r, 4: pieces });
+    const pieces = storage(piecesLength(size));
     const add = (code: string) => pass('numbers', code, [1], { 0: numbers, 4: pieces });
-    const correction = [...cycle(0), products(z)];
+    const correction = [...cycle(0), products(z, [z, q, r], size, pieces)];
     return {
       shape, levels, buffers,
       halve: levels.slice(1, -1).map(({ grid, uniforms, buffers: { matrix } }) => pass('halve', HALVE, over(grid), { 0: uniforms[0], 3: buffers.matrix, 7: matrix })),
@@ -192,7 +220,7 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
       iteration: [
         pass('direction', DIRECTION, [size / 1024], { 0: numbers, 1: z, 2: p }),
         ...apply(0, level, 'product', 0, p, { 7: q }),
-        products(p),
+        products(p, [p, q, r], size, pieces),
         add(LENGTH),
         pass('advance', ADVANCE, [size / 1024], { 0: numbers, 1: p, 2: q, 3: x, 4: r }),
         ...correction,
@@ -202,7 +230,7 @@ function createSolver(device: GPUDevice, memory: WebAssembly.Memory) {
   }
 
   function destroy({ levels, buffers }: Plan): void {
-    for (const level of levels) [...Object.values(level.buffers), ...level.uniforms, level.transfer].forEach((b) => { b.destroy(); });
+    for (const level of levels) [...Object.values(level.buffers), ...level.uniforms, level.transfer, ...Object.values(level.twice ?? {})].forEach((b) => { b.destroy(); });
     Object.values(buffers).forEach((b) => { b.destroy(); });
   }
 

@@ -9,6 +9,8 @@ pub struct Grid<'a> {
     pub len: usize,
     /// Which directions the next level halves.
     pub halved: [bool; 3],
+    /// It gets two steps of conjugate gradients in each cycle, with the cycle below as their preconditioner.
+    pub twice: bool,
     /// Empty on the finest level.
     pub matrix: &'a [f32],
     pub inverse: &'a [f32],

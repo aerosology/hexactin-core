@@ -1,6 +1,10 @@
-//! The preconditioner of the elasticity solver: one V-cycle of geometric multigrid in single precision. The finest
+//! The preconditioner of the elasticity solver: one cycle of geometric multigrid in single precision. The finest
 //! level has no matrix; the coarser ones are Pᵀ K P with its 27 neighbors per node. Chebyshev polynomials over the
 //! inverted 3×3 blocks of the diagonal smooth; the coarsest level is solved directly.
+//!
+//! Coarse cells are too stiff for struts that are thinner than they are. So the first coarser levels are solved with two
+//! steps of conjugate gradients instead of one cycle (a K-cycle: Notay, Vassilevski 2008), which finds the right length of
+//! each correction.
 
 use super::coarsen::Coarsening;
 use super::elasticity::{BLOCK, Density, Elasticity, FAR, NEAR, cell_matrices, stored_row};
@@ -23,6 +27,8 @@ const RANGE: f64 = 6.0;
 const MARGIN: f64 = 1.1;
 /// A level with fewer cells is solved directly.
 const COARSEST: usize = 200;
+/// So many of the coarser levels get two steps. They are small, so this costs little.
+const TWICE: usize = 2;
 const STENCIL: usize = 243;
 
 type Packed = [f64x4; 75];
@@ -108,6 +114,8 @@ struct Level {
     b: Field<f32>,
     r: Field<f32>,
     d: Field<f32>,
+    /// The first of two steps and the forces that belong to it; empty where there is only one.
+    first: [Field<f32>; 2],
 }
 
 pub struct Multigrid {
@@ -271,7 +279,7 @@ struct FacePlace {
 }
 
 impl Level {
-    fn new(layout: Layout, finest: bool) -> Result<Self, JobError> {
+    fn new(layout: Layout, finest: bool, twice: bool) -> Result<Self, JobError> {
         let vector = || field(0.0, layout.len);
         Ok(Self {
             layout,
@@ -287,6 +295,11 @@ impl Level {
             b: if finest { Field::default() } else { vector()? },
             r: vector()?,
             d: vector()?,
+            first: if twice {
+                [vector()?, vector()?]
+            } else {
+                Default::default()
+            },
         })
     }
 
@@ -300,6 +313,10 @@ impl Level {
         }
     }
 
+    fn steps_twice(&self) -> bool {
+        !self.first[0][0].is_empty()
+    }
+
     fn grid(&self, halved: [bool; 3]) -> Grid<'_> {
         let mut steps = chebyshev(self.largest / RANGE, self.largest).map(|(keep, add)| [keep, add]);
         Grid {
@@ -307,6 +324,7 @@ impl Level {
             row: self.layout.row,
             len: self.layout.len,
             halved,
+            twice: self.steps_twice(),
             matrix: match &self.matrix {
                 Matrix::None => &[],
                 Matrix::Stencil(matrix) => matrix,
@@ -417,7 +435,14 @@ fn multiply(pool: &Pool, layout: &Layout, matrix: &[f32], x: &Field<f32>, y: &mu
                 count += 1;
             }
         }
+        let own = &matrix[(STENCIL * w + 9 * 13) * row..][..9 * row];
         for i in (0..=layout.cells[0]).step_by(8) {
+            // Beside the part the rows are empty, and with them their diagonal.
+            let diagonal = [0, 4, 8].map(|entry| f32x8::load(&own[entry * row + i..]));
+            if diagonal == [f32x8::splat(0.0); 3] {
+                y.iter_mut().for_each(|y| y[i..i + 8].fill(0.0));
+                continue;
+            }
             let mut sum = [f32x8::splat(0.0); 3];
             for (blocks, start) in &near[..count] {
                 for (c, x) in x.iter().enumerate() {
@@ -458,9 +483,9 @@ impl Multigrid {
         if steps.is_empty() {
             steps.push(Coarsening::none(finest));
         }
-        let mut levels = vec![Level::new(finest, true)?];
-        for step in &steps {
-            levels.push(Level::new(step.coarse, false)?);
+        let mut levels = vec![Level::new(finest, true, false)?];
+        for (n, step) in steps.iter().enumerate() {
+            levels.push(Level::new(step.coarse, false, n < TWICE && n + 1 < steps.len())?);
         }
 
         let cell = cell_matrices(size, poisson);
@@ -508,6 +533,14 @@ impl Multigrid {
             order,
             steps,
         })
+    }
+
+    /// Makes it a V-cycle, which is linear and symmetric.
+    #[cfg(test)]
+    pub fn step_once(&mut self) {
+        self.levels
+            .iter_mut()
+            .for_each(|level| level.first = Default::default());
     }
 
     /// Restarts and returns the estimates of the eigenvalues, for a density that has little to do with the one before.
@@ -781,7 +814,7 @@ impl Multigrid {
             .collect()
     }
 
-    /// One V-cycle for K x = `b`: linear, symmetric and positive in `b`.
+    /// One cycle for K x = `b`: positive, but not quite linear in `b`.
     pub fn solve(&mut self, pool: &Pool, density: &Density<f32>, b: &Field<f32>) -> &Field<f32> {
         let finest = Finest {
             material: &self.material,
@@ -837,7 +870,11 @@ fn cycle(
     });
     step.restrict(pool, slices(&r), slices_mut(&mut coarse));
     level.r = r;
-    cycle(pool, finest, coarser, &steps[1..], &coarse, direct);
+    if next.steps_twice() {
+        cycle_twice(pool, finest, coarser, &steps[1..], &mut coarse, direct);
+    } else {
+        cycle(pool, finest, coarser, &steps[1..], &coarse, direct);
+    }
     let next = &mut coarser[0];
     next.b = coarse;
     step.prolong(pool, slices(&next.x), slices_mut(&mut level.x));
@@ -847,8 +884,62 @@ fn cycle(
     level.smooth(pool, finest, b, false);
 }
 
+/// Two steps of conjugate gradients on the first of `levels`, with a cycle as their preconditioner. Uses up `b`.
+fn cycle_twice(
+    pool: &Pool,
+    finest: &Finest<'_>,
+    levels: &mut [Level],
+    steps: &[Coarsening],
+    b: &mut Field<f32>,
+    direct: &mut Direct<'_>,
+) {
+    cycle(pool, finest, levels, steps, b, direct);
+    let [mut p, mut kp] = std::mem::take(&mut levels[0].first);
+    std::mem::swap(&mut p, &mut levels[0].x);
+    levels[0].apply(pool, finest, &p, &mut kp);
+    let [work, energy] = products(pool, &p, [b, &kp]);
+    // Without forces everything is 0.
+    let length = if energy > 0.0 { work / energy } else { 0.0 };
+    add(pool, 1.0, b, -length, &kp);
+    cycle(pool, finest, levels, steps, b, direct);
+    let level = &mut levels[0];
+    let mut kx = std::mem::take(&mut level.r);
+    level.apply(pool, finest, &level.x, &mut kx);
+    let [work, shared, own] = products(pool, &level.x, [b, &kp, &kx]);
+    let shared = if energy > 0.0 { shared / energy } else { 0.0 };
+    let left = own - shared * shared * energy;
+    let second = if left > 0.0 { work / left } else { 0.0 };
+    add(pool, second, &mut level.x, length - second * shared, &p);
+    level.r = kx;
+    level.first = [p, kp];
+}
+
+/// x · y for each of `y`
+fn products<const N: usize>(pool: &Pool, x: &Field<f32>, y: [&Field<f32>; N]) -> [f64; N] {
+    vector::sums(pool, x[0].len(), |piece| {
+        y.map(|y| {
+            let pairs = x.iter().zip(y).map(|(x, y)| (&x[piece.clone()], &y[piece.clone()]));
+            pairs
+                .map(|(x, y)| lanes(x.len(), |i| f64::from(x[i]) * f64::from(y[i])))
+                .sum()
+        })
+    })
+}
+
+/// `to` = `keep` · `to` + `share` · `x`
+fn add(pool: &Pool, keep: f64, to: &mut Field<f32>, share: f64, x: &Field<f32>) {
+    let (keep, share) = (keep as f32, share as f32);
+    change(pool, slices_mut(to), |piece, to| {
+        for (to, x) in to.into_iter().zip(x) {
+            to.iter_mut()
+                .zip(&x[piece.clone()])
+                .for_each(|(to, x)| *to = keep * *to + share * x);
+        }
+    });
+}
+
 /// Inverts the blocks on the diagonal of a stencil. A component that no cell or only fixed nodes reach has an empty
-/// row; it gets a 1.
+/// row; it counts as 1 here. Not in the matrix: the next level interpolates to such nodes, and would be held by them.
 fn invert_stencil(pool: &Pool, level: &mut Level) {
     let Level {
         layout,
@@ -862,12 +953,12 @@ fn invert_stencil(pool: &Pool, level: &mut Level) {
             let w = j + (layout.cells[1] + 1) * k;
             for (entry, (r, c)) in BLOCK.into_iter().enumerate() {
                 let from = (STENCIL * w + 9 * 13 + 3 * r + c) * layout.row;
-                let values = &mut matrix[from..=from + layout.cells[0]];
-                if r == c {
-                    values.iter_mut().filter(|x| **x == 0.0).for_each(|x| *x = 1.0);
-                }
                 let to = entry * layout.len + layout.node(0, j, k);
-                inverse[to..=to + layout.cells[0]].copy_from_slice(values);
+                let to = &mut inverse[to..=to + layout.cells[0]];
+                to.copy_from_slice(&matrix[from..=from + layout.cells[0]]);
+                if r == c {
+                    to.iter_mut().filter(|x| **x == 0.0).for_each(|x| *x = 1.0);
+                }
             }
         }
     }
@@ -1178,6 +1269,89 @@ mod tests {
                     "{cells:?} {cell:?}: {found} {exact}"
                 );
             }
+        }
+    }
+
+    /// A motion of one level has the same energy as what it becomes on the next finer one, also beside a part and at supports.
+    #[test]
+    fn every_level_has_the_energy_of_the_one_below() {
+        let grid = Grid {
+            cells: [23, 18, 14],
+            size: [0.5; 3],
+            origin: [0.0; 3],
+        };
+        let nodes = grid.node_count();
+        let place = |cell: usize| [cell % 23, cell / 23 % 18, cell / 23 / 18];
+        // An angle, whose hollow is filled with cells outside of it
+        let inside: Vec<[f32; 8]> = (0..grid.cell_count())
+            .map(|cell| {
+                [if place(cell)[0] < 7 || place(cell)[1] < 5 {
+                    1.0
+                } else {
+                    0.0
+                }; 8]
+            })
+            .collect();
+        let material = Material {
+            young: 70.0,
+            poisson: 0.3,
+        };
+        let problem = Problem {
+            fixed: (0..3 * nodes).map(|i| i % 11 == 0).collect(),
+            ..Problem::new(material, grid.cell_count(), 0).unwrap()
+        };
+        let parameters = Parameters {
+            volume_fraction: 0.5,
+            penalty: 3.0,
+            epsilon: 1e-6,
+            filter_radius: 1.0,
+            move_limit: 0.02,
+            beta_interval: 50,
+            beta_max: 128.0,
+            max_iterations: 10,
+            tolerance: 1e-5,
+            most_compliance: None,
+            conservatism: None,
+            bending_modes: false,
+        };
+        let mut on = Cubes::new(&grid, Some(&inside), &problem, &parameters, [None; 3]).unwrap();
+        let (pool, cancel) = (Pool::new(), CancelWord::new());
+        let cx = Context {
+            pool: &pool,
+            cancel: &cancel,
+            id: 1,
+        };
+        let density: Vec<f64> = (0..nodes).map(noise).collect();
+        on.set_density(&cx, &density).unwrap();
+        on.update_grids(&cx).unwrap();
+        let Multigrid {
+            material,
+            levels,
+            steps,
+            held,
+            ..
+        } = &on.multigrid;
+        assert_eq!(levels.len(), 3);
+        let finest = Finest {
+            material,
+            density: &on.density32,
+            held,
+        };
+        let energy = |level: &Level, x: &Field<f32>| {
+            let mut forces = field(0.0, level.layout.len).unwrap();
+            level.apply(&pool, &finest, x, &mut forces);
+            let [energy] = products(&pool, x, [&forces]);
+            energy
+        };
+        for (step, pair) in steps.iter().zip(levels.windows(2)) {
+            let motion = probe(&pair[1].layout).unwrap();
+            let mut same = field(0.0, pair[0].layout.len).unwrap();
+            step.prolong(&pool, slices(&motion), slices_mut(&mut same));
+            if matches!(pair[0].matrix, Matrix::None) {
+                held.clear(&mut same);
+            }
+            let (coarse, fine) = (energy(&pair[1], &motion), energy(&pair[0], &same));
+            assert!((coarse / fine - 1.0).abs() < 1e-5, "{coarse} {fine}");
         }
     }
 

@@ -356,7 +356,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   to[node(g, vec3u(m % nodes.x, (m / nodes.x) % nodes.y, m / (nodes.x * nodes.y))) + (id.x % 3u) * g.len] = sum;
 }`;
 
-/** Of the conjugate gradients. The first two come from the processor. */
+/** Of the conjugate gradients on the finest grid. The first two come from the processor. */
 const NUMBERS = /* wgsl */ `
 struct Numbers { goal: f32, reduction: f32, alpha: f32, beta: f32, energy: f32, length: f32, stop: f32, iterations: f32, done: f32 }
 @group(0) @binding(0) var<storage, read_write> s: Numbers;
@@ -385,18 +385,19 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lo
   }
 }`;
 
-/** z·z, z·q and r·z in pieces of 4096 numbers. */
+/** z·a, z·q and z·r in pieces of 4096 numbers. */
 export const PRODUCTS = /* wgsl */ `
 @group(0) @binding(1) var<storage, read> z: array<f32>;
 @group(0) @binding(2) var<storage, read> q: array<f32>;
 @group(0) @binding(3) var<storage, read> r: array<f32>;
 @group(0) @binding(4) var<storage, read_write> pieces: array<vec4f>;
+@group(0) @binding(5) var<storage, read> a: array<f32>;
 var<workgroup> sums: array<vec3f, 64>;
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) local: u32) {
   var sum = vec3f(0);
   for (var i = local + 4096u * group.x; i < min(4096u * (group.x + 1u), arrayLength(&z)); i += 64u) {
-    sum += vec3f(z[i] * z[i], z[i] * q[i], r[i] * z[i]);
+    sum += z[i] * vec3f(a[i], q[i], r[i]);
   }
   sums[local] = sum;
   workgroupBarrier();
@@ -405,8 +406,7 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lo
   pieces[group.x] = vec4f(sum, 0);
 }`;
 
-const ADDED = /* wgsl */ `
-${NUMBERS}
+const TOTAL = /* wgsl */ `
 @group(0) @binding(4) var<storage, read> pieces: array<vec4f>;
 fn total() -> vec3f {
   var sum = vec3f(0);
@@ -414,6 +414,8 @@ fn total() -> vec3f {
   return sum;
 }
 `;
+
+const ADDED = NUMBERS + TOTAL;
 
 export const FIRST = /* wgsl */ `
 ${ADDED}
@@ -449,4 +451,61 @@ fn main() {
   s.beta = max(0.0, -s.alpha * sum.y / s.energy);
   s.energy = sum.z;
   s.done = select(0.0, 1.0, sqrt(sum.x) <= s.stop);
+}`;
+
+/** Of the two steps on a coarser grid, `cycle_twice` in `grid/multigrid.rs`. The solution is `second` · x + `first` · p. */
+const STEPS = /* wgsl */ `
+struct Steps { energy: f32, length: f32, first: f32, second: f32 }
+@group(0) @binding(0) var<storage, read_write> s: Steps;
+`;
+
+/** After x·b and x·Kx */
+export const FIRST_STEP = /* wgsl */ `
+${STEPS}
+${TOTAL}
+@compute @workgroup_size(1)
+fn main() {
+  let sum = total();
+  s.energy = sum.y;
+  s.length = 0;
+  if (sum.y > 0) { s.length = sum.x / sum.y; }
+}`;
+
+/** Keeps x as p and takes its forces from b. */
+export const TAKE = /* wgsl */ `
+${STEPS}
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> kx: array<f32>;
+@group(0) @binding(3) var<storage, read_write> p: array<f32>;
+@group(0) @binding(4) var<storage, read_write> b: array<f32>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) local: u32) {
+  for (var i = local + 1024u * group.x; i < min(1024u * (group.x + 1u), arrayLength(&x)); i += 256u) {
+    p[i] = x[i];
+    b[i] -= s.length * kx[i];
+  }
+}`;
+
+/** After x·b, x·Kp and x·Kx */
+export const SECOND_STEP = /* wgsl */ `
+${STEPS}
+${TOTAL}
+@compute @workgroup_size(1)
+fn main() {
+  let sum = total();
+  var overlap = 0.0;
+  if (s.energy > 0) { overlap = sum.y / s.energy; }
+  let left = sum.z - overlap * overlap * s.energy;
+  s.second = 0;
+  if (left > 0) { s.second = sum.x / left; }
+  s.first = s.length - s.second * overlap;
+}`;
+
+export const JOIN = /* wgsl */ `
+${STEPS}
+@group(0) @binding(1) var<storage, read> p: array<f32>;
+@group(0) @binding(2) var<storage, read_write> x: array<f32>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) local: u32) {
+  for (var i = local + 1024u * group.x; i < min(1024u * (group.x + 1u), arrayLength(&x)); i += 256u) { x[i] = s.second * x[i] + s.first * p[i]; }
 }`;
