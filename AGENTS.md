@@ -18,5 +18,5 @@ In a fresh checkout run `scripts/setup.sh` first. How it is built: [docs/ARCHITE
     only where a call does. A change of behavior is a commit of its own.
 11. **Green tests are not enough.** Go through the paths a change touches that no test covers: cubes and free meshes, processor and graphics card,
     a single layer of cells, symmetry, contact, a resumed run, a cancel. Someone other than the author reviews it.
-12. **What is too large does not grow:** a file over about 800 lines or a function over about 100 gets nothing new; that goes into a module of its
-    own. Shorter is not better by itself.
+12. **What is too large does not grow:** a file over about 800 lines gets nothing new; that goes into a module of its own. A function may be long as
+    long as it does one thing. Shorter is not better by itself.
