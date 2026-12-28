@@ -233,6 +233,15 @@ describe('a file', () => {
     expect(worker().received.at(-1)).toMatchObject({ spec: { design: Float64Array.of(0.5, 1) } });
   });
 
+  it('moves like the forces of a displacement', async () => {
+    worker().ready();
+    const forces = [Float32Array.of(1, 2, 3), Float32Array.of(4, 5, 6)];
+    void client.run({ kind: 'displace', forces }).catch(() => undefined);
+    await flush();
+    expect(forces.map((f) => f.length)).toEqual([0, 0]);
+    expect(worker().received.at(-1)).toMatchObject({ spec: { forces: [Float32Array.of(1, 2, 3), Float32Array.of(4, 5, 6)] } });
+  });
+
   it('that was moved away before is refused, and the next job runs', async () => {
     worker().ready();
     const bytes = new ArrayBuffer(3);

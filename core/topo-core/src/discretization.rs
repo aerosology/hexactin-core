@@ -94,16 +94,20 @@ pub const VOID: f64 = 1e-6;
 
 /// Of a piece of a cell that is solid where the density exceeds `level`. `middle` is the density in its middle, `range`
 /// how much it varies across the piece.
-pub fn stiffness_above(level: f64, middle: f64, range: f64) -> f64 {
+pub fn share_above(level: f64, middle: f64, range: f64) -> f64 {
     let above = middle - level;
-    let share = if above >= 0.5 * range {
+    if above >= 0.5 * range {
         1.0
     } else if above <= -0.5 * range {
         0.0
     } else {
         above / range + 0.5
-    };
-    VOID + (1.0 - VOID) * share
+    }
+}
+
+/// As [`share_above`].
+pub fn stiffness_above(level: f64, middle: f64, range: f64) -> f64 {
+    VOID + (1.0 - VOID) * share_above(level, middle, range)
 }
 
 pub fn range_of(values: impl Iterator<Item = f64>) -> f64 {
@@ -143,6 +147,12 @@ pub trait Discretization {
     /// Solid where the physical density exceeds `level`, void elsewhere, until the next `set_density`.
     /// [`Discretization::add_energy`] is not for this.
     fn set_solid(&mut self, cx: &Context<'_>, physical: &[f64], level: f64) -> Result<(), JobError>;
+
+    /// Volume of what is solid as in [`Discretization::set_solid`], divided among the solid nodes
+    /// around it. Bodies that join no node with a `load`, three values per node, with a support count as void.
+    fn solid_volumes(&self, _physical: &[f64], _level: f64, _load: &[f64]) -> Result<Vec<f64>, JobError> {
+        Err(JobError::BadInput("this needs a grid of cubes, not a free mesh".into()))
+    }
 
     /// uᵀ K u if all of the material were the [`VOID`] around a solid part.
     fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError>;

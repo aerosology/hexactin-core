@@ -250,6 +250,21 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       this.done = 10 * beta;
       return new Evaluated(Float64Array.of(beta, 2 * beta), [design.map((x) => -x), design.map((x) => -2 * x)], new Float64Array(design.length).fill(0.1));
     }
+    /** Every node has half of its density as its volume. */
+    place_density(density: Float32Array, level: number) {
+      this.running();
+      if (density.length !== this.count) throw error('bad-input', 'a finished part needs a density for each node');
+      compute(this.id);
+      given.push(['place', level]);
+      return density.map((x) => x / 2);
+    }
+    /** Nothing holds the part along x. */
+    displace(load: number, force: Float32Array) {
+      this.running();
+      compute(this.id);
+      given.push(['displace', load]);
+      return force[0] ? undefined : force.map((f) => 3 * f);
+    }
     resume(id: number, limit: number) {
       this.running();
       if (!Number.isInteger(limit)) throw error('bad-input', 'whole number');

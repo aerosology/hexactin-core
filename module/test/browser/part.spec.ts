@@ -449,3 +449,34 @@ test('an optimizer outside gets what the one in the core works with, and each lo
   expect(seen.forces).toEqual([only(2), only(3)]);
   expect(seen.found).toContain('y');
 });
+
+test('a finished part moves under forces at its nodes', async ({ page }) => {
+  test.setTimeout(180_000);
+  const seen = await page.evaluate(async (cellSize) => {
+    const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
+    const opened = (await geometry.run(await topo.bracket())).result;
+    const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: ['y'] })).result;
+    const part = topo.bracketPart(opened, grid, cellSize, 25);
+    const { density } = (await engine.run(part)).result;
+    const { surface, conditions, parameters: { penalty, epsilon, filterRadius } } = part;
+    const on = (type: string) => Uint32Array.from(conditions.flatMap((c) => (c.type === type ? [...c.triangles] : [])));
+    const saved = (await geometry.run({
+      kind: 'save-result', format: 'stl', surface, grid, density, level: 0.5, deviation: 0, held: Uint32Array.from([...on('fixed'), ...on('bolt')]), loaded: on('force'), moved: [],
+    })).result;
+    await engine.run({ kind: 'analyze-part', surface, grid, conditions, material: part.material, parameters: { penalty, epsilon, filterRadius } });
+    const { volumes } = (await engine.run({ kind: 'place-density', density, level: 0.5 })).result;
+    const pull = (way: readonly number[]) => Float32Array.from({ length: 3 * volumes.length }, (_, i) => (volumes[Math.floor(i / 3)] ?? NaN) * (way[i % 3] ?? NaN));
+    const ways = [[1, 0, 0], [0, 1, 0], [0, 0.5, 2]] as const;
+    const { displacements } = (await engine.run({ kind: 'displace', forces: ways.map((way) => pull(way)) })).result;
+    const work = ways.map((way) => displacements.map((u) => (typeof u === 'object' ? pull(way).reduce((sum, f, i) => sum + f * (u[i] ?? NaN), 0) : NaN)));
+    return { volume: volumes.reduce((a, b) => a + b, 0), saved: saved.volume, work };
+  }, CELL);
+  expect(Math.abs(seen.volume / seen.saved - 1)).toBeLessThan(0.01);
+  // Each force does the same work along the movement by the other as the other way round.
+  for (const [i, row] of seen.work.entries()) {
+    for (const [j, work] of row.entries()) {
+      expect(row[i]).toBeGreaterThan(0);
+      expect(Math.abs(work - (seen.work[j]?.[i] ?? NaN))).toBeLessThan(1e-5 * (row[i] ?? NaN));
+    }
+  }
+});

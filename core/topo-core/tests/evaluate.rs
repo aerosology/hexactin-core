@@ -356,6 +356,18 @@ fn a_contact_holds_against_the_load_that_pushes_on_it() {
         solid.displacement.iter().skip(2).step_by(3).sum::<f64>()
     };
     assert!(movement(1) < 0.0 && movement(0) > 0.0);
+
+    // The full block, placed as a finished one: each load has contacts of its own, whatever force acts then.
+    with(4, |cx| both.place_density(cx, vec![1.0; 175], 0.5)).unwrap();
+    let pull = block(&[1.0]).load;
+    let mut moved = |load: usize, by: f64| {
+        let force: Vec<f64> = pull.iter().map(|f| by * f).collect();
+        let u = with(4, |cx| both.displace(cx, load, &force)).unwrap().unwrap();
+        u.iter().skip(2).step_by(3).sum::<f64>()
+    };
+    let (up, down) = (moved(0, 1.0), moved(1, 1.0));
+    assert!((up - down).abs() > 1e-3 * up);
+    close(moved(0, -5.0), -5.0 * up, 1e-6);
 }
 
 #[test]
@@ -389,4 +401,96 @@ fn what_cannot_be_evaluated_is_refused() {
         ..PARAMETERS
     };
     assert!(refusal(&mut start(&grid, mechanism, parameters), vec![0.5; 16], 1.0).contains("mechanism"));
+}
+
+fn placed(job: &mut Optimization, density: &[f64], level: f64) -> Vec<f64> {
+    with(4, |cx| job.place_density(cx, density.to_vec(), level)).unwrap()
+}
+
+/// A density per node that depends on its place
+fn nodal(grid: &Grid, of: impl Fn(Vec3) -> f64) -> Vec<f64> {
+    let [nx, ny, _] = grid.cells.map(|n| n + 1);
+    let at = |node: usize| [node % nx, node / nx % ny, node / nx / ny];
+    (0..grid.node_count())
+        .map(|node| of(std::array::from_fn(|d| at(node)[d] as f64 * grid.size[d])))
+        .collect()
+}
+
+#[test]
+fn a_finished_part_moves_under_any_force_as_under_its_load() {
+    let grid = grid([10, 4, 4], 1.0);
+    let mut job = start(&grid, beam(&grid, &[DOWN, ASIDE]), PARAMETERS);
+    evaluate(&mut job, &uneven(160, 0.6), 1.0);
+    let density = job.physical().to_vec();
+    let solid = with(4, |cx| job.solid(cx, 0.3, 1)).unwrap().unwrap().displacement;
+    placed(&mut job, &density, 0.3);
+    let force = beam(&grid, &[ASIDE]).load;
+    let moved = with(4, |cx| job.displace(cx, 0, &force)).unwrap().unwrap();
+    let largest = solid.iter().fold(0.0, |most: f64, u| most.max(u.abs()));
+    assert!(farthest(&moved, &solid) < 1e-6 * largest);
+    assert_eq!(with(1, |cx| job.displace(cx, 0, &force)).unwrap().unwrap(), moved);
+}
+
+#[test]
+fn the_volume_of_a_finished_part_ends_where_its_density_does() {
+    // Solid below a slope through the cells, whatever their size and the unit
+    for (n, unit) in [(1, 1.0), (2, 1.0), (4, 1.0), (2, 1e-3)] {
+        let grid = grid([10 * n, 4 * n, 4 * n], unit / n as f64);
+        let mut job = start(&grid, beam(&grid, &[DOWN]), PARAMETERS);
+        let slope = |[x, _, z]: Vec3| (0.5 + (2.3 + 0.1 * x / unit - z / unit) / 4.0).clamp(0.0, 1.0);
+        let density = nodal(&grid, slope);
+        let volumes = placed(&mut job, &density, 0.5);
+        close(volumes.iter().sum(), 4.0 * 10.0 * 2.8 * unit.powi(3), 2e-3 / n as f64);
+        assert!(density.iter().zip(&volumes).all(|(rho, v)| (*rho > 0.5) == (*v > 0.0)));
+        // Its middle along z tells whether each node has its own share: ∫ 4 (2.3 + 0.1 x)² / 2 dx
+        let height = nodal(&grid, |[_, _, z]| z);
+        let moment: f64 = volumes.iter().zip(&height).map(|(v, z)| v * z).sum();
+        close(moment, 158.4667 * unit.powi(4), 5e-2 / (n * n) as f64);
+    }
+}
+
+#[test]
+fn bodies_that_join_no_load_with_a_support_are_left_out() {
+    let grid = grid([12, 4, 6], 1.0);
+    let mut job = start(&grid, beam(&grid, &[DOWN]), PARAMETERS);
+    let bodies = |more: f64| {
+        nodal(&grid, move |[x, y, z]| match z {
+            _ if z < 2.5 => 1.0,
+            // On the support, and in the middle of nothing
+            _ if z > 4.5 && (x < 2.5 || (4.5..6.5).contains(&x) && y > 1.5) => more,
+            _ => 0.0,
+        })
+    };
+    let (alone, with_others) = (placed(&mut job, &bodies(0.0), 0.5), placed(&mut job, &bodies(1.0), 0.5));
+    assert_eq!(alone, with_others);
+    close(alone.iter().sum(), 12.0 * 4.0 * 2.5, 1e-12);
+
+    let refused = |job: &mut Optimization, density: Vec<f64>| {
+        with(4, |cx| job.place_density(cx, density, 0.5))
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    let apart = nodal(&grid, |[x, ..]| f64::from((x - 6.0).abs() > 1.5));
+    assert!(refused(&mut job, apart).contains("join a load with a support"));
+    assert!(refused(&mut job, vec![1.0; 3]).contains("for each node"));
+}
+
+#[test]
+fn a_force_that_the_supports_do_not_hold_moves_nothing() {
+    let grid = grid([6, 4, 4], 1.0);
+    let mut problem = beam(&grid, &[[1.0, 0.0, 0.0]]);
+    // Free to turn around a corner of the held side
+    for (node, fixed) in problem.fixed.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        (fixed[1], fixed[2]) = (node == 0, node == 0);
+    }
+    let mut job = start(&grid, problem, PARAMETERS);
+    let along = |force: Vec3| beam(&grid, &[force]).load;
+    let before = with(4, |cx| job.displace(cx, 0, &along(DOWN))).err().unwrap();
+    assert!(before.to_string().contains("no finished part"));
+    let part = nodal(&grid, |[_, y, _]| f64::from(y < 2.5));
+    placed(&mut job, &part, 0.5);
+    let mut held = |force: Vec3| with(4, |cx| job.displace(cx, 0, &along(force))).unwrap().is_some();
+    assert!(!held(DOWN));
+    assert!(held([0.0; 3]));
 }

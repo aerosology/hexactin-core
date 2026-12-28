@@ -82,6 +82,13 @@ struct Search {
     rounds: usize,
 }
 
+/// A finished part from [`Optimization::place_density`]
+struct Finished {
+    level: f64,
+    /// The load whose contacts the solver has now
+    load: Option<usize>,
+}
+
 /// Void that takes up more than this share of the work of the load stands in for material that is missing.
 const MOST_IN_VOID: f64 = 0.01;
 
@@ -121,6 +128,7 @@ pub struct Optimization {
     springs: Vec<f64>,
     /// Until the contact is found.
     search: Option<Search>,
+    placed: Option<Finished>,
     zones: Vec<Zone>,
     /// As from [`Symmetry::orbits`].
     orbits: Vec<u32>,
@@ -392,6 +400,7 @@ impl Optimization {
             directions,
             springs,
             search,
+            placed: None,
             zones,
             mechanism,
             orbits: vec![],
@@ -467,6 +476,7 @@ impl Optimization {
         if !(beta.is_finite() && beta >= 1.0) {
             return Err(JobError::BadInput(format!("β must be at least 1, not {beta}")));
         }
+        self.placed = None;
         self.state.design = design;
         self.state.beta = beta;
         for (x, zone) in self.state.design.iter_mut().zip(&self.zones) {
@@ -476,8 +486,9 @@ impl Optimization {
                 Zone::Void => *x = 0.0,
             }
         }
-        while let Some(search) = self.search.take() {
-            self.search = self.find_contact(cx, search)?;
+        if self.search.is_some() {
+            self.find_physical(cx, beta)?;
+            self.find_contacts(cx)?;
         }
         let analysis = self.analyze(cx, beta)?;
         self.state.contact = analysis.contact;
@@ -507,6 +518,7 @@ impl Optimization {
     /// not carry it. Under all loads the part is solid everywhere, about half a cell deep, or a load would have nothing
     /// to act on in a gap. A run that goes on after this gives the same as without.
     pub fn solid(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Solid>, JobError> {
+        self.placed = None;
         let mut density = try_collect(self.physical.iter().copied())?;
         let size = 3 * density.len();
         for load in self.load.chunks_exact(size) {
@@ -546,6 +558,86 @@ impl Optimization {
         }))
     }
 
+    /// Takes a finished part instead of a design: solid where `density`, one value per node, exceeds `level`. Returns the
+    /// volume that belongs to each node; bodies that join no load with a support are left out, as if they were void. Finds
+    /// for each load which contacts hold. Needs the whole of a grid.
+    pub fn place_density(&mut self, cx: &Context<'_>, density: Vec<f64>, level: f64) -> Result<Vec<f64>, JobError> {
+        if density.len() != self.on.nodes() || !density.iter().all(|x| x.is_finite()) || !level.is_finite() {
+            return Err(JobError::BadInput(
+                "a finished part needs a density for each node".into(),
+            ));
+        }
+        if !self.orbits.is_empty() {
+            return Err(JobError::BadInput(
+                "a finished part has to be placed without symmetry".into(),
+            ));
+        }
+        let mut loaded = try_vec(0.0, 3 * density.len())?;
+        for load in self.load.chunks_exact(loaded.len()) {
+            let largest = load.iter().fold(0.0, |most: f64, f| most.max(f.abs()));
+            for (to, f) in loaded
+                .iter_mut()
+                .zip(load)
+                .filter(|(_, f)| f.abs() > ROUNDING * largest)
+            {
+                *to = f.abs();
+            }
+        }
+        let volumes = self.on.solid_volumes(&density, level, &loaded)?;
+        if !volumes.iter().any(|v| *v > 0.0) {
+            return Err(JobError::BadInput(
+                "the solid part does not join a load with a support".into(),
+            ));
+        }
+        self.placed = None;
+        self.physical = density;
+        for (rho, share) in self.physical.iter_mut().zip(self.on.volume_shares()) {
+            *rho = if *share > 0.0 { *rho } else { 0.0 };
+        }
+        let pieces = self.search.as_ref().map_or(self.state.contact.len(), |s| s.holds.len());
+        if pieces > 0 {
+            self.search = Some(Search {
+                holds: try_vec(true, pieces)?,
+                settled: vec![false; self.loads()],
+                rounds: 0,
+            });
+            self.find_contacts(cx)?;
+        }
+        self.placed = Some(Finished { level, load: None });
+        Ok(volumes)
+    }
+
+    /// The displacement of the part from [`Optimization::place_density`] under `force`, three values per node, in place of
+    /// its loads. It is linear in the force: the contacts that hold under the load `number` hold here as well. `None` if the
+    /// supports do not hold the part against it.
+    pub fn displace(&mut self, cx: &Context<'_>, number: usize, force: &[f64]) -> Result<Option<Vec<f64>>, JobError> {
+        let loads = self.loads();
+        let Some(placed) = &mut self.placed else {
+            return Err(JobError::BadInput("no finished part was placed".into()));
+        };
+        if force.len() != 3 * self.physical.len() || !force.iter().all(|f| f.is_finite()) || number >= loads {
+            return Err(JobError::BadInput(
+                "a force needs three values for each node, and one of the loads".into(),
+            ));
+        }
+        if placed.load != Some(number) {
+            placed.load = None;
+            if !self.state.contact.is_empty() {
+                self.on.set_contact(contact_of(&self.state.contact, loads, number));
+            }
+            self.on.set_solid(cx, &self.physical, placed.level)?;
+            placed.load = Some(number);
+        }
+        let mut displacement = try_vec(0.0, force.len())?;
+        match self.on.solve(cx, force, &mut displacement) {
+            Err(JobError::NotConverged { .. }) => return Ok(None),
+            solved => solved?,
+        };
+        let work = dot(cx.pool, force, &displacement);
+        let in_void = self.on.void_energy(cx, &displacement)?;
+        Ok((in_void <= MOST_IN_VOID * work).then_some(displacement))
+    }
+
     fn find_physical(&mut self, cx: &Context<'_>, beta: f64) -> Result<(), JobError> {
         self.on.filter(cx, &self.state.design, &mut self.filtered)?;
         if self.physical.is_empty() {
@@ -562,12 +654,16 @@ impl Optimization {
         Ok(())
     }
 
-    /// One round to find which contacts hold, for the design the run starts with: solve, then keep those that the part
+    fn find_contacts(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
+        while let Some(search) = self.search.take() {
+            self.search = self.find_contact(cx, search)?;
+        }
+        Ok(())
+    }
+
+    /// One round to find which contacts hold, for the physical densities the run starts with: solve, then keep those that the part
     /// pushes on. All hold at first, and each load has its own. Returns what is left to do.
     fn find_contact(&mut self, cx: &Context<'_>, mut search: Search) -> Result<Option<Search>, JobError> {
-        if search.rounds == 0 {
-            self.find_physical(cx, self.state.beta)?;
-        }
         search.rounds += 1;
         let (size, contacts) = (3 * self.physical.len(), search.holds.len() / search.settled.len());
         let loads = search.holds.chunks_exact_mut(contacts).zip(&mut search.settled);
@@ -847,6 +943,9 @@ impl Job for Optimization {
             return Ok(Status::Done);
         }
         if let Some(search) = self.search.take() {
+            if search.rounds == 0 {
+                self.find_physical(cx, self.state.beta)?;
+            }
             self.search = self.find_contact(cx, search)?;
             return Ok(Status::Running);
         }

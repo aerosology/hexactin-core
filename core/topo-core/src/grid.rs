@@ -7,6 +7,7 @@ mod fronts;
 mod layout;
 mod multigrid;
 mod plane;
+mod solid;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +38,7 @@ pub struct Cubes {
     shear: f64,
     /// By the longest edge.
     size: [f64; 3],
+    edge: f64,
     poisson: f64,
     penalty: f64,
     epsilon: f64,
@@ -286,6 +288,7 @@ impl Cubes {
             stiffness,
             shear: problem.material.shear() / edge,
             size,
+            edge,
             poisson,
             penalty: parameters.penalty,
             epsilon: parameters.epsilon,
@@ -531,6 +534,10 @@ impl Discretization for Cubes {
             physical,
             Some(&|rho, range| stiffness_above(level, rho, 0.5 * range)),
         )
+    }
+
+    fn solid_volumes(&self, physical: &[f64], level: f64, load: &[f64]) -> Result<Vec<f64>, JobError> {
+        solid::volumes(self, physical, level, load)
     }
 
     fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError> {
