@@ -5,7 +5,7 @@ use crate::part::{GridPlan, numbers, surface};
 use crate::{Failure, bad, context, step};
 use js_sys::Uint8Array;
 use topo_core::job::try_vec;
-use topo_geom::place::{mesh_size, sampling_grid};
+use topo_geom::place::{mesh_size, sampling_grid, sampling_layer};
 use topo_geom::{Faces, Fitted, Format, OpenFile, Part, Repair, Unit, Volume, body_fitted, flat_fitted};
 use wasm_bindgen::prelude::*;
 
@@ -214,9 +214,10 @@ impl OpenPart {
     }
 
     /// The grid that shows a density of the mesh in `around`: this part itself, or the one that the mesh was made for.
-    pub fn mesh_grid(&self, around: &OpenPart) -> Result<GridPlan, Failure> {
+    pub fn mesh_grid(&self, around: &OpenPart, layer: bool) -> Result<GridPlan, Failure> {
         let volume = self.own_mesh()?;
-        let grid = sampling_grid(&around.0.surface, volume)?;
+        let sampling = if layer { sampling_layer } else { sampling_grid };
+        let grid = sampling(&around.0.surface, volume)?;
         Ok(GridPlan::of_mesh(grid, volume.mesh.kinds.len()))
     }
 }

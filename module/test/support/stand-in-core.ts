@@ -372,7 +372,10 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     mesh_used_nodes() { return 4; }
     mesh_volume() { return 6; }
     mesh_memory() { return 5000; }
-    mesh_grid(around: OpenPart) { around.use(); return new GridPlan(around === this ? 0.5 : 0.25); }
+    mesh_grid(around: OpenPart, layer: boolean) {
+      around.use();
+      return new GridPlan(around === this ? 0.5 : layer ? 0.125 : 0.25);
+    }
     body_fitted(id: number, cell: number, angle: number, layer: boolean) {
       this.use();
       given.push(['fit', cell, angle, layer]);

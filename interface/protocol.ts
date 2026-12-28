@@ -266,7 +266,10 @@ export interface FitMeshSpec {
   readonly cellSize: number;
   /** As in `group-faces`. */
   readonly angle: number;
-  /** For a plane problem: a single layer of cells across the thickness. The part has to be flat, of the same thickness throughout. */
+  /**
+   * For a plane problem: a single layer of cells, with one layer along z in `mesh.grid` too. The part has to be flat, of the same
+   * thickness throughout, along z.
+   */
   readonly layer?: boolean;
 }
 

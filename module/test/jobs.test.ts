@@ -456,7 +456,7 @@ describe('a file', () => {
     expect(surface.triangles.length).toBe(9);
     expect(mesh).toMatchObject({ nodes: 4, volume: 6, memory: 5000, grid: { size: [0.25, 0.25, 0.25] } });
     expect(standIn.given).toEqual([['fit', 2, 20, false]]);
-    await run(8, { ...fit(2), layer: true });
+    expect(resultOf('fit-mesh', await run(8, { ...fit(2), layer: true })).mesh.grid.size).toEqual([0.125, 0.125, 0.125]);
     expect(standIn.given.at(-1)).toEqual(['fit', 2, 20, true]);
     expect(await run(4, fit(0))).toMatchObject({ issue: { code: 'bad-input', message: 'the size of the cells must be positive' } });
     engine.send({ type: 'cancel', id: 5 });

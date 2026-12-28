@@ -8,7 +8,7 @@ use support::{Triangle, binary, fixture, open, patch, text};
 use topo_core::job::{CancelWord, Context, JobError};
 use topo_core::mesh::{Match, turns_of};
 use topo_core::pool::{NativePool, Pool};
-use topo_geom::place::{Allowed, symmetries, turns};
+use topo_geom::place::{Allowed, Sampling, mesh_size, sampling_layer, symmetries, turns};
 use topo_geom::{Fitted, Part, body_fitted, flat_fitted};
 
 fn try_fit(part: &Part, size: f64) -> Result<Fitted, JobError> {
@@ -512,6 +512,51 @@ fn a_flat_part_gets_one_layer_whose_rows_follow_the_outline() {
                 .iter()
                 .all(|[x, y, z]| known.contains(&[-x, *y, *z]) && known.contains(&[*x, -y, *z]))
         );
+    }
+}
+
+#[test]
+fn a_single_layer_is_shown_in_a_single_layer() {
+    let pool = Pool::new();
+    for unit in [1.0, 1e-3] {
+        let part = open("disk.stl", &binary(&moved(&disk(), |p| p.map(|x| x * unit)))).unwrap();
+        for size in [0.35, 0.1] {
+            let Fitted { part: own, .. } = try_flat(&pool, &part, size * unit).unwrap();
+            let volume = own.volume.unwrap();
+            let grid = sampling_layer(&part.surface, &volume).unwrap();
+            assert_eq!(grid.cells[2], 1);
+            assert!((grid.size[2] / unit - 0.4).abs() < 1e-6 && grid.origin[2].abs() < 1e-6 * unit);
+            let share = mesh_size(&volume.mesh).unwrap().1 / volume.mesh.kinds.len() as f64;
+            let edge = grid.size[0] / (share / grid.size[2]).sqrt();
+            assert!(
+                grid.size[0] == grid.size[1] && edge > 0.3 && edge < 0.5,
+                "{size}: {edge}"
+            );
+
+            let slope = |x: f64| 0.5 + 0.1 * x / unit;
+            let density: Vec<[f64; 1]> = volume.mesh.points.iter().map(|p| [slope(p[0])]).collect();
+            let cancel = CancelWord::new();
+            let cx = Context {
+                pool: &pool,
+                cancel: &cancel,
+                id: 1,
+            };
+            let sampling = Sampling::new(&own.surface, volume, &grid, &cx).unwrap();
+            let mut shown = vec![[0f32; 1]; sampling.len()];
+            sampling.read(&density, &mut shown);
+            let across = grid.cells[0] + 1;
+            let layer = shown.len() / 2;
+            assert_eq!(shown[..layer], shown[layer..]);
+            let mut inside = 0;
+            for (n, [found]) in shown[..layer].iter().enumerate() {
+                let x = grid.origin[0] + (n % across) as f64 * grid.size[0];
+                let y = grid.origin[1] + (n / across) as f64 * grid.size[1];
+                if x.hypot(y) < 2.0 * unit && (x / unit - 1.0).hypot(y / unit - 1.0) > 1.0 {
+                    inside += usize::from((f64::from(*found) - slope(x)).abs() < 1e-5);
+                }
+            }
+            assert!(inside > 200, "{size}: {inside}");
+        }
     }
 }
 

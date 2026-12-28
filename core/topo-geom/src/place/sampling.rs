@@ -17,6 +17,27 @@ const FINER: f64 = 0.4;
 const MOST_NODES: usize = 2_000_000;
 
 pub fn sampling_grid(surface: &Surface, volume: &Volume) -> Result<Grid, JobError> {
+    // Two layers at least: the page takes a single one for a plane problem.
+    grid_for(surface, volume, |_, share| [math::pow(share, 1.0 / 3.0); 3], 2.0)
+}
+
+/// The same for a mesh with a single layer of cells along z: one layer here as well, so that it is a plane problem.
+pub fn sampling_layer(surface: &Surface, volume: &Volume) -> Result<Grid, JobError> {
+    let edges = |thick: f64, share: f64| {
+        // Two nodes above each other share what is around them.
+        let edge = (2.0 * share / thick).sqrt();
+        [edge, edge, f64::INFINITY]
+    };
+    grid_for(surface, volume, edges, 1.0)
+}
+
+/// `edges` follow from the thickness along z and the volume for each node.
+fn grid_for(
+    surface: &Surface,
+    volume: &Volume,
+    edges: impl Fn(f64, f64) -> Vec3,
+    least: f64,
+) -> Result<Grid, JobError> {
     let (nodes, size) = mesh_size(&volume.mesh)?;
     let (min, max) = bounds(&surface.points);
     let extent = sub(max, min);
@@ -24,18 +45,18 @@ pub fn sampling_grid(surface: &Surface, volume: &Volume) -> Result<Grid, JobErro
     if !(share.is_finite() && share > 0.0) {
         return bad("the mesh has no volume");
     }
-    let mut edge = FINER * math::pow(share, 1.0 / 3.0);
-    // Two layers at least: the page takes a single one for a plane problem.
-    let count = |edge: f64| extent.map(|x| (x / edge - BEYOND).ceil().max(2.0));
-    while count(edge).iter().map(|n| n + 1.0).product::<f64>() > MOST_NODES as f64 {
-        edge *= 1.02;
+    let mut edges = scale(edges(extent[2], share), FINER);
+    let count = |edges: Vec3| -> Vec3 { std::array::from_fn(|d| (extent[d] / edges[d] - BEYOND).ceil().max(least)) };
+    while count(edges).iter().map(|n| n + 1.0).product::<f64>() > MOST_NODES as f64 {
+        edges = scale(edges, 1.02);
     }
-    let cells = count(edge);
+    let cells = count(edges);
+    let size = edges.map(|edge| if edge.is_finite() { edge } else { extent[2] });
     let grid = Grid {
         cells: cells.map(|n| n as usize),
-        size: [edge; 3],
+        size,
         // What the cells are longer than the part is shared between both ends.
-        origin: [0, 1, 2].map(|d| min[d] - 0.5 * (cells[d] * edge - extent[d])),
+        origin: std::array::from_fn(|d| min[d] - 0.5 * (cells[d] * size[d] - extent[d])),
     };
     grid.check()?;
     Ok(grid)
