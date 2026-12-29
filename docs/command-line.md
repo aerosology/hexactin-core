@@ -60,6 +60,10 @@ bit for bit on every number of threads, and the same design as in the browser.
 All but `bolt` take `"within": { "center": [20, 25, 10], "radius": 6 }` as well: the condition then acts only on what lies that close to the center, on a
 flat face a circle. Several can lie on one face.
 
+All take `"within": { "from": [50, 13, 0], "to": [50, 13, 10] }`, then only what lies between the planes through both points, across the line between
+them, counts: in a hole, some of its depth. For a `bolt` the line has to run along the hole. Where the stretch ends inside of it, head or nut sit
+there, and the room for them up to the end of the hole stays empty.
+
 [fixtures/jobs/](../fixtures/jobs) has five complete jobs.
 
 **What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold),

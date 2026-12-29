@@ -25,7 +25,7 @@ function resultOf(values: Values): RecalculateResult {
 
 /** Cuts the result in the first step, as for a file. */
 export async function createRecalculation(
-  { surface: part, deviation, held, loaded, moved, cellSize }: RecalculateSpec, resultAround: () => Surface, start: (result: Surface) => RecalculationJob,
+  { surface: part, deviation, held, loaded, moved, pockets = [], cellSize }: RecalculateSpec, resultAround: () => Surface, start: (result: Surface) => RecalculationJob,
 ): Promise<RunningJob> {
   const cutter = await loadCutter();
   let job: RecalculationJob | undefined;
@@ -34,7 +34,7 @@ export async function createRecalculation(
       if (job) return job.step();
       const result = resultAround();
       if (result.triangles.length === 0) throw issue('bad-input', 'nothing of the result is dense enough yet: let it compute longer');
-      const { surface, kept, joined } = cutResult(cutter, { result, part, deviation, held, loaded, moved });
+      const { surface, kept, joined } = cutResult(cutter, { result, part, deviation, held, loaded, moved, pockets });
       if (!joined) throw issue('bad-input', 'the result does not join its loads with its supports yet: let it compute longer');
       // The cut may leave crumbs at the sides of the part, which no cell fits into.
       const bodies = kept.filter(({ volume }) => volume > cellSize ** 3);

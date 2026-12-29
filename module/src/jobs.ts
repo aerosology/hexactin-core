@@ -5,6 +5,7 @@ import {
   shownFrom, SYMMETRIES, type Block, type DesignState, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
   type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizePartSpec, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type SurfaceRepair, type Symmetry, type Vec3,
 } from '../../interface/protocol';
+import { upToPockets } from './pockets';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
 import { isStep, loadKernel, readStep } from './step-file';
@@ -53,13 +54,13 @@ const triple = ([x = NaN, y = NaN, z = NaN]: Float64Array): Vec3 => [x, y, z];
 const gridOf = (plan: GridPlan): GridSpec => ({ cells: triple(plan.grid_cells()), size: triple(plan.size()), origin: triple(plan.origin()) });
 
 const holesOf = (numbers: Float64Array): Hole[] =>
-  Array.from({ length: numbers.length / 15 }, (_, i) => {
-    const [axis = 0, x = NaN, y = NaN, z = NaN, radius = NaN, low = NaN, high = NaN, flatLow, flatHigh, ...rest] = numbers.subarray(15 * i);
-    const [wideLow = NaN, rimLow = NaN, wideHigh = NaN, rimHigh = NaN, coneLow, coneHigh] = rest;
+  Array.from({ length: numbers.length / 19 }, (_, i) => {
+    const [axis = 0, x = NaN, y = NaN, z = NaN, radius = NaN, low = NaN, high = NaN, flatLow, flatHigh, ...rest] = numbers.subarray(19 * i);
+    const [wideLow = NaN, rimLow = NaN, wideHigh = NaN, rimHigh = NaN, coneLow, coneHigh, sunkLow, sunkHigh, startLow = NaN, startHigh = NaN] = rest;
     return {
       axis: axis as Hole['axis'], center: [x, y, z], radius, ends: [low, high],
       flat: [flatLow === 1, flatHigh === 1], rims: [{ radius: wideLow, at: rimLow }, { radius: wideHigh, at: rimHigh }],
-      cones: [coneLow === 1, coneHigh === 1],
+      cones: [coneLow === 1, coneHigh === 1], sunk: [sunkLow === 1, sunkHigh === 1], whole: [startLow, startHigh],
     };
   });
 
@@ -210,7 +211,9 @@ function add(problem: PartProblem, condition: FaceCondition): void {
   else if (type === 'spring') problem.spring(triangles, Float64Array.from(condition.stiffness), condition.per === 'area');
   else if (type === 'bolt') problem.bolt(triangles, condition.head ?? undefined, ...condition.ends);
   else problem[type](triangles, condition.depth);
-  if (condition.type !== 'bolt' && condition.within) problem.within(Float64Array.from(condition.within.center), condition.within.radius);
+  const { within } = condition;
+  if (within && 'center' in within) problem.within(Float64Array.from(within.center), within.radius);
+  else if (within) problem.between(Float64Array.from(within.from), Float64Array.from(within.to));
 }
 
 /** For what does not depend on the grid. */
@@ -423,11 +426,11 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
   }
 
-  function findHoles(id: JobId, { surface, triangles }: JobSpec<'find-holes'>): RunningJob {
+  function findHoles(id: JobId, { surface, triangles, within }: JobSpec<'find-holes'>): RunningJob {
     let found: readonly Hole[] = [];
     return {
       step() {
-        found = holesOf(api.find_holes(id, surface.points, surface.triangles, triangles));
+        found = holesOf(api.find_holes(id, surface.points, surface.triangles, triangles, within && Float64Array.from(within.from), within && Float64Array.from(within.to)));
         return true;
       },
       progress: () => {
@@ -492,8 +495,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
   }
 
-  function surfaceAround(id: JobId, { grid, density, level }: Pick<JobSpec<'save-result'>, 'grid' | 'density' | 'level'>): Surface {
-    const around = new api.IsoSurface(id, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), density, level);
+  function surfaceAround(id: JobId, { grid, density, level, pockets = [], ofMesh = false }: Pick<JobSpec<'save-result'>, 'grid' | 'density' | 'level' | 'pockets' | 'ofMesh'>): Surface {
+    const around = new api.IsoSurface(id, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), pockets.length ? upToPockets(grid, density, pockets, ofMesh) : density, level);
     try {
       return { points: around.points(), triangles: around.triangles() };
     } finally {

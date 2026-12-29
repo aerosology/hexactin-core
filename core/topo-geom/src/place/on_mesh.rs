@@ -1,13 +1,17 @@
 use super::shape::Shape;
 use super::tree::Tree;
 use super::zone::{ROUNDING, distance};
-use super::{Acts, Bolts, Checked, FaceCondition, On, Per, acts, add_contacts, all_void, area, held};
-use crate::memory::{CHUNK, make_room, numbered, room_for};
+use super::{
+    Acts, Body, Checked, FaceCondition, On, Per, Seat, Sunk, acts, add_contacts, all_void, area, bolts, check_floor,
+    held, pockets,
+};
+use crate::memory::{CHUNK, make_room, numbered, push, room_for};
 use crate::mesh::{key, measure, side_of, sides};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use crate::weld::join;
 use crate::{Surface, Volume};
+use std::collections::BTreeSet;
 use topo_core::discretization::{CellKind, Mesh};
 use topo_core::job::{Context, JobError, try_vec};
 use topo_core::math;
@@ -16,7 +20,8 @@ use topo_core::problem::{FaceSpring, Material, PAIRS, Problem, Turning, Zone};
 
 /// Puts conditions on the faces of a part onto its own mesh. Where a condition has one triangle of a side of a cell,
 /// the whole side counts, except for bolts. Supports and springs go to the nodes. A zone has the cells that touch its
-/// faces, and those whose center is at most its depth away. A spot is met exactly instead.
+/// faces, and those whose center is at most its depth away. A spot is met exactly instead. A head inside a hole sits on
+/// the sides of cells that its pocket, whole cells as well, leaves there.
 ///
 /// With `folded`, zones count for their images as well, and no load goes there into a void one.
 ///
@@ -41,12 +46,21 @@ pub fn place_on_mesh(
     for one in &conditions {
         own.add_zone(&shape, one, &mut problem.zones, cx)?;
     }
+    let bolts = bolts(surface, &shape, &conditions, cx)?;
+    let pockets = pockets(&bolts);
+    for pocket in &pockets {
+        for (cell, zone) in problem.zones.iter_mut().enumerate() {
+            if pocket.has(own.center(cell)) {
+                *zone = Zone::Void;
+            }
+        }
+    }
     if let Some(folded) = folded {
         folded.join_zones(&mut problem.zones)?;
     }
     let zones = problem.zones.clone();
     let is_void = |cell: u32| zones[cell as usize] == Zone::Void;
-    for (n, one) in conditions.iter().enumerate() {
+    for (n, (one, bolts)) in conditions.iter().zip(&bolts).enumerate() {
         let before = (problem.face_springs.len(), problem.contacts.len());
         let Checked {
             condition,
@@ -126,13 +140,23 @@ pub fn place_on_mesh(
                 };
                 all_acts.set(n, On::Nodes(weights.iter().map(each).collect()));
             }
-            FaceCondition::Bolt { head, ends, .. } => {
-                let bolts = Bolts::new(surface, &shape, triangles, *head, *ends, place, cx)?;
+            FaceCondition::Bolt { .. } => {
+                let bolts = bolts.as_ref().expect("every bolt was found above");
                 for (pieces, stiffness) in &bolts.bands {
                     own.add_springs(&shape, pieces, *stiffness, &mut problem)?;
                 }
-                for (pieces, stiffness, push) in &bolts.rings {
-                    add_contacts(&mut problem, own.springs(&shape, pieces, *stiffness)?, *push)?;
+                for head in &bolts.heads {
+                    let springs = match &head.on {
+                        Seat::OnFaces(pieces) => own.springs(&shape, pieces, head.stiffness)?,
+                        Seat::Sunk(sunk) => {
+                            let [all, left] = [std::slice::from_ref(&sunk.pocket), &pockets]
+                                .map(|emptied| own.springs_under(sunk, emptied, head.stiffness, cx));
+                            let left = left?;
+                            check_floor(&all?, &left, place)?;
+                            left
+                        }
+                    };
+                    add_contacts(&mut problem, springs, head.push)?;
                 }
             }
             FaceCondition::Force { force, per, aim, .. } => {
@@ -431,6 +455,62 @@ impl<'a> OwnMesh<'a> {
         Ok(springs)
     }
 
+    /// One spring for each cell behind the floor of a pocket that is not `emptied`, over its sides to cells of the pocket.
+    fn springs_under(
+        &self,
+        sunk: &Sunk,
+        emptied: &[Body],
+        stiffness: [f64; 3],
+        cx: &Context<'_>,
+    ) -> Result<Vec<FaceSpring>, JobError> {
+        let kinds = &self.volume.mesh.kinds;
+        let is_taken = |cell: usize| sunk.pocket.has(self.center(cell));
+        let mut open = BTreeSet::new();
+        for (cell, kind) in kinds.iter().enumerate() {
+            if cell % CHUNK == 0 {
+                cx.check_cancelled()?;
+            }
+            if is_taken(cell) {
+                let nodes = self.cell(cell);
+                open.extend(sides(*kind).iter().map(|s| key(&side_of(nodes, s))));
+            }
+        }
+        let mut springs = vec![];
+        for (cell, kind) in kinds.iter().enumerate() {
+            if cell % CHUNK == 0 {
+                cx.check_cancelled()?;
+            }
+            let nodes = self.cell(cell);
+            if open.is_empty()
+                || sunk.is_beyond(self.center(cell)[sunk.axis])
+                || emptied.iter().any(|e| e.has(self.center(cell)))
+            {
+                continue;
+            }
+            // By the corners of the cell
+            let mut weights = [0.0; 8];
+            for corners in sides(*kind).iter().filter(|s| open.contains(&key(&side_of(nodes, s)))) {
+                let side = Side {
+                    corners: std::array::from_fn(|i| nodes[corners[i % corners.len()]]),
+                    count: corners.len(),
+                    cell: cell as u32,
+                };
+                // Only what of it lies across the axis carries the head.
+                let along = side.across(&self.volume.mesh)[sunk.axis] * if sunk.is_up() { 1.0 } else { -1.0 };
+                if along > 0.0 {
+                    for (corner, weight) in corners.iter().zip(side.weights(&self.volume.mesh)) {
+                        weights[*corner] += along * weight;
+                    }
+                }
+            }
+            if weights.iter().any(|w| *w > 0.0) {
+                let shape = PAIRS.map(|(i, j)| if i == j { weights[i] } else { 0.0 });
+                push(&mut springs, FaceSpring { cell, shape, stiffness })?;
+            }
+        }
+        Ok(springs)
+    }
+
     /// The sides that have one of these triangles of the shape, each once, in the order of the mesh.
     fn sides(&self, shape: &Shape, triangles: &[u32]) -> Result<Vec<Side>, JobError> {
         let mut found: Vec<(u32, usize)> = room_for(triangles.len())?;
@@ -476,6 +556,18 @@ pub fn nodes_of<'a>(nodes: &'a [u32], start: &[u32], cell: usize) -> &'a [u32] {
 impl Side {
     fn nodes(&self) -> &[u32] {
         &self.corners[..self.count]
+    }
+
+    /// Its mean direction out of the cell, of length 1 or shorter
+    fn across(&self, mesh: &Mesh) -> Vec3 {
+        let p = self.corners.map(|n| mesh.points[n as usize]);
+        // For a triangle the last corner is the first again.
+        let twice = if self.count == 3 {
+            cross(sub(p[1], p[0]), sub(p[2], p[0]))
+        } else {
+            cross(sub(p[2], p[0]), sub(p[3], p[1]))
+        };
+        scale(twice, 1.0 / length(twice))
     }
 
     /// The integral of the shape function of each node over the side; for a triangle the last is no node's. Four Gauss

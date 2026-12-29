@@ -3,6 +3,7 @@
 
 mod acts;
 mod bolt;
+mod bolts;
 mod clip;
 mod cubes;
 mod groups;
@@ -25,20 +26,21 @@ use acts::On;
 pub(crate) use acts::Solved;
 pub use acts::{Acts, Effect};
 pub use bolt::{Hole, holes};
+use bolts::{Seat, Sunk, add_contacts, bolts, check_floor, pockets};
 pub use cubes::cubes;
 use groups::Groups;
 pub use on_mesh::place_on_mesh;
 pub use sampling::{Sampling, mesh_size, sampling_grid, sampling_layer};
 use shape::{Layers, Shape};
 pub use spot::Spot;
-use spread::Spread;
+use spread::{Cell, Spread};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub(crate) use symmetry::is_mirrored;
 pub use symmetry::{Allowed, images, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns};
 use topo_core::discretization::{Grid, number, place as place_of};
 use topo_core::job::{Context, JobError, try_vec};
 use topo_core::pool::Parts;
-use topo_core::problem::{Aim, Contact, FaceSpring, Material, PAIRS, Problem, Turning, Zone};
+use topo_core::problem::{Aim, FaceSpring, Material, PAIRS, Problem, Turning, Zone};
 use topo_core::symmetry::{Symmetry, Turn};
 pub use zone::Body;
 
@@ -100,7 +102,9 @@ pub enum FaceCondition {
     },
     /// The cells of the part with their center in the body, wherever it lies. The last zone on a cell counts.
     ZoneIn { body: Body, zone: Zone },
-    /// Any other on triangles but a bolt, on what lies in the spot only. Refused if it has nothing of the triangles.
+    /// Any other on triangles, on what lies in the spot only. Refused if it has nothing of the triangles. A bolt takes a
+    /// [`Spot::Stretch`] of its hole only. Where that ends inside the hole, a head or nut sits in a pocket as wide as
+    /// itself, which stays empty up to the end of the hole, whatever the zones say.
     Within { spot: Spot, condition: Box<Self> },
 }
 
@@ -277,15 +281,13 @@ pub fn place(
     let mut problem = Problem::new(material, grid.cell_count(), nodes)?;
     let spread = Spread::new(grid, &inside, cx);
     let mut acts = Acts::new(material.young, &conditions, &shape);
-    for (n, one) in conditions.iter().enumerate() {
+    let bolts = bolts(surface, &shape, &conditions, cx)?;
+    let pockets = pockets(&bolts);
+    let is_emptied = |cell| pockets.iter().any(|pocket| pocket.has(center_of(grid, cell)));
+    for (n, (one, bolts)) in conditions.iter().zip(&bolts).enumerate() {
         let before = (problem.face_springs.len(), problem.contacts.len());
         cx.check_cancelled()?;
-        let Checked {
-            condition,
-            triangles,
-            place,
-            ..
-        } = one;
+        let Checked { condition, place, .. } = one;
         match condition {
             FaceCondition::Fixed { components, .. } => {
                 let corners = one.corners(&shape);
@@ -297,17 +299,33 @@ pub fn place(
                 let corners = one.corners(&shape);
                 add_springs(&spread, corners, place, stiffness, &mut problem.face_springs)?;
             }
-            FaceCondition::Bolt { head, ends, .. } => {
-                let bolts = Bolts::new(surface, &shape, triangles, *head, *ends, place, cx)?;
+            FaceCondition::Bolt { .. } => {
+                let bolts = bolts.as_ref().expect("every bolt was found above");
                 for (pieces, stiffness) in &bolts.bands {
                     let corners = pieces.iter().map(|(_, corners)| *corners);
                     add_springs(&spread, corners, place, *stiffness, &mut problem.face_springs)?;
                 }
-                for (pieces, stiffness, push) in &bolts.rings {
-                    let corners = pieces.iter().map(|(_, corners)| *corners);
+                for head in &bolts.heads {
                     let mut springs = vec![];
-                    add_springs(&spread, corners, place, *stiffness, &mut springs)?;
-                    add_contacts(&mut problem, springs, *push)?;
+                    match &head.on {
+                        Seat::OnFaces(pieces) => {
+                            let corners = pieces.iter().map(|(_, corners)| *corners);
+                            add_springs(&spread, corners, place, head.stiffness, &mut springs)?;
+                        }
+                        Seat::Sunk(sunk) => {
+                            let corners = sunk.floor.iter().copied();
+                            let home = |p| Ok(under_pocket(&spread, sunk, p));
+                            let mut all = vec![];
+                            add_springs_on(&spread, corners.clone(), &home, head.stiffness, &mut all)?;
+                            let left = |p| {
+                                let cell = under_pocket(&spread, sunk, p);
+                                Ok(cell.filter(|c| !is_emptied(number(grid.cells, *c))))
+                            };
+                            add_springs_on(&spread, corners, &left, head.stiffness, &mut springs)?;
+                            check_floor(&all, &springs, place)?;
+                        }
+                    }
+                    add_contacts(&mut problem, springs, head.push)?;
                 }
             }
             // They need to know what is held.
@@ -346,6 +364,13 @@ pub fn place(
             }
         }
         acts.add_new_springs(n, &problem, before, |cell| acts::corners_of(grid, cell))?;
+    }
+    if !pockets.is_empty() {
+        for (cell, zone) in problem.zones.iter_mut().enumerate() {
+            if in_part(&inside[cell]) && is_emptied(cell) {
+                *zone = Zone::Void;
+            }
+        }
     }
     if let Some(symmetry) = symmetry {
         symmetry.join_zones(grid, &mut problem.zones)?;
@@ -398,59 +423,22 @@ fn held(components: [bool; 3]) -> [f64; 3] {
 /// Each with the number of its triangle in the [`Shape`].
 type Pieces = Vec<(u32, [Vec3; 3])>;
 
-struct Bolts {
-    bands: Vec<(Pieces, [f64; 3])>,
-    /// Heads and nuts, with their stiffness and the direction in which the part pushes on them.
-    rings: Vec<(Pieces, [f64; 3], [f64; 3])>,
-}
-
-impl Bolts {
-    fn new(
-        surface: &Surface,
-        shape: &Shape,
-        triangles: &[u32],
-        head: Option<f64>,
-        ends: [bool; 2],
-        place: &str,
-        cx: &Context<'_>,
-    ) -> Result<Self, JobError> {
-        let named = |e| match e {
-            JobError::BadInput(what) => JobError::BadInput(format!("{place}: {what}")),
-            other => other,
-        };
-        let (mut bands, mut rings) = (vec![], vec![]);
-        for drilled in bolt::drilled(surface, shape, triangles, cx).map_err(named)? {
-            let hole = &drilled.hole;
-            if !(0..2).any(|end| ends[end] && hole.has_seat(end)) {
-                return Err(named(bolt::no_seat(hole)));
-            }
-            bands.push((drilled.band(shape)?, held([0, 1, 2].map(|d| d != hole.axis))));
-            for end in (0..2).filter(|end| ends[*end] && hole.has_seat(*end)) {
-                let mut push = [0.0; 3];
-                push[hole.axis] = if end == 0 { -1.0 } else { 1.0 };
-                let ring = drilled.ring(shape, end, head).map_err(named)?;
-                rings.push((ring, held([0, 1, 2].map(|d| d == hole.axis)), push));
-            }
-        }
-        Ok(Self { bands, rings })
+/// The cell behind the floor of a pocket at `p`, the last one along the axis with its center not in the height of the
+/// pocket; `None` where the part has nothing there. In numbers of cells.
+fn under_pocket(spread: &Spread<'_>, sunk: &Sunk, p: Vec3) -> Option<Cell> {
+    let Grid { cells, size, origin } = *spread.grid;
+    if !(0..3).all(|d| d == sunk.axis || (0.0..=cells[d] as f64).contains(&p[d])) {
+        return None;
     }
+    let mut cell = [0, 1, 2].map(|d| (p[d].max(0.0) as usize).min(cells[d] - 1));
+    let center = |k: usize| origin[sunk.axis] + (k as f64 + 0.5) * size[sunk.axis];
+    let k = &mut cell[sunk.axis];
+    if sunk.is_beyond(center(*k)) {
+        *k = if sunk.is_up() { k.checked_sub(1)? } else { *k + 1 };
+    }
+    (cell[sunk.axis] < cells[sunk.axis] && carries(&spread.inside[number(cells, cell)])).then_some(cell)
 }
 
-/// Contacts with the mean displacement of each piece only. The mean decides whether a piece holds, so nothing else may
-/// carry a force: otherwise the search for those that hold might not end.
-fn add_contacts(problem: &mut Problem, springs: Vec<FaceSpring>, push: [f64; 3]) -> Result<(), JobError> {
-    make_room(&mut problem.contacts, springs.len())?;
-    let contacts = springs.into_iter().map(|mut spring| {
-        let weights = spring.matrix().map(|row| row.iter().sum::<f64>());
-        let area: f64 = weights.iter().sum();
-        spring.shape = PAIRS.map(|(i, j)| weights[i] * weights[j] / area);
-        Contact { spring, push }
-    });
-    problem.contacts.extend(contacts);
-    Ok(())
-}
-
-/// One for every cell the condition reaches, in the order of the cells.
 fn add_springs(
     spread: &Spread<'_>,
     triangles: impl Iterator<Item = [Vec3; 3]> + Clone,
@@ -458,13 +446,24 @@ fn add_springs(
     stiffness: [f64; 3],
     springs: &mut Vec<FaceSpring>,
 ) -> Result<(), JobError> {
+    let home = |p| spread.home(p, place).map(Some);
+    add_springs_on(spread, triangles, &home, stiffness, springs)
+}
+
+/// One for every cell that `home` gives, in the order of the cells.
+fn add_springs_on(
+    spread: &Spread<'_>,
+    triangles: impl Iterator<Item = [Vec3; 3]> + Clone,
+    home: &spread::Home<'_>,
+    stiffness: [f64; 3],
+    springs: &mut Vec<FaceSpring>,
+) -> Result<(), JobError> {
     const NONE: u32 = u32::MAX;
-    let home = |cell, _| Ok(cell);
     // The number of the spring of every cell. Found first, so that the list of the large springs needs no more memory
     // than in the end.
     let mut at = try_vec(NONE, spread.inside.len())?;
     let mut reached = 0;
-    spread.over(triangles.clone(), place, &home, &mut |cell, _, _| {
+    spread.over(triangles.clone(), home, &mut |cell, _, _| {
         let at = &mut at[number(spread.grid.cells, cell)];
         reached += usize::from(*at == NONE);
         *at = 0;
@@ -476,7 +475,7 @@ fn add_springs(
         let shape = [0.0; 36];
         springs.push(FaceSpring { cell, shape, stiffness });
     }
-    spread.over(triangles, place, &home, &mut |cell, weights, area| {
+    spread.over(triangles, home, &mut |cell, weights, area| {
         let at = at[number(spread.grid.cells, cell)];
         for ((i, j), entry) in PAIRS.into_iter().zip(&mut springs[at as usize].shape) {
             *entry += area * weights[i] * weights[j];
@@ -569,8 +568,9 @@ fn add_loads(
     for (to, output) in [(&mut problem.load, false), (&mut problem.output, true)] {
         for (n, one, load, per) in loads(output) {
             let Checked { condition, place, .. } = one;
-            let carrier = |cell, p| {
-                groups.carrier(cell, p).or_else(|axis| {
+            let carrier = |p| {
+                let carrier = groups.carrier(spread.home(p, place)?, p);
+                carrier.map(Some).or_else(|axis| {
                     bad(format!(
                         "{place} acts on a body that nothing holds in the {axis} direction: add a support to it"
                     ))
@@ -578,7 +578,7 @@ fn add_loads(
             };
             let is_void = |cell| problem.zones[number(grid.cells, cell)] == Zone::Void;
             let (mut left, mut lost) = (0.0, false);
-            spread.over(one.corners(shape), place, &carrier, &mut |cell, _, area| {
+            spread.over(one.corners(shape), &carrier, &mut |cell, _, area| {
                 if is_void(cell) {
                     lost = true;
                 } else {
@@ -594,7 +594,7 @@ fn add_loads(
                 _ => one.share(shape, per),
             };
             let each = |visit: &mut dyn FnMut(usize, f64)| {
-                spread.over(one.corners(shape), place, &carrier, &mut |cell, weights, area| {
+                spread.over(one.corners(shape), &carrier, &mut |cell, weights, area| {
                     if is_void(cell) {
                         return Ok(());
                     }
@@ -758,14 +758,9 @@ impl<'a> Checked<'a> {
                 FaceCondition::ZoneIn { .. } => unreachable!("has no faces and is done"),
             };
             let place = format!("condition {} ({what})", number + 1);
-            let wrong = wrong.or(spot.and_then(|Spot { center, radius }| {
-                if matches!(condition, FaceCondition::Bolt { .. }) {
-                    Some("a bolt needs the whole wall of its hole")
-                } else if !center.iter().all(|x| x.is_finite()) || !(good(&radius) && radius > 0.0) {
-                    Some("a circle needs a center and a positive radius")
-                } else {
-                    None
-                }
+            let wrong = wrong.or(spot.and_then(|spot| match (condition, spot) {
+                (FaceCondition::Bolt { .. }, Spot::Ball { .. }) => Some("a bolt needs the wall of its hole all around"),
+                _ => spot.fault(),
             }));
             if let Some(wrong) = wrong {
                 return bad(format!("{place}: {wrong}"));
@@ -793,7 +788,7 @@ impl<'a> Checked<'a> {
             if let Some((_, pieces)) = &spot
                 && !area(pieces.iter().map(|(_, corners)| *corners)).is_normal()
             {
-                return bad(format!("{place}: its circle does not reach its faces"));
+                return bad(format!("{place}: its circle or stretch does not reach its faces"));
             }
             Ok(Self {
                 condition,

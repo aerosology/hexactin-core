@@ -2,6 +2,7 @@
 //! place.
 
 use super::shape::Shape;
+use super::{Body, Spot};
 use crate::Surface;
 use crate::memory::push;
 use crate::scan::bad;
@@ -18,7 +19,12 @@ pub struct Hole {
     /// Halfway between both ends.
     pub center: [f64; 3],
     pub radius: f64,
+    /// Of the stretch that the bolt has, without one of the whole wall.
     pub ends: [f64; 2],
+    /// Those of the whole wall, at an end that is `sunk` with its chamfer or countersink.
+    pub wall: [f64; 2],
+    /// Whether an end lies inside the hole. A head there sits on the bottom of a [`pocket`](Self::pocket).
+    pub sunk: [bool; 2],
     /// The radius and the place along the axis where the hole is widest at each end, by a chamfer, a countersink or a
     /// rounded edge. Without one, its own radius and its end.
     pub rims: [[f64; 2]; 2],
@@ -36,7 +42,7 @@ impl Hole {
 
     /// Without a diameter a head is twice as wide as its hole, and wider than a rounded edge; one that is sunk is as
     /// wide as the countersink.
-    fn head_radius(&self, end: usize) -> f64 {
+    fn suggested(&self, end: usize) -> f64 {
         let rim = self.rims[end][0];
         let sunk = rim > SUNK * self.radius * (1.0 + ROUNDING) || !self.flat[end];
         if self.cones[end] && sunk {
@@ -45,9 +51,30 @@ impl Hole {
             (HEAD * self.radius).max(WIDER * rim)
         }
     }
+
+    pub fn head_radius(&self, end: usize, head: Option<f64>) -> f64 {
+        head.map_or_else(|| self.suggested(end), |d| 0.5 * d)
+    }
+
+    /// The room for a head this wide at an end inside the hole: from there out, as far as the wall goes.
+    pub fn pocket(&self, end: usize, radius: f64) -> Body {
+        let [from, to] = [self.ends[end], self.wall[end]].map(|x| {
+            let mut p = self.center;
+            p[self.axis] = x;
+            p
+        });
+        Body::Cylinder { from, to, radius }
+    }
 }
 
 type Corners = [Vec3; 3];
+
+pub enum Ring {
+    /// Pieces of triangles of the shape, each with the number of its triangle.
+    OnFaces(Vec<(u32, Corners)>),
+    /// Triangles in the plane across the axis, at an end inside the hole.
+    Sunk(Vec<Corners>),
+}
 
 pub struct Drilled {
     pub hole: Hole,
@@ -85,6 +112,7 @@ pub fn drilled(
     surface: &Surface,
     shape: &Shape,
     triangles: &[u32],
+    stretch: Option<&Spot>,
     cx: &Context<'_>,
 ) -> Result<Vec<Drilled>, JobError> {
     const NONE: u32 = u32::MAX;
@@ -120,7 +148,11 @@ pub fn drilled(
     }
     for wall in walls {
         cx.check_cancelled()?;
-        let hole = fit(shape, &wall)?;
+        let corners = reached(shape, &wall, stretch);
+        if corners.is_empty() {
+            continue;
+        }
+        let hole = fit(shape, &wall, &corners, stretch)?;
         let mut drilled = Drilled {
             hole,
             wall,
@@ -143,9 +175,28 @@ pub fn drilled(
         };
         for end in 0..2 {
             cx.check_cancelled()?;
-            points.widen(&mut drilled, end);
+            if hole.sunk[end] {
+                // The pocket has to be open to the outside of a chamfer or countersink.
+                let mut whole = Drilled {
+                    hole: Hole {
+                        ends: hole.wall,
+                        rims: hole.wall.map(|at| [hole.radius, at]),
+                        ..hole
+                    },
+                    wall: drilled.wall.clone(),
+                    widening: [vec![], vec![]],
+                };
+                points.widen(&mut whole, end);
+                drilled.hole.wall[end] = whole.hole.rims[end][1];
+                drilled.hole.flat[end] = !points.is_closed(&whole.hole, end);
+            } else {
+                points.widen(&mut drilled, end);
+            }
         }
         push(&mut holes, drilled)?;
+    }
+    if holes.is_empty() {
+        return bad("its stretch has nothing of the hole");
     }
     Ok(holes)
 }
@@ -257,6 +308,29 @@ impl Around<'_> {
         drilled.hole.flat[end] = twice > LEAST_RING * hole.radius * hole.radius;
     }
 
+    /// Whether faces that lead inward from the edge of this end close the hole or make it narrower, so that no head gets
+    /// in there.
+    fn is_closed(&self, hole: &Hole, end: usize) -> bool {
+        let [radius, at] = hole.rims[end];
+        let near = 10.0 * ROUNDING * hole.radius;
+        let points = self.triangles.iter().map(|(p, _)| *p);
+        let rim: BTreeSet<u32> = points
+            .filter(|p| {
+                let p = self.surface.points[*p as usize];
+                (p[hole.axis] - at).abs() <= near && hole.off_axis(p) <= radius + near
+            })
+            .collect();
+        let along = |t: u32| normal(self.shape.triangles[t as usize])[hole.axis] * if end == 0 { 1.0 } else { -1.0 };
+        let inward = self.grow(&rim, |t| {
+            let corners = self.shape.triangles[t as usize];
+            // The wall itself may lean a little, but it does not get closer to the axis.
+            along(t) > SLIGHT * length(normal(corners))
+                && corners.iter().all(|p| hole.off_axis(*p) <= radius + near)
+                && corners.iter().any(|p| hole.off_axis(*p) < radius - near)
+        });
+        inward.into_iter().map(along).sum::<f64>() > LEAST_RING * hole.radius * hole.radius
+    }
+
     /// The sides that no other of these triangles shares, in the direction of their triangle.
     fn open(&self, triangles: &BTreeSet<u32>) -> Vec<(u32, u32)> {
         let sides = |t: &u32| {
@@ -296,23 +370,95 @@ impl Around<'_> {
     }
 }
 
+impl Hole {
+    /// The bottom of the [`pocket`](Self::pocket) for a head this wide.
+    fn floor(&self, end: usize, radius: f64) -> Vec<Corners> {
+        let [u, v] = [(self.axis + 1) % 3, (self.axis + 2) % 3];
+        // As a polygon with the area of the circle
+        let place = |[x, y]: [f64; 2], radius: f64| {
+            let mut p = self.center;
+            p[self.axis] = self.ends[end];
+            p[u] += CORNER * radius * x;
+            p[v] += CORNER * radius * y;
+            p
+        };
+        let mut side = [1.0, 0.0];
+        let mut all = Vec::with_capacity(2 * SIDES);
+        for _ in 0..SIDES {
+            let next = [
+                side[0] * TURN[0] - side[1] * TURN[1],
+                side[0] * TURN[1] + side[1] * TURN[0],
+            ];
+            let [a, b] = [side, next].map(|s| place(s, self.radius));
+            let [c, d] = [side, next].map(|s| place(s, radius));
+            all.extend([[a, c, d], [a, d, b]]);
+            side = next;
+        }
+        all
+    }
+}
+
 fn normal([a, b, c]: Corners) -> Vec3 {
     cross(sub(b, a), sub(c, a))
 }
 
-fn fit(shape: &Shape, wall: &[u32]) -> Result<Hole, JobError> {
+/// The triangles that a stretch has something of.
+fn reached(shape: &Shape, wall: &[u32], stretch: Option<&Spot>) -> Vec<Corners> {
+    let mut all: Vec<Corners> = wall.iter().map(|t| shape.triangles[*t as usize]).collect();
+    if let Some(Spot::Stretch { from, to }) = stretch {
+        let way = sub(*to, *from);
+        let long = length(way);
+        let at = |p: &Vec3| dot(sub(*p, *from), way) / long;
+        let ends = |t: &Corners| {
+            t.iter()
+                .map(at)
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], x| [a.min(x), b.max(x)])
+        };
+        let [low, high] = all
+            .iter()
+            .map(ends)
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], [c, d]| {
+                [a.min(c), b.max(d)]
+            });
+        // One that only touches it is not part of it.
+        let least = ROUNDING * (high - low);
+        all.retain(|t| {
+            let [low, high] = ends(t);
+            high > least && low < long - least
+        });
+    }
+    all
+}
+
+/// The hole around a wall, of which only what the stretch has, `reached`, has to be whole and round.
+fn fit(shape: &Shape, wall: &[u32], reached: &[Corners], stretch: Option<&Spot>) -> Result<Hole, JobError> {
     let no_hole = || bad("its faces are not the whole wall of a round hole along x, y or z");
-    let corners = || wall.iter().map(|t| shape.triangles[*t as usize]);
-    let twice: f64 = corners().map(|t| length(normal(t))).sum();
-    let along = [0, 1, 2].map(|d| corners().map(|t| normal(t)[d].abs()).sum::<f64>());
+    let all = || wall.iter().map(|t| shape.triangles[*t as usize]);
+    let twice: f64 = all().map(|t| length(normal(t))).sum();
+    let along = [0, 1, 2].map(|d| all().map(|t| normal(t)[d].abs()).sum::<f64>());
     let axis = (0..3).fold(0, |a, d| if along[d] < along[a] { d } else { a });
     // Triangles between points on a cylinder may be tilted a little. Where the points lie is checked exactly below.
     if along[axis] > 0.1 * twice {
         return no_hole();
     }
     let [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+    let mut whole_wall = [f64::INFINITY, f64::NEG_INFINITY];
+    for p in all().flatten() {
+        whole_wall = [whole_wall[0].min(p[axis]), whole_wall[1].max(p[axis])];
+    }
+    let cut = match stretch {
+        Some(Spot::Stretch { from, to }) => {
+            let across = [u, v].map(|d| (to[d] - from[d]).abs());
+            if across[0].max(across[1]) > SLIGHT * (to[axis] - from[axis]).abs() {
+                return bad("its stretch has to lie along the hole");
+            }
+            [from[axis].min(to[axis]), from[axis].max(to[axis])]
+        }
+        _ => whole_wall,
+    };
+    let corners = || reached.iter().copied();
     let points = || corners().flatten();
-    let count = 3.0 * wall.len() as f64;
+    let count = 3.0 * reached.len() as f64;
     let mean = scale(points().fold([0.0; 3], add), 1.0 / count);
 
     // The circle x² + y² = 2ax + 2by + c with the least error, around the mean of the points: there the sums of x and y
@@ -338,16 +484,18 @@ fn fit(shape: &Shape, wall: &[u32]) -> Result<Hole, JobError> {
         0.5 * (ys * xx - xs * xy) / determinant,
     );
     let radius = (square / count + a * a + b * b).sqrt();
-    let mut ends = [f64::INFINITY, f64::NEG_INFINITY];
     let mut center = mean;
     (center[u], center[v]) = (mean[u] + a, mean[v] + b);
     for p in points() {
-        ends = [ends[0].min(p[axis]), ends[1].max(p[axis])];
         let from = [p[u] - center[u], p[v] - center[v]];
         if ((from[0] * from[0] + from[1] * from[1]).sqrt() / radius - 1.0).abs() > 10.0 * ROUNDING {
             return no_hole();
         }
     }
+    // An end as good as at that of the hole is there.
+    let near = 10.0 * ROUNDING * radius;
+    let sunk = [cut[0] > whole_wall[0] + near, cut[1] < whole_wall[1] - near];
+    let ends = [0, 1].map(|end| if sunk[end] { cut[end] } else { whole_wall[end] });
     center[axis] = 0.5 * (ends[0] + ends[1]);
     // The wall of a hole faces its axis.
     let faces_axis = |t: Corners| {
@@ -357,6 +505,15 @@ fn fit(shape: &Shape, wall: &[u32]) -> Result<Hole, JobError> {
     };
     // A polygon with eight sides has 97.4 % of the circle, one with six 95.5 %: that is a hole for a key.
     let whole = 2.0 * PI * radius * (ends[1] - ends[0]);
+    let twice = if sunk == [false; 2] {
+        twice
+    } else {
+        let there = |t: Corners| {
+            let piece = cut_at(&cut_at(&t, axis, ends[0], 1.0), axis, ends[1], -1.0);
+            fan(&piece).map(|t| length(normal(t))).sum::<f64>()
+        };
+        corners().map(there).sum()
+    };
     if !corners().all(faces_axis) || 0.5 * twice < 0.97 * whole {
         return no_hole();
     }
@@ -365,8 +522,10 @@ fn fit(shape: &Shape, wall: &[u32]) -> Result<Hole, JobError> {
         center,
         radius,
         ends,
+        wall: whole_wall,
+        sunk,
         rims: ends.map(|end| [radius, end]),
-        flat: [false; 2],
+        flat: sunk,
         cones: [false; 2],
     })
 }
@@ -410,6 +569,8 @@ pub const SIDES: usize = 96;
 /// Cosine and sine of the angle between two sides, as numbers because these functions differ between machines.
 pub const TURN: [f64; 2] = [0.997_858_923_238_603_5, 0.065_403_129_230_143_07];
 pub const APOTHEM: f64 = 0.999_821_484_552_400_6;
+/// The distance of a corner of that polygon from its center, by the radius of the circle: `APOTHEM` / cos(π / `SIDES`).
+const CORNER: f64 = 1.000_357_088_265_564_4;
 
 /// What is left of a convex polygon where `inside`, which must be linear, is not below 0.
 pub fn cut(corners: &[Vec3], inside: impl Fn(Vec3) -> f64) -> Vec<Vec3> {
@@ -427,21 +588,28 @@ pub fn cut(corners: &[Vec3], inside: impl Fn(Vec3) -> f64) -> Vec<Vec3> {
     if out.len() < 3 { vec![] } else { out }
 }
 
+/// What is left of a convex polygon above (`side` 1) or below (-1) this place along an axis.
+fn cut_at(corners: &[Vec3], axis: usize, at: f64, side: f64) -> Vec<Vec3> {
+    cut(corners, |p| side * (p[axis] - at))
+}
+
 pub fn fan(corners: &[Vec3]) -> impl Iterator<Item = Corners> + '_ {
     (2..corners.len()).map(move |i| [corners[0], corners[i - 1], corners[i]])
 }
 
 impl Drilled {
     /// Where a head of this diameter pushes at one end: on what lies flat at the height of the rim, or in the
-    /// countersink if it is not wider than that. Pieces of triangles of the shape, each with the number of its
-    /// triangle.
-    pub fn ring(&self, shape: &Shape, end: usize, head: Option<f64>) -> Result<Vec<(u32, Corners)>, JobError> {
+    /// countersink if it is not wider than that.
+    pub fn ring(&self, shape: &Shape, end: usize, head: Option<f64>) -> Result<Ring, JobError> {
         let hole = &self.hole;
-        let radius = head.map_or(hole.head_radius(end), |d| 0.5 * d);
+        let radius = hole.head_radius(end, head);
         let widens = |to: f64| radius > to * (1.0 + ROUNDING);
         let rim = hole.rims[end][0];
         if !widens(hole.radius) || !hole.cones[end] && !widens(rim) {
             return bad("the head must be wider than the hole, also where its edge is rounded");
+        }
+        if hole.sunk[end] {
+            return Ok(Ring::Sunk(hole.floor(end, radius)));
         }
         let widening = &self.widening[end];
         let mut ring = vec![];
@@ -460,7 +628,7 @@ impl Drilled {
                 }
             }
         }
-        Ok(ring)
+        Ok(Ring::OnFaces(ring))
     }
 
     /// The band of the wall that is held across the axis, as pieces like those of a ring.
@@ -478,7 +646,13 @@ impl Drilled {
     }
 }
 
-pub fn holes(surface: &Surface, triangles: &[u32], cx: &Context<'_>) -> Result<Vec<Hole>, JobError> {
+/// `stretch`: of the holes, where a bolt has only that. Needs a [`Spot::Stretch`].
+pub fn holes(
+    surface: &Surface,
+    triangles: &[u32],
+    stretch: Option<&Spot>,
+    cx: &Context<'_>,
+) -> Result<Vec<Hole>, JobError> {
     let shape = Shape::new(surface, cx)?;
     let mut order = try_vec(0, shape.ids.len())?;
     for (at, id) in (0u32..).zip(&shape.ids) {
@@ -493,7 +667,7 @@ pub fn holes(surface: &Surface, triangles: &[u32], cx: &Context<'_>) -> Result<V
     }
     own.sort_unstable();
     own.dedup();
-    let found = drilled(surface, &shape, &own, cx)?;
+    let found = drilled(surface, &shape, &own, stretch, cx)?;
     if let Some(at) = found.iter().position(|d| !(d.hole.has_seat(0) || d.hole.has_seat(1))) {
         return Err(no_seat(&found[at].hole));
     }

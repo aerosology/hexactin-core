@@ -270,7 +270,7 @@ fn supports_and_springs_hold_exactly_the_load() {
 fn supports_on_circles_beside_held_nodes_add_up_as_well() {
     let conditions = |surface: &Surface| {
         let within = |condition, center| FaceCondition::Within {
-            spot: Spot { center, radius: 1.4 },
+            spot: Spot::Ball { center, radius: 1.4 },
             condition: Box::new(condition),
         };
         let end = || face(surface, 0, 1.0, |_| true);

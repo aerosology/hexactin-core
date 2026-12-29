@@ -109,7 +109,7 @@ fn same(p: [f64; 3]) -> [f64; 3] {
 }
 
 fn found(surface: &Surface, triangles: &[u32]) -> Result<Vec<Hole>, JobError> {
-    with(|cx| holes(surface, triangles, cx))
+    with(|cx| holes(surface, triangles, None, cx))
 }
 
 fn grid(surface: &Surface, cell: f64, by: f64) -> Grid {

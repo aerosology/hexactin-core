@@ -376,7 +376,14 @@ without two sides. Two ends of a missing bore are closed one by one, because not
 
 A **spot** (`place/spot.rs`) limits a condition to a ball around a point: each triangle is cut at the circle in its plane, and loads and springs are
 integrated over the pieces. So neither triangles nor cells change its size or place, and several conditions share a face. On an own mesh a held spot is
-a spring without give over its pieces, as for bolts, because nodes would hold more or less than the spot.
+a spring without give over its pieces, as for bolts, because nodes would hold more or less than the spot. A **stretch**, between two
+parallel planes, does the same for some of the depth of a hole.
+
+**A bolt with a stretch** (`place/bolts.rs`) has its band in the middle of the stretch. Where that ends inside the hole, the head sits in a pocket: a
+flat ring in that plane, integrated exactly in the cells next to it, below cells that stay void as their center lies in the pocket. On an own mesh the
+ring is made of the sides between emptied cells and the others, so it is off by up to a cell. A solid plate is as stiff as one with a real bore within
+3 % with 12 cells per radius of the hole. A saved or recalculated result gets the exact pocket (`module/src/pockets.ts`): the density next to it goes on
+into it first, as emptied cells end up to half a cell beside its floor. A head is refused if other pockets empty more than half of what lies under it.
 
 A **zone** lies behind faces or in a body of its own (`place/zone.rs`), a box or a cylinder, and has the cells with their center in it. Forces and
 outputs leave out what of their faces lies in front of a void cell: nothing would carry them there. With a symmetry the zones count for
@@ -413,6 +420,9 @@ a solid part:
    in a thousand points up to 0.9 cells away, such as the tip of an edge: `body_fitted` lets a few folds and lost tips pass, which here would be a
    wrong stress. Then the next size is tried, 7 % smaller, up to nine times. Refused meshes took most of the time, so a mesh that is not close after
    nine of its turns is given up, and one that leaves the surface in the last turns stays as it was before.
+   For the search for the hole of a bolt and the seats of its heads, the points of the surface beside them are moved exactly onto them, by less than
+   a third of a cell. The mesh itself stays: with its nodes moved, cells at the rim turned inside out. Where that is not enough for the bolt, the
+   next size is tried as well.
 3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
 4. For a look inside, stress and displacement are also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
 

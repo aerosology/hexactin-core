@@ -1,6 +1,7 @@
 import type { OcctKernel } from 'occt-wasm';
 import { issue } from './issue';
-import type { Surface } from '../../interface/protocol';
+import type { Pocket, Surface } from '../../interface/protocol';
+import { pocketInStep } from './pockets';
 import { tidy } from './result-tidy';
 import { bodiesOf, cross, minus, pointOf, type Body, type CutResult, type Point } from './result-mesh';
 
@@ -105,11 +106,12 @@ const VOLUME_OFF = 0.01;
  * Cuts with the original part, so that what is left of its faces stays exact. Each step may take seconds and yields how far the
  * work is.
  */
-export function* cutWithOriginal(kernel: OcctKernel, original: ArrayBuffer, { uncut, kept, loose }: CutResult): Generator<number, Shape> {
+export function* cutWithOriginal(kernel: OcctKernel, original: ArrayBuffer, { uncut, kept, loose }: CutResult, pockets: readonly Pocket[]): Generator<number, Shape> {
   const read = kernel.importStep(new TextDecoder().decode(original));
   // Bodies that touch or overlap were computed as one.
   const bodies = kernel.getSubShapes(read, 'solid');
-  const part = bodies.length > 1 ? kernel.fuseAll(bodies) : read;
+  const whole = bodies.length > 1 ? kernel.fuseAll(bodies) : read;
+  const part = pockets.length ? kernel.cutAll(whole, pockets.map((pocket) => pocketInStep(kernel, pocket))) : whole;
   yield 0.2;
   const result = kernel.fromBREP(brepOf(uncut, bodiesOf(uncut)));
   yield 0.35;
