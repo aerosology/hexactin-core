@@ -448,7 +448,7 @@ fn below_a_circle_on_a_tilted_face_a_zone_is_a_cylinder() {
             [cos * x + sin * y, cos * y - sin * x, z]
         };
         let top = where_all(&surface, |p| back(p)[2] > 9.99);
-        for [x, y, radius] in [[8.0, 6.0, 4.0], [10.0, 8.0, 2.0], [6.0, 12.0, 5.0]] {
+        for [x, y, radius] in [[8.0, 6.0, 4.0], [10.0, 8.0, 2.0], [6.0, 12.0, 5.0], [10.0, 9.0, 2.0]] {
             let spot = Spot::Ball {
                 center: placed([x, y, 10.0]),
                 radius: radius * unit,
@@ -471,6 +471,36 @@ fn below_a_circle_on_a_tilted_face_a_zone_is_a_cylinder() {
                 );
             }
         }
+    }
+}
+
+/// Single precision moves the corners of a part far from the origin by more, and its flats can be as narrow as that.
+#[test]
+fn far_from_the_origin_a_zone_loses_nothing() {
+    for (sides, away) in [(500, 1000.0), (360, 3000.0), (360, 10_000.0), (96, 100_000.0)] {
+        let hole = patch(sides, 100, |u, v| {
+            let angle = 2.0 * PI * (1.0 - u).fract();
+            [INNER * angle.cos() + away, INNER * angle.sin(), HEIGHT * v]
+        });
+        let block = block(1.0, sides);
+        let moved = |t: &[u32; 3]| {
+            t.map(|k| {
+                let [x, y, z] = block.points[k as usize];
+                [x + away, y, z]
+            })
+        };
+        let is_wall = |t: &[[f64; 3]; 3]| t.iter().all(|p| (p[0] - away).hypot(p[1]) < INNER + 1.0);
+        let others = block.triangles.iter().map(moved).filter(|t| !is_wall(t));
+        let surface = open("a.stl", &binary(&hole.into_iter().chain(others).collect::<Vec<_>>()))
+            .unwrap()
+            .surface;
+        let wall = where_all(&surface, |[x, y, _]| (x - away).hypot(y) < INNER + 1.0);
+        let [round, straight] =
+            [false, true].map(|is| solid(&surface, 0.35, zone(wall.clone(), 3.0, None, is)).0.len());
+        assert!(
+            round.abs_diff(straight) < round / 100,
+            "{sides} {away}: {straight} of {round}"
+        );
     }
 }
 

@@ -10,8 +10,9 @@ use topo_core::job::{Context, JobError};
 const SINGLE: f64 = 6e-8;
 
 /// Triangles side by side may lie that far apart, in such movements. Those half as flat are left out: their normals point
-/// anywhere.
+/// anywhere. It is less where that would leave out more than `LOST`, a share of the area: fine triangles far from the origin.
 const GAP: f64 = 200.0;
+const LOST: f64 = 0.01;
 
 /// Cosine of the angle between two normals up to which an edge stands for a curved surface.
 const SMOOTH: f64 = 0.5;
@@ -66,7 +67,19 @@ impl Straight {
         largest: f64,
         cx: &Context<'_>,
     ) -> Result<Self, JobError> {
-        let gap = GAP * SINGLE * largest;
+        let mut gap = GAP * SINGLE * largest;
+        let lost = |gap: f64| {
+            let (mut flat, mut all) = (0.0, 0.0);
+            for own in (0..count as u32).map(corners) {
+                let area = length(cross(sub(own[1], own[0]), sub(own[2], own[0])));
+                all += area;
+                flat += if height(own) <= 0.5 * gap { area } else { 0.0 };
+            }
+            flat / all
+        };
+        while gap > 2.0 * SINGLE * largest && lost(gap) > LOST {
+            gap *= 0.5;
+        }
         let is_flat = |t: u32| height(corners(t)) <= 0.5 * gap;
         let (mut ends, mut boxes, mut rim) = (vec![], vec![], vec![]);
         make_room(&mut ends, count)?;
@@ -91,33 +104,31 @@ impl Straight {
             let mut lean = LEAN;
             for i in 0..3 {
                 let (from, to) = (own[i], own[(i + 1) % 3]);
-                let (middle, along) = (scale(add(from, to), 0.5), unit(sub(to, from)));
+                let middle = scale(add(from, to), 0.5);
                 let out = scale(into(own, from, to), -1.0);
                 let beside = Cell::new(None);
                 tree.any_within(middle, gap, &|n| {
                     if n != t && !is_flat(n) {
-                        // One further back, or further along the side, is not across from it.
+                        // One further back is not across from it.
                         let (line, _) = line(middle, corners(n));
-                        let is_across = dot(line, out) < 0.1 * gap && dot(line, along).abs() < 0.1 * gap;
-                        if length(line) <= gap && is_across {
-                            beside.set(Some(n));
+                        let far = length(line);
+                        let is_closer = beside.get().is_none_or(|(_, least)| far < least);
+                        if far <= gap && is_closer && dot(line, out) < 0.1 * gap {
+                            beside.set(Some((n, far)));
                         }
                     }
                     f64::INFINITY
                 });
                 sides[i].out = out;
-                let Some(n) = beside.get() else {
+                let Some((n, _)) = beside.get() else {
                     push(&mut rim, [from, to])?;
                     continue;
                 };
                 let next = into(corners(n), from, to);
                 let (across, up) = (dot(next, out), dot(next, normal));
-                // By how much the file may have turned the two.
-                let unsure = 4.0 * SINGLE * largest * (1.0 / height(own) + 1.0 / height(corners(n)));
-                let is_level = across > 0.0 && up.abs() <= unsure;
-                sides[i].next = Some(if is_level { out } else { next });
-                sides[i].bulges = !is_level && up < 0.0 && across >= SMOOTH;
-                if !is_level && (up > 0.0 || sides[i].bulges) {
+                sides[i].next = Some(next);
+                sides[i].bulges = up < 0.0 && across >= SMOOTH;
+                if up > 0.0 || sides[i].bulges {
                     lean = lean.max(if across > 0.0 { up.abs() } else { 1.0 } + LEAN);
                 }
             }
@@ -179,6 +190,10 @@ impl Straight {
     }
 
     fn is_behind(&self, p: Vec3, t: u32, tree: &Tree, corners: Corners<'_>, refused: &Cell<Option<Vec3>>) -> bool {
+        // The tree also asks those beside the ones whose box is close.
+        if self.boxes[t as usize] == NOWHERE {
+            return false;
+        }
         let own = corners(t);
         let Ends { normal, sides } = self.ends[t as usize];
         if (0..3).any(|i| sides[i].bulges && self.is_within(p, own[i], own[(i + 1) % 3], normal, sides[i])) {
