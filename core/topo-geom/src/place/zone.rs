@@ -1,3 +1,4 @@
+use super::straight::{Straight, is_cut};
 use super::tree::Tree;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use topo_core::discretization::{Grid, number};
@@ -41,43 +42,83 @@ impl Body {
     }
 }
 
-/// Calls `visit` with every cell whose center is at most `depth` away from one of so many triangles.
-pub fn near(
-    count: usize,
-    corners: &dyn Fn(u32) -> [Vec3; 3],
+/// What a zone behind triangles reaches.
+pub struct Reach<'a> {
+    corners: &'a dyn Fn(u32) -> [Vec3; 3],
+    tree: Tree,
     depth: f64,
-    grid: &Grid,
-    cx: &Context<'_>,
-    visit: &mut dyn FnMut(usize),
-) -> Result<(), JobError> {
-    let corners = |t: u32| corners(t).map(|p| sub(p, grid.origin));
-    let tree = Tree::new(count, &corners, cx)?;
-    let search = Search {
-        nearest: &|p| tree.nearest(p, &|t| distance(p, corners(t))),
-        depth: depth * (1.0 + ROUNDING),
-        grid,
-        cx,
-    };
-    search.block([0; 3], grid.cells, visit)
+    /// `None`: it goes around the rim of the triangles as well.
+    straight: Option<Straight>,
 }
 
-struct Search<'a> {
-    nearest: &'a dyn Fn(Vec3) -> f64,
-    depth: f64,
-    grid: &'a Grid,
-    cx: &'a Context<'a>,
-}
+impl<'a> Reach<'a> {
+    /// With at least one triangle. `straight`: only what lies straight behind them.
+    pub fn new(
+        count: usize,
+        corners: &'a dyn Fn(u32) -> [Vec3; 3],
+        depth: f64,
+        straight: bool,
+        cx: &Context<'_>,
+    ) -> Result<Self, JobError> {
+        let tree = Tree::new(count, corners, cx)?;
+        let depth = depth * (1.0 + ROUNDING);
+        Ok(Self {
+            straight: straight
+                .then(|| Straight::new(count, corners, &tree, depth, cx))
+                .transpose()?,
+            corners,
+            tree,
+            depth,
+        })
+    }
 
-impl Search<'_> {
+    pub fn has(&self, p: Vec3) -> bool {
+        match &self.straight {
+            None => self.distance(p) <= self.depth,
+            Some(straight) => straight.has(p, &self.tree, self.corners),
+        }
+    }
+
+    fn distance(&self, p: Vec3) -> f64 {
+        self.tree.nearest(p, &|t| distance(p, (self.corners)(t)))
+    }
+
+    /// Calls `visit` with every cell whose center it has or, if that is close enough, which the triangles pass. They count
+    /// from the origin of the grid.
+    pub fn cells(&self, grid: &Grid, cx: &Context<'_>, visit: &mut dyn FnMut(usize)) -> Result<(), JobError> {
+        self.block(grid, [0; 3], grid.cells, cx, visit)
+    }
+
     /// Halves blocks of cells until they lie wholly in or out, so the work follows the border of the zone and not its
     /// volume. `first` and `end`: the cells of the block along each axis.
-    fn block(&self, first: [usize; 3], end: [usize; 3], visit: &mut dyn FnMut(usize)) -> Result<(), JobError> {
-        self.cx.check_cancelled()?;
-        let Grid { cells, size, .. } = *self.grid;
+    fn block(
+        &self,
+        grid: &Grid,
+        first: [usize; 3],
+        end: [usize; 3],
+        cx: &Context<'_>,
+        visit: &mut dyn FnMut(usize),
+    ) -> Result<(), JobError> {
+        cx.check_cancelled()?;
+        let Grid { cells, size, .. } = *grid;
         let center = [0, 1, 2].map(|d| 0.5 * (first[d] + end[d]) as f64 * size[d]);
         let reach = length([0, 1, 2].map(|d| 0.5 * (end[d] - first[d] - 1) as f64 * size[d]));
-        let far = (self.nearest)(center);
-        if far + reach <= self.depth {
+        if reach == 0.0 {
+            let is_cut = || is_cut(center, scale(size, 0.5), &self.tree, self.corners);
+            if self.has(center) || self.straight.is_some() && self.distance(center) <= self.depth && is_cut() {
+                visit(number(cells, first));
+            }
+            return Ok(());
+        }
+        let far = self.distance(center);
+        // Cells that the triangles pass count even beside what lies straight behind them.
+        let is_apart = far - reach > 0.5 * length(size);
+        let has_none = |straight: &Straight| is_apart && straight.has_none(center, reach);
+        if far - reach > self.depth || self.straight.as_ref().is_some_and(has_none) {
+            return Ok(());
+        }
+        let has_all = |straight: &Straight| straight.has_all(center, reach, far, &self.tree, self.corners);
+        if far + reach <= self.depth && self.straight.as_ref().is_none_or(has_all) {
             for k in first[2]..end[2] {
                 for j in first[1]..end[1] {
                     (first[0]..end[0]).for_each(|i| visit(number(cells, [i, j, k])));
@@ -85,16 +126,13 @@ impl Search<'_> {
             }
             return Ok(());
         }
-        if far - reach > self.depth || reach == 0.0 {
-            return Ok(());
-        }
         let long = (0..3).fold(0, |a, b| if end[b] - first[b] > end[a] - first[a] { b } else { a });
         let middle = (first[long] + end[long]) / 2;
         let (mut left, mut right) = (end, first);
         left[long] = middle;
         right[long] = middle;
-        self.block(first, left, visit)?;
-        self.block(right, end, visit)
+        self.block(grid, first, left, cx, visit)?;
+        self.block(grid, right, end, cx, visit)
     }
 }
 

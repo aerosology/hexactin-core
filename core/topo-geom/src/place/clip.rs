@@ -40,7 +40,8 @@ impl Polygon {
         (2..c.len()).map(move |i| [c[0], c[i - 1], c[i]])
     }
 
-    fn half(&self, axis: usize, at: f64, above: bool) -> Self {
+    /// The part on one side of a plane across `axis`.
+    pub fn half(&self, axis: usize, at: f64, above: bool) -> Self {
         let inside = |p: Vec3| if above { p[axis] >= at } else { p[axis] <= at };
         let mut out = Self::EMPTY;
         let corners = self.corners();

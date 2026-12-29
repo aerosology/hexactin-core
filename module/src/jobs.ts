@@ -210,7 +210,7 @@ function add(problem: PartProblem, condition: FaceCondition): void {
   else if (type === 'output') problem.output(triangles, Float64Array.from(condition.direction));
   else if (type === 'spring') problem.spring(triangles, Float64Array.from(condition.stiffness), condition.per === 'area');
   else if (type === 'bolt') problem.bolt(triangles, condition.head ?? undefined, ...condition.ends);
-  else problem[type](triangles, condition.depth);
+  else problem[type](triangles, condition.depth, condition.straight ?? false);
   const { within } = condition;
   if (within && 'center' in within) problem.within(Float64Array.from(within.center), within.radius);
   else if (within) problem.between(Float64Array.from(within.from), Float64Array.from(within.to));

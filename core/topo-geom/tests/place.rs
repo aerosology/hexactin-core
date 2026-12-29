@@ -828,6 +828,7 @@ fn zone(triangles: &[u32], depth: f64, zone: Zone) -> FaceCondition {
     FaceCondition::Zone {
         triangles: triangles.to_vec(),
         depth,
+        straight: false,
         zone,
     }
 }

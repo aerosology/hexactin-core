@@ -383,7 +383,10 @@ ring is made of the sides between emptied cells and the others, so it is off by 
 3 % with 12 cells per radius of the hole. A saved or recalculated result gets the exact pocket (`module/src/pockets.ts`): the density next to it goes on
 into it first, as emptied cells end up to half a cell beside its floor. A head is refused if other pockets empty more than half of what lies under it.
 
-A **zone** lies behind faces or in a body of its own (`place/zone.rs`), a box or a cylinder, and has the cells with their center in it. Forces and
+A **zone** lies behind faces or in a body of its own (`place/zone.rs`), a box or a cylinder, and has the cells with their center in it. Behind
+faces it goes around their rim as far as below them. A `straight` one (`place/straight.rs`) has
+what lies behind a triangle along its normal, or between the normals of two side by side, and the cells that the triangles pass. Each triangle counts for
+itself: looking only at the closest one would cut a notch below a face whose neighbor ends there. Forces and
 outputs leave out what of their faces lies in front of a void cell: nothing would carry them there. With a symmetry the zones count for
 their images first. So a part can be a plain block whose hollows
 are zones. The border then follows the cells. Supports and springs are not cut, as a held void does no harm.

@@ -145,6 +145,8 @@ enum ZoneEntry {
         faces: Vec<u32>,
         within: Option<SpotEntry>,
         depth: f64,
+        #[serde(default)]
+        straight: bool,
     },
     In {
         body: BodyEntry,
@@ -180,10 +182,16 @@ fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
     };
     let zone = |entry, zone| -> Result<_> {
         Ok(match entry {
-            ZoneEntry::Near { faces, within, depth } => (
+            ZoneEntry::Near {
+                faces,
+                within,
+                depth,
+                straight,
+            } => (
                 FaceCondition::Zone {
                     triangles: on(faces)?,
                     depth,
+                    straight,
                     zone,
                 },
                 within,

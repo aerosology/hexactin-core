@@ -415,6 +415,7 @@ fn two_bolts(part: &Surface, cell: f64, force: [f64; 3], most: Option<f64>) -> R
     let zone = |triangles: &[u32]| FaceCondition::Zone {
         triangles: triangles.to_vec(),
         depth: 0.87 * cell,
+        straight: false,
         zone: Zone::Solid,
     };
     let conditions = [

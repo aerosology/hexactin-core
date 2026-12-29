@@ -175,6 +175,7 @@ fn beam(surface: &Surface) -> Vec<FaceCondition> {
         FaceCondition::Zone {
             triangles: face(surface, 0, 1.0, |_| true),
             depth: 0.1 * surface.points.iter().fold(0.0, |m: f64, p| m.max(p[0])),
+            straight: false,
             zone: Zone::Solid,
         },
         force(face(surface, 0, 1.0, |_| true), DOWN),

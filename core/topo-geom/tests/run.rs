@@ -60,6 +60,7 @@ fn beam(unit: f64) -> (Surface, Vec<FaceCondition>) {
         FaceCondition::Zone {
             triangles: end(size[0]),
             depth: 2.0 * unit,
+            straight: false,
             zone: Zone::Solid,
         },
     ];
@@ -381,6 +382,7 @@ fn a_part_that_large_cubes_cannot_hold_starts_with_the_small_ones() {
             more: vec![FaceCondition::Zone {
                 triangles: where_all(&surface, |p| p[2] == 9.0),
                 depth: 0.6,
+                straight: false,
                 zone: Zone::Solid,
             }],
             parameters: Parameters {

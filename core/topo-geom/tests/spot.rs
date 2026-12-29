@@ -247,6 +247,7 @@ fn a_zone_lies_around_the_circle_only() {
             FaceCondition::Zone {
                 triangles,
                 depth,
+                straight: false,
                 zone: Zone::Solid,
             },
         )

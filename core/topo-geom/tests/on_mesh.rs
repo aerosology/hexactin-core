@@ -228,6 +228,7 @@ fn a_zone_has_the_cells_at_its_faces_and_reaches_as_deep_as_it_says() {
         let zone = |depth: f64, zone: Zone| FaceCondition::Zone {
             triangles: end.clone(),
             depth,
+            straight: false,
             zone,
         };
         for depth in [1e-6, 0.5, 1.5, 2.2, 100.0] {
@@ -338,6 +339,7 @@ fn units_scale_only_what_has_a_unit() {
             FaceCondition::Zone {
                 triangles: end,
                 depth: 2.0 * length,
+                straight: false,
                 zone: Zone::Solid,
             },
         ]

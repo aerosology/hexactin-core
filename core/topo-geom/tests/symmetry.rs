@@ -216,6 +216,7 @@ fn springs_bolts_and_zones_are_compared_as_well() {
     let zone = FaceCondition::Zone {
         triangles,
         depth: 1.0,
+        straight: false,
         zone: Zone::Solid,
     };
     assert_eq!(found(&surface, &[zone]), mirrors(ByAll, ByAll, ByAll));

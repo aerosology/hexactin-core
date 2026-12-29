@@ -441,12 +441,12 @@ impl PartProblem {
         self.limit(stretch(from, to)?)
     }
 
-    pub fn solid(&mut self, triangles: &js_sys::Uint32Array, depth: f64) -> Result<(), Failure> {
-        self.zone(triangles, depth, Zone::Solid)
+    pub fn solid(&mut self, triangles: &js_sys::Uint32Array, depth: f64, straight: bool) -> Result<(), Failure> {
+        self.zone(triangles, depth, straight, Zone::Solid)
     }
 
-    pub fn void(&mut self, triangles: &js_sys::Uint32Array, depth: f64) -> Result<(), Failure> {
-        self.zone(triangles, depth, Zone::Void)
+    pub fn void(&mut self, triangles: &js_sys::Uint32Array, depth: f64, straight: bool) -> Result<(), Failure> {
+        self.zone(triangles, depth, straight, Zone::Void)
     }
 
     /// Solid or else void; the three smallest and the three largest coordinates.
@@ -463,10 +463,11 @@ impl PartProblem {
 }
 
 impl PartProblem {
-    fn zone(&mut self, triangles: &js_sys::Uint32Array, depth: f64, zone: Zone) -> Result<(), Failure> {
+    fn zone(&mut self, triangles: &js_sys::Uint32Array, depth: f64, straight: bool, zone: Zone) -> Result<(), Failure> {
         self.add(FaceCondition::Zone {
             triangles: numbers(triangles)?,
             depth,
+            straight,
             zone,
         })
     }
