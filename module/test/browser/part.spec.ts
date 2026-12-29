@@ -244,14 +244,29 @@ for (const [name, layer] of [['tube', false], ['round_cantilever', false], ['rou
       ],
       parameters: { volumeFraction: 0.5, penalty: 3, epsilon: 1e-6, filterRadius: 3, moveLimit: 0.05, betaInterval: 10, betaMax: 128, maxIterations: 3, tolerance: 1e-5, bendingModes: true },
     });
+    const [msh, vtu, inGrid] = [
+      await engine.run({ kind: 'save-mesh', format: 'msh', mesh: cells }),
+      await geometry.run({ kind: 'save-mesh', format: 'vtu', mesh: cells, ...(result.meshDensity && { density: result.meshDensity }) }),
+      await engine.run({ kind: 'save-mesh', format: 'vtu', surface, grid, density: result.density }),
+    ].map(({ result }) => result.bytes);
+    const again = async (name: string, bytes: Uint8Array | undefined) => (await open(name, [...(bytes ?? [])])).mesh?.cells;
+    // The densities come first, after the length of their list.
+    const start = new TextDecoder('latin1').decode(vtu).indexOf('\n_') + 2 + 8;
+    const written = new Float32Array(vtu?.slice(start, start + 4 * (cells.points.length / 3)).buffer ?? new ArrayBuffer());
+    const { cells: counted, grid: planned } = (await engine.run({ kind: 'plan-grid', cellSize: 1.3, symmetry: [] })).result;
+    const cubes = await again('cubes.msh', (await engine.run({ kind: 'save-mesh', format: 'msh', surface, grid: planned })).result.bytes);
     const same = (one: typeof cells | undefined) => one && [...one.points].join() === [...cells.points].join() && [...one.nodes].join() === [...cells.nodes].join();
     return {
       cells: cells.cellSizes.length, native: same(native?.cells), threaded: same(threaded.mesh.cells),
       ended: result.ended, cellsDesigned: result.state.design.length,
+      saved: msh?.join() === made.join(), savedVtu: same(await again('saved.vtu', vtu)), densities: written.join() === result.meshDensity?.join(), dense: Math.max(...written) > 0.5,
+      shown: (await again('grid.vtu', inGrid))?.cellSizes.length, cubes: cubes?.cellSizes.length === counted,
     };
   }, { part: [...await readFile(part)], made: [...await readFile(made)], layer });
   expect(seen.cells).toBeGreaterThan(100);
   expect(seen).toMatchObject({ native: true, threaded: true, ended: 'max-iterations', cellsDesigned: seen.cells });
+  expect(seen).toMatchObject({ saved: true, savedVtu: true, densities: true, dense: true, cubes: true });
+  expect(seen.shown).toBeGreaterThan(seen.cells);
 });
 
 test('half of the symmetric bracket is computed, with the same design here and natively, and shown whole', async ({ page }) => {

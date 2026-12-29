@@ -1,6 +1,6 @@
 //! The grid around the open part, a part with its conditions put together call by call, and the surface of its result.
 
-use crate::arrays::{Float64Array, Uint32Array, float64, uint32};
+use crate::arrays::{Float64Array, Uint8Array, Uint32Array, float64, uint8, uint32};
 use crate::{Failure, bad, context, grid, triple};
 use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::try_vec;
@@ -8,10 +8,10 @@ use topo_core::mesh::{Match, turns_of};
 use topo_core::problem::{Aim, Material, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{
-    Allowed, Body, FaceCondition, Hole, Per, Plan, Spot, holes, plan, plan_layer, symmetries, turns,
+    Allowed, Body, FaceCondition, Hole, Per, Plan, Spot, cubes, holes, plan, plan_layer, symmetries, turns,
 };
 use topo_geom::run::PartInGrid;
-use topo_geom::{Surface, Volume, iso_surface};
+use topo_geom::{Surface, Volume, iso_surface, msh, vtu};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -75,6 +75,12 @@ impl GridPlan {
 /// As a `Vec` an array too large for the memory would end the instance instead of being refused.
 pub(crate) fn numbers(values: &js_sys::Uint32Array) -> Result<Vec<u32>, Failure> {
     let mut copy = try_vec(0, values.length() as usize)?;
+    values.copy_to(&mut copy);
+    Ok(copy)
+}
+
+fn copied(values: &js_sys::Float32Array) -> Result<Vec<f32>, Failure> {
+    let mut copy = try_vec(0.0, values.length() as usize)?;
     values.copy_to(&mut copy);
     Ok(copy)
 }
@@ -150,9 +156,7 @@ impl IsoSurface {
         level: f64,
     ) -> Result<Self, Failure> {
         let grid = grid(cells, size, origin)?;
-        let mut copy = try_vec(0.0, density.length() as usize)?;
-        density.copy_to(&mut copy);
-        Ok(Self(iso_surface(&grid, &copy, level, &context(id))?))
+        Ok(Self(iso_surface(&grid, &copied(density)?, level, &context(id))?))
     }
 
     pub fn points(&self) -> Result<Float64Array, Failure> {
@@ -292,6 +296,43 @@ impl PartProblem {
             Match::Divided => 2,
         };
         Ok(fits.into_iter().map(number).collect())
+    }
+
+    /// Its mesh, or without one the cells of the grid that lie in the part, as a file: `.msh`, or `.vtu` with a `density`
+    /// for each node of the mesh or the grid. One step that the job `id` can cancel.
+    pub fn mesh_file(
+        &self,
+        id: u32,
+        as_vtu: bool,
+        density: Option<js_sys::Float32Array>,
+    ) -> Result<Uint8Array, Failure> {
+        let cx = context(id);
+        let part = self.0.as_ref().ok_or_else(taken)?;
+        let mut shown = density.map(|d| copied(&d)).transpose()?;
+        let taken_out;
+        let mesh = if let Some(volume) = &part.volume {
+            &volume.mesh
+        } else {
+            let (mesh, nodes) = cubes(&part.surface, &part.grid, &cx)?;
+            if let Some(shown) = &mut shown {
+                if shown.len() != part.grid.node_count() {
+                    return Err(bad("the grid needs a density for each of its nodes"));
+                }
+                // Both are in the order of the grid, so none is read after it was written.
+                nodes
+                    .iter()
+                    .enumerate()
+                    .for_each(|(to, n)| shown[to] = shown[*n as usize]);
+                shown.truncate(nodes.len());
+            }
+            taken_out = mesh;
+            &taken_out
+        };
+        uint8(&if as_vtu {
+            vtu(mesh, shown.as_deref(), &cx)?
+        } else {
+            msh(mesh, &cx)?
+        })
     }
 
     pub fn fix(&mut self, triangles: &js_sys::Uint32Array, x: bool, y: bool, z: bool) -> Result<(), Failure> {

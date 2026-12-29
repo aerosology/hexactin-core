@@ -472,6 +472,22 @@ impl Run {
         }
     }
 
+    /// The densities at all nodes of a free mesh, also where only a share of it is computed. `None` on a grid.
+    pub fn mesh_density(&self) -> Result<Option<Vec<f32>>, JobError> {
+        let View::Sampled(_, folded) = &self.view else {
+            return Ok(None);
+        };
+        let computed = self.job.physical();
+        let whole = folded
+            .as_ref()
+            .map(|f| f.unfold(computed.as_chunks::<1>().0))
+            .transpose()?;
+        let all = whole.as_ref().map_or(computed, |w| w.as_flattened());
+        let mut density = try_vec(0.0, all.len())?;
+        single(all, &mut density);
+        Ok(Some(density))
+    }
+
     /// Of the nodes that are computed, one value each or the three of a displacement.
     pub fn read<const N: usize>(&self, values: &[[f64; N]], shown: &mut [[f32; N]]) -> Result<(), JobError> {
         self.view.read(values, shown)

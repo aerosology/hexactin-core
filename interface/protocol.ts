@@ -405,6 +405,7 @@ export interface EvaluateResult extends Pick<Iteration, 'solverIterations' | 'th
   readonly volumeChange: Float64Array;
   /** Physical densities at the nodes, as in `OptimizeResult`. */
   readonly density: Float32Array;
+  readonly meshDensity?: Float32Array;
 }
 
 /** What each load does to the design evaluated last, solid from `shownFrom` on; `bad-input` without one. */
@@ -545,6 +546,8 @@ export interface OptimizeResult {
   readonly iterations: readonly Iteration[];
   /** Physical densities, one per node, of the last iteration. */
   readonly density: Float32Array;
+  /** Only with `mesh`, and if there is memory for it: the same at the nodes of that. */
+  readonly meshDensity?: Float32Array;
   /** `not-carried`: the solid part is in pieces, or a load acts beside it. */
   readonly deformation: Deformation | 'not-carried' | 'no-memory';
   readonly state: DesignState;
@@ -587,6 +590,24 @@ export interface SaveResultResult {
 
 export interface SaveResultProgress {
   readonly fraction: number;
+}
+
+/**
+ * Writes a mesh as a file that `open-file` reads again, in the length of what it is given: `mesh`, or the cells of `grid` that lie in the
+ * part at least partly, as `plan-grid` counts them. `msh` is Gmsh 2.2, `vtu` is for ParaView.
+ */
+export type SaveMeshSpec = {
+  readonly kind: 'save-mesh';
+} & ({ readonly mesh: FreeMesh } | { readonly surface: Surface; readonly grid: GridSpec }) &
+  (
+    | { readonly format: 'msh' }
+    /** `density` at the nodes of the mesh or the grid is written for these, and for each cell as the mean of its nodes. */
+    | { readonly format: 'vtu'; readonly density?: Float32Array }
+  );
+
+export interface SaveMeshResult {
+  readonly kind: 'save-mesh';
+  readonly bytes: Uint8Array;
 }
 
 /**
@@ -702,6 +723,7 @@ export interface Jobs {
   readonly optimize: { readonly spec: OptimizeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
   readonly 'optimize-part': { readonly spec: OptimizePartSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
   readonly 'save-result': { readonly spec: SaveResultSpec; readonly progress: SaveResultProgress; readonly result: SaveResultResult };
+  readonly 'save-mesh': { readonly spec: SaveMeshSpec; readonly progress: never; readonly result: SaveMeshResult };
   readonly recalculate: { readonly spec: RecalculateSpec; readonly progress: RecalculateProgress; readonly result: RecalculateResult };
   readonly 'analyze-part': { readonly spec: AnalyzePartSpec; readonly progress: never; readonly result: AnalyzePartResult };
   readonly evaluate: { readonly spec: EvaluateSpec; readonly progress: never; readonly result: EvaluateResult };

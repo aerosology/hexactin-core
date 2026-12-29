@@ -65,9 +65,9 @@ flat face a circle. Several can lie on one face.
 **What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold),
 computes stress and deformation, and calculates a result once more on a mesh along its surface. The surface from the command line may reach up to one cell beyond the part where material lies at its sides.
 
-## `hexactine mesh <file> <size> <result.msh>`
+## `hexactine mesh <file> <size> <result.msh|result.vtu>`
 
-Writes hexahedra of about this size that follow the faces of a part (Gmsh 2.2), and prints how well they fit. Parts it cannot mesh are refused with the reason, see "Hexahedra along the surface" in
+Writes hexahedra of about this size that follow the faces of a part, for Gmsh (2.2) or ParaView as the ending of the result says, and prints how well they fit. Parts it cannot mesh are refused with the reason, see "Hexahedra along the surface" in
 [ARCHITECTURE.md](ARCHITECTURE.md). `--layer` makes a single layer of cells
 in a flat part, for a plane problem. `--angle` is that between faces, 30 if left out. Use `hexactine faces` on the result for the numbers of its faces, and
 `"bendingModes": true` in the job for thin walls.

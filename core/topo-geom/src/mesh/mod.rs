@@ -5,6 +5,7 @@ pub mod inp;
 pub mod msh;
 pub mod vtk;
 pub mod vtu;
+pub mod write;
 
 use crate::memory::{CHUNK, Table, number_of, push, room_for};
 use crate::scan::{bad, number};
