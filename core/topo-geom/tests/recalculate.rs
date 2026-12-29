@@ -207,6 +207,7 @@ fn conditions_act_on_what_the_result_has_of_their_faces() {
         FaceCondition::Zone {
             triangles: on(&part, 0, 12.0),
             depth: 1.0,
+            straight: false,
             zone: Zone::Solid,
         },
         hold(on(&part, 0, 0.0), [true; 3]),

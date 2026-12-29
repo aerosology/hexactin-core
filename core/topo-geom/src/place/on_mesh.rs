@@ -1,6 +1,5 @@
 use super::shape::Shape;
-use super::tree::Tree;
-use super::zone::{ROUNDING, distance};
+use super::zone::Reach;
 use super::{
     Acts, Body, Checked, FaceCondition, On, Per, Seat, Sunk, acts, add_contacts, all_void, area, bolts, check_floor,
     held, pockets,
@@ -343,10 +342,12 @@ impl<'a> OwnMesh<'a> {
                     ));
                 }
             }
-            FaceCondition::Zone { depth, zone, .. } => {
+            FaceCondition::Zone {
+                depth, straight, zone, ..
+            } => {
                 let mut touched = try_vec(false, self.volume.mesh.points.len())?;
                 let mut behind = try_vec(false, self.volume.mesh.kinds.len())?;
-                if one.spot.is_some() {
+                if one.spot.is_some() || *straight {
                     for t in one.reached() {
                         behind[self.volume.cell_of_triangle[shape.ids[t as usize] as usize] as usize] = true;
                     }
@@ -356,12 +357,9 @@ impl<'a> OwnMesh<'a> {
                     }
                 }
                 let corners = |n: u32| one.piece(shape, n);
-                let tree = Tree::new(one.count(), &corners, cx)?;
-                let depth = depth * (1.0 + ROUNDING);
+                let reach = Reach::new(one.count(), &corners, *depth, *straight, [0.0; 3], cx)?;
                 each(*zone, &|cell| {
-                    behind[cell]
-                        || self.cell(cell).iter().any(|n| touched[*n as usize])
-                        || tree.nearest(self.center(cell), &|t| distance(self.center(cell), corners(t))) <= depth
+                    behind[cell] || self.cell(cell).iter().any(|n| touched[*n as usize]) || reach.has(self.center(cell))
                 })?;
             }
             _ => {}

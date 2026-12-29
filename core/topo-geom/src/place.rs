@@ -13,6 +13,7 @@ mod shape;
 mod shares;
 mod spot;
 mod spread;
+mod straight;
 mod symmetry;
 mod thin;
 pub(crate) mod tree;
@@ -43,6 +44,7 @@ use topo_core::pool::Parts;
 use topo_core::problem::{Aim, FaceSpring, Material, PAIRS, Problem, Turning, Zone};
 use topo_core::symmetry::{Symmetry, Turn};
 pub use zone::Body;
+use zone::Reach;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -98,6 +100,9 @@ pub enum FaceCondition {
     Zone {
         triangles: Vec<u32>,
         depth: f64,
+        /// Only what lies straight behind them, along their normals and so around a hole along its radius, and not what
+        /// lies beside their rim. A cell that the rim passes counts.
+        straight: bool,
         zone: Zone,
     },
     /// The cells of the part with their center in the body, wherever it lies. The last zone on a cell counts.
@@ -348,14 +353,21 @@ pub fn place(
                     ));
                 }
             }
-            FaceCondition::Zone { depth, zone, .. } => {
+            FaceCondition::Zone {
+                depth, straight, zone, ..
+            } => {
                 let mut reached = false;
-                zone::near(one.count(), &|n| one.piece(&shape, n), *depth, grid, cx, &mut |cell| {
-                    if in_part(&inside[cell]) {
-                        problem.zones[cell] = *zone;
-                        reached = true;
-                    }
-                })?;
+                let corners = |n| one.piece(&shape, n).map(|p| sub(p, grid.origin));
+                Reach::new(one.count(), &corners, *depth, *straight, grid.origin, cx)?.cells(
+                    grid,
+                    cx,
+                    &mut |cell| {
+                        if in_part(&inside[cell]) {
+                            problem.zones[cell] = *zone;
+                            reached = true;
+                        }
+                    },
+                )?;
                 if !reached {
                     return bad(format!(
                         "{place} reaches nothing: no center of a cell in the part is that close to its faces; make it deeper or the cells smaller"

@@ -55,7 +55,7 @@ bit for bit on every number of threads, and the same design as in the browser.
 | `spring` | `stiffness` along x, y, z, `per` |
 | `bolt` | `head`: diameter or `null`, `ends`: `[true, true]` |
 | `output` | `direction`: what a mechanism is to move |
-| `solid`, `void` | `depth`; or, without `faces`, `body`: `{"kind": "box", "min": [0, 0, 0], "max": [5, 5, 5]}` or `{"kind": "cylinder", "from": [0, 0, 0], "to": [0, 0, 5], "radius": 2}` |
+| `solid`, `void` | `depth`; `straight`, optional: `true` for only what lies along the normals of the faces, not beside their rim; or, without `faces`, `body`: `{"kind": "box", "min": [0, 0, 0], "max": [5, 5, 5]}` or `{"kind": "cylinder", "from": [0, 0, 0], "to": [0, 0, 5], "radius": 2}` |
 
 All but `bolt` take `"within": { "center": [20, 25, 10], "radius": 6 }` as well: the condition then acts only on what lies that close to the center, on a
 flat face a circle. Several can lie on one face.

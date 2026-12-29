@@ -340,10 +340,12 @@ export type FaceCondition =
    */
   | { readonly type: 'bolt'; readonly triangles: Uint32Array; readonly head: number | null; readonly ends: readonly [boolean, boolean]; readonly within?: Stretch }
   /**
-   * What lies at most `depth` away from the triangles stays solid or void. The last zone on a cell counts. Forces and outputs
-   * act only where nothing stays void behind their triangles; a total is that of the rest, and refused if there is none.
+   * What lies at most `depth` away from the triangles stays solid or void. `straight`: only what lies straight behind them, along
+   * their normals and so around a hole along its radius, and not what lies beside their rim; a cell that the rim passes counts.
+   * The last zone on a cell counts. Forces and outputs act only where nothing stays void behind their triangles; a total is that of
+   * the rest, and refused if there is none.
    */
-  | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number; readonly within?: Spot | Stretch }
+  | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number; readonly straight?: boolean; readonly within?: Spot | Stretch }
   /** The same for the cells of the part with their center in a body, which needs no faces and may reach beyond the part. */
   | { readonly type: 'solid' | 'void'; readonly body: Body };
 
