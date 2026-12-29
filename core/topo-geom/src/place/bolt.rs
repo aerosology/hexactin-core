@@ -323,7 +323,10 @@ impl Around<'_> {
         let along = |t: u32| normal(self.shape.triangles[t as usize])[hole.axis] * if end == 0 { 1.0 } else { -1.0 };
         let inward = self.grow(&rim, |t| {
             let corners = self.shape.triangles[t as usize];
-            along(t) > SLIGHT * length(normal(corners)) && corners.iter().all(|p| hole.off_axis(*p) <= radius + near)
+            // The wall itself may lean a little, but it does not get closer to the axis.
+            along(t) > SLIGHT * length(normal(corners))
+                && corners.iter().all(|p| hole.off_axis(*p) <= radius + near)
+                && corners.iter().any(|p| hole.off_axis(*p) < radius - near)
         });
         inward.into_iter().map(along).sum::<f64>() > LEAST_RING * hole.radius * hole.radius
     }

@@ -445,6 +445,14 @@ fn a_hole_knows_its_stretch() {
     assert_eq!(hole.wall[0], 0.0);
     close(hole.wall[1], 6.0, 1e-9);
 
+    // The triangles of a mesher lean a little: that closes no hole.
+    let surface = open("", &fixture("geometry/bracket.stl")).unwrap().surface;
+    let triangles = where_all(&surface, |p| ((p[0] - 50.0).hypot(p[1] - 13.0) - 5.0).abs() < 0.02);
+    let [hole] = found(&surface, &triangles, depth(0.0, 6.0, 2, 1.0)).unwrap()[..] else {
+        panic!("one hole")
+    };
+    assert_eq!((hole.sunk, hole.flat), ([false, true], [true; 2]));
+
     // No head gets in where the hole becomes narrower.
     let surface = plate(NECK, 2, 1.0);
     let triangles = wall(&surface, NECK, 2, 1.0);
