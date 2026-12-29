@@ -146,7 +146,8 @@ Parts, their files and conditions.
 | `place/spread.rs` | `Spread`: triangles cut at the borders of cells, for loads and springs. |
 | `place/clip.rs` | `Polygon`: cutting one triangle. |
 | `place/spot.rs` | `Spot`: a condition on a circle or a stretch of its faces. |
-| `place/zone.rs` | `Body`, `near`: the cells of a zone. |
+| `place/zone.rs` | `Body`, `Reach`: the cells of a zone. |
+| `place/straight.rs` | `Straight`: what lies along the normals of faces, for a zone. |
 | `place/bolt.rs` | `holes` for bolts, and where head and nut push. |
 | `place/bolts.rs` | `bolts`: the springs of heads and walls, and the pockets of heads inside of their holes. |
 | `place/acts.rs` | `Acts`, `Effect`: what each condition does to the finished part. |

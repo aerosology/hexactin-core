@@ -52,19 +52,25 @@ pub struct Reach<'a> {
 }
 
 impl<'a> Reach<'a> {
-    /// With at least one triangle. `straight`: only what lies straight behind them.
+    /// With at least one triangle. `straight`: only what lies straight behind them. `origin`: of the coordinates here, in
+    /// those of the file.
     pub fn new(
         count: usize,
         corners: &'a dyn Fn(u32) -> [Vec3; 3],
         depth: f64,
         straight: bool,
+        origin: Vec3,
         cx: &Context<'_>,
     ) -> Result<Self, JobError> {
         let tree = Tree::new(count, corners, cx)?;
         let depth = depth * (1.0 + ROUNDING);
+        let largest = (0..count as u32)
+            .flat_map(corners)
+            .flat_map(|p| [0, 1, 2].map(|d| (p[d] + origin[d]).abs()));
+        let largest = largest.fold(0.0, f64::max);
         Ok(Self {
             straight: straight
-                .then(|| Straight::new(count, corners, &tree, depth, cx))
+                .then(|| Straight::new(count, corners, &tree, depth, largest, cx))
                 .transpose()?,
             corners,
             tree,

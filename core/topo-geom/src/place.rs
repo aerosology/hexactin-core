@@ -358,12 +358,16 @@ pub fn place(
             } => {
                 let mut reached = false;
                 let corners = |n| one.piece(&shape, n).map(|p| sub(p, grid.origin));
-                Reach::new(one.count(), &corners, *depth, *straight, cx)?.cells(grid, cx, &mut |cell| {
-                    if in_part(&inside[cell]) {
-                        problem.zones[cell] = *zone;
-                        reached = true;
-                    }
-                })?;
+                Reach::new(one.count(), &corners, *depth, *straight, grid.origin, cx)?.cells(
+                    grid,
+                    cx,
+                    &mut |cell| {
+                        if in_part(&inside[cell]) {
+                            problem.zones[cell] = *zone;
+                            reached = true;
+                        }
+                    },
+                )?;
                 if !reached {
                     return bad(format!(
                         "{place} reaches nothing: no center of a cell in the part is that close to its faces; make it deeper or the cells smaller"

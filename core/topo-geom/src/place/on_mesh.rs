@@ -357,7 +357,7 @@ impl<'a> OwnMesh<'a> {
                     }
                 }
                 let corners = |n: u32| one.piece(shape, n);
-                let reach = Reach::new(one.count(), &corners, *depth, *straight, cx)?;
+                let reach = Reach::new(one.count(), &corners, *depth, *straight, [0.0; 3], cx)?;
                 each(*zone, &|cell| {
                     behind[cell] || self.cell(cell).iter().any(|n| touched[*n as usize]) || reach.has(self.center(cell))
                 })?;

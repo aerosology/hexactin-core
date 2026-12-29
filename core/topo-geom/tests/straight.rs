@@ -383,6 +383,119 @@ fn thin_triangles_at_the_rim_change_nothing() {
     }
 }
 
+/// Single precision turns the normals of thin triangles, and more so far from the origin.
+#[test]
+fn below_a_circle_on_a_tilted_face_a_zone_is_a_cylinder() {
+    let (sin, cos) = 0.7f64.sin_cos();
+    let (s, c) = 0.5f64.sin_cos();
+    let turn = |[x, y, z]: [f64; 3]| {
+        let (x, y) = (cos * x - sin * y, sin * x + cos * y);
+        [x, c * y - s * z, s * y + c * z]
+    };
+    // The top has rows of very different heights, some of them almost none.
+    let rows = [
+        0.0,
+        5.0,
+        5.0 + 1e-6,
+        7.3,
+        7.3 + 3e-6,
+        7.3 + 5e-5,
+        9.0,
+        9.001,
+        13.0,
+        20.0,
+    ];
+    let mut all = vec![];
+    for row in rows.windows(2) {
+        let (from, to) = (row[0], row[1]);
+        let columns: Vec<f64> = (0..=7).map(|i| 20.0 / 7.0 * i as f64).collect();
+        for x in columns.windows(2) {
+            let [a, b, c, d] = [[x[0], from], [x[1], from], [x[1], to], [x[0], to]];
+            all.extend([[a, b, c], [a, c, d]].map(|t| t.map(|[x, y]| [x, y, 10.0])));
+            all.extend([[a, c, b], [a, d, c]].map(|t| t.map(|[x, y]| [x, y, 0.0])));
+            for (x, is_there) in [(0.0, x[0] == 0.0), (20.0, x[1] == 20.0)] {
+                if is_there {
+                    let [a, b, c, d] = [[x, from, 0.0], [x, to, 0.0], [x, to, 10.0], [x, from, 10.0]];
+                    let side = [[a, b, c], [a, c, d]];
+                    all.extend(if x == 0.0 {
+                        side.map(|[a, b, c]| [a, c, b])
+                    } else {
+                        side
+                    });
+                }
+            }
+            for (y, is_there) in [(0.0, from == 0.0), (20.0, to == 20.0)] {
+                if is_there {
+                    let [a, b, c, d] = [[x[0], y, 0.0], [x[1], y, 0.0], [x[1], y, 10.0], [x[0], y, 10.0]];
+                    let side = [[a, b, c], [a, c, d]];
+                    all.extend(if y == 0.0 {
+                        side
+                    } else {
+                        side.map(|[a, b, c]| [a, c, b])
+                    });
+                }
+            }
+        }
+    }
+    for (unit, away) in [(1.0, 0.0), (25.4, 0.0), (1.0, 300.0)] {
+        let placed = |p: [f64; 3]| turn(p).map(|x| unit * (x + away));
+        let part: Vec<_> = all.iter().map(|t| t.map(placed)).collect();
+        let surface = open("a.stl", &binary(&part)).unwrap().surface;
+        // Its places as they were before the turn.
+        let back = |p: [f64; 3]| {
+            let [x, y, z] = p.map(|x| x / unit - away);
+            let (y, z) = (c * y + s * z, c * z - s * y);
+            [cos * x + sin * y, cos * y - sin * x, z]
+        };
+        let top = where_all(&surface, |p| back(p)[2] > 9.99);
+        for [x, y, radius] in [[8.0, 6.0, 4.0], [10.0, 8.0, 2.0], [6.0, 12.0, 5.0]] {
+            let spot = Spot::Ball {
+                center: placed([x, y, 10.0]),
+                radius: radius * unit,
+            };
+            let (centers, grid) = solid(&surface, 0.5 * unit, zone(top.clone(), 4.0 * unit, Some(spot), true));
+            // Further up are the cells that the rim passes.
+            let count = centers.iter().filter(|p| back(**p)[2] < 9.0).count();
+            let volume = count as f64 * grid.size.iter().product::<f64>() / unit.powi(3);
+            assert!(
+                (volume / (PI * radius * radius * 3.0) - 1.0).abs() < 0.08,
+                "{unit} {away} {radius}: {volume}"
+            );
+            for p in centers.iter().map(|p| back(*p)) {
+                let r = (p[0] - x).hypot(p[1] - y);
+                let slack = if p[2] > 10.0 - 0.5 { 0.5 } else { 0.01 };
+                assert!(
+                    r < radius + slack && p[2] > 5.99,
+                    "{unit} {away} {radius}: {r} {}",
+                    p[2]
+                );
+            }
+        }
+    }
+}
+
+/// Deeper than the radius of a rounding its normals have crossed and part again.
+#[test]
+fn behind_a_rounding_nothing_is_missing_beyond_its_center() {
+    let count = |flats: usize, cell: f64| {
+        let arc = (0..=flats).map(|i| (0.5 * PI * i as f64 / flats as f64).sin_cos());
+        let arc = arc.map(|(s, c)| [9.0 + c, 9.0 + s]);
+        let outline: Vec<_> = [[0.0, 0.0], [10.0, 0.0]]
+            .into_iter()
+            .chain(arc)
+            .chain([[0.0, 10.0]])
+            .collect();
+        let surface = turned(96, &outline);
+        let inside = |[x, y, z]: [f64; 3]| (x.hypot(y) - 9.0).hypot(z - 9.0);
+        let edge = where_all(&surface, |p| (inside(p) - 1.0).abs() < 1e-3 && p[2] > 8.99);
+        let (centers, _) = solid(&surface, cell, zone(edge, 5.0, None, true));
+        centers
+    };
+    let [few, many] = [count(8, 0.5), count(11, 0.5)];
+    let differ = few.iter().filter(|p| !many.contains(p)).count() + many.iter().filter(|p| !few.contains(p)).count();
+    assert!(differ < few.len() / 25, "{differ} of {}", few.len());
+}
+
 /// Two faces that meet at an outer edge: all along both of them.
 #[test]
 fn faces_side_by_side_have_no_rim_between_them() {

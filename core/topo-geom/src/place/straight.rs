@@ -3,12 +3,18 @@ use super::tree::Tree;
 use super::zone::{ROUNDING, closest};
 use crate::memory::{make_room, push};
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
-use std::cell::RefCell;
+use std::cell::Cell;
 use topo_core::job::{Context, JobError};
 
-/// For rounding, as a share of the extent of all triangles: those side by side may lie that far apart, and flatter ones
-/// are left out.
-const GAP: f64 = 1e-9;
+/// By how much single precision, that of STL files, moves a coordinate, as a share of the largest.
+const SINGLE: f64 = 6e-8;
+
+/// Triangles side by side may lie that far apart, in such movements. Those half as flat are left out: their normals point
+/// anywhere.
+const GAP: f64 = 200.0;
+
+/// Cosine of the angle between two normals up to which an edge stands for a curved surface.
+const SMOOTH: f64 = 0.5;
 
 /// How far a line from a side may lean outward and still count as straight, as a share of its length: coordinates come
 /// from files in single precision.
@@ -46,25 +52,22 @@ struct Side {
     out: Vec3,
     /// Of length 1, from the side into the next triangle and square to the side; `None` at the rim.
     next: Option<Vec3>,
+    /// Whether the edge to that bulges and stands for a curved surface.
+    bulges: bool,
 }
 
 impl Straight {
-    /// `tree` is that of all triangles.
+    /// `tree` is that of all triangles, `largest` the largest coordinate in the file.
     pub fn new(
         count: usize,
         corners: Corners<'_>,
         tree: &Tree,
         depth: f64,
+        largest: f64,
         cx: &Context<'_>,
     ) -> Result<Self, JobError> {
-        let (mut min, mut max) = bounds(&corners(0));
-        for t in 1..count as u32 {
-            let (low, high) = bounds(&corners(t));
-            min = [0, 1, 2].map(|d| min[d].min(low[d]));
-            max = [0, 1, 2].map(|d| max[d].max(high[d]));
-        }
-        let gap = GAP * length(sub(max, min));
-        let is_flat = |t: u32| height(corners(t)) <= gap;
+        let gap = GAP * SINGLE * largest;
+        let is_flat = |t: u32| height(corners(t)) <= 0.5 * gap;
         let (mut ends, mut boxes, mut rim) = (vec![], vec![], vec![]);
         make_room(&mut ends, count)?;
         make_room(&mut boxes, count)?;
@@ -77,6 +80,7 @@ impl Straight {
             let mut sides = [Side {
                 out: normal,
                 next: None,
+                bulges: false,
             }; 3];
             if is_flat(t) {
                 ends.push(Ends { normal, sides });
@@ -87,24 +91,34 @@ impl Straight {
             let mut lean = LEAN;
             for i in 0..3 {
                 let (from, to) = (own[i], own[(i + 1) % 3]);
-                let middle = scale(add(from, to), 0.5);
+                let (middle, along) = (scale(add(from, to), 0.5), unit(sub(to, from)));
                 let out = scale(into(own, from, to), -1.0);
-                let next = RefCell::new(None);
+                let beside = Cell::new(None);
                 tree.any_within(middle, gap, &|n| {
-                    if n != t && !is_flat(n) && length(line(middle, corners(n)).0) <= gap {
-                        *next.borrow_mut() = Some(into(corners(n), from, to));
+                    if n != t && !is_flat(n) {
+                        // One further back, or further along the side, is not across from it.
+                        let (line, _) = line(middle, corners(n));
+                        let is_across = dot(line, out) < 0.1 * gap && dot(line, along).abs() < 0.1 * gap;
+                        if length(line) <= gap && is_across {
+                            beside.set(Some(n));
+                        }
                     }
                     f64::INFINITY
                 });
-                let next = next.into_inner();
-                sides[i] = Side { out, next };
-                match next {
-                    None => push(&mut rim, [from, to])?,
-                    // Only a wall that the material goes around has something between the normals.
-                    Some(next) if dot(next, normal) > 0.0 => {
-                        lean = lean.max(if dot(next, out) > 0.0 { dot(next, normal) } else { 1.0 } + LEAN);
-                    }
-                    Some(_) => {}
+                sides[i].out = out;
+                let Some(n) = beside.get() else {
+                    push(&mut rim, [from, to])?;
+                    continue;
+                };
+                let next = into(corners(n), from, to);
+                let (across, up) = (dot(next, out), dot(next, normal));
+                // By how much the file may have turned the two.
+                let unsure = 4.0 * SINGLE * largest * (1.0 / height(own) + 1.0 / height(corners(n)));
+                let is_level = across > 0.0 && up.abs() <= unsure;
+                sides[i].next = Some(if is_level { out } else { next });
+                sides[i].bulges = !is_level && up < 0.0 && across >= SMOOTH;
+                if !is_level && (up > 0.0 || sides[i].bulges) {
+                    lean = lean.max(if across > 0.0 { up.abs() } else { 1.0 } + LEAN);
                 }
             }
             let back = scale(normal, -depth);
@@ -134,8 +148,10 @@ impl Straight {
 
     /// Whether `p` lies straight behind a triangle and close enough.
     pub fn has(&self, p: Vec3, tree: &Tree, corners: Corners<'_>) -> bool {
+        // The answer at a corner is the same for all the triangles there.
+        let refused = Cell::new(None);
         self.behind.any_within(p, 0.0, &|t| {
-            if self.is_behind(p, t, tree, corners) {
+            if self.is_behind(p, t, tree, corners, &refused) {
                 0.0
             } else {
                 f64::INFINITY
@@ -162,37 +178,66 @@ impl Straight {
         !self.behind.any_within(p, reach, &|t| to_box(p, self.boxes[t as usize]))
     }
 
-    fn is_behind(&self, p: Vec3, t: u32, tree: &Tree, corners: Corners<'_>) -> bool {
+    fn is_behind(&self, p: Vec3, t: u32, tree: &Tree, corners: Corners<'_>, refused: &Cell<Option<Vec3>>) -> bool {
         let own = corners(t);
+        let Ends { normal, sides } = self.ends[t as usize];
+        if (0..3).any(|i| sides[i].bulges && self.is_within(p, own[i], own[(i + 1) % 3], normal, sides[i])) {
+            return true;
+        }
         let (line, weights) = line(p, own);
         let long = length(line);
-        if long > self.depth || dot(line, self.ends[t as usize].normal) > 0.0 {
+        if long > self.depth || dot(line, normal) > 0.0 {
             return false;
         }
-        let leans = |along: Vec3| dot(line, along) > LEAN * long + self.gap;
+        let leans = |along: Vec3| dot(line, along) > LEAN * long + ROUNDING * self.gap;
         // At a corner any of the triangles around it can be closer or end there.
         if let Some(k) = weights.iter().position(|w| *w >= 1.0 - ROUNDING) {
+            if refused.get().is_some_and(|q| length(sub(q, own[k])) <= self.gap) {
+                return false;
+            }
             let stops = |n: u32| {
                 let other = corners(n);
                 let at = |i: usize| length(sub(other[i % 3], own[k])) <= self.gap;
                 let ends = |i: usize| (at(i) || at(i + 1)) && self.ends[n as usize].sides[i].next.is_none();
-                closest(p, other).0 < long * (1.0 - 0.5 * LEAN * LEAN)
+                closest(p, other).0 < long * (1.0 - 0.5 * LEAN * LEAN) - self.gap
                     || (0..3).any(|i| ends(i) && leans(self.ends[n as usize].sides[i].out))
             };
-            return !tree.any_within(own[k], self.gap, &|n| {
-                let touches = || closest(own[k], corners(n)).0 <= self.gap;
-                if self.boxes[n as usize] != NOWHERE && touches() && stops(n) {
-                    0.0
-                } else {
-                    f64::INFINITY
-                }
+            let any_around = |hit: &dyn Fn(u32) -> bool| {
+                tree.any_within(own[k], self.gap, &|n| {
+                    let touches = || closest(own[k], corners(n)).0 <= self.gap;
+                    if self.boxes[n as usize] != NOWHERE && touches() && hit(n) {
+                        0.0
+                    } else {
+                        f64::INFINITY
+                    }
+                })
+            };
+            if any_around(&stops) {
+                refused.set(Some(own[k]));
+                return false;
+            }
+            // Between the normals around it, even where a triangle is left out.
+            return any_around(&|n| {
+                let widest = dot(normal, self.ends[n as usize].normal);
+                -dot(line, normal) >= (widest - LEAN * LEAN) * long
             });
         }
         // The corner across from a side has no weight on it.
-        !(0..3).any(|i| {
-            let Side { out, next } = self.ends[t as usize].sides[i];
-            weights[(i + 2) % 3] <= ROUNDING && leans(out) && next.is_none_or(leans)
-        })
+        !(0..3).any(|i| weights[(i + 2) % 3] <= ROUNDING && leans(sides[i].out) && sides[i].next.is_none_or(leans))
+    }
+
+    /// Whether `p` lies between the normals at a side. Behind a bulge that is where they have crossed and part again, so
+    /// that nothing is missing between the flats there either.
+    fn is_within(&self, p: Vec3, from: Vec3, to: Vec3, normal: Vec3, Side { out, next, .. }: Side) -> bool {
+        let along = sub(to, from);
+        let share = dot(sub(p, from), along) / dot(along, along);
+        let line = sub(p, add(from, scale(along, share)));
+        let slack = LEAN * length(line);
+        (0.0..=1.0).contains(&share)
+            && length(line) <= self.depth
+            && dot(line, normal) <= 0.0
+            && dot(line, out) <= slack
+            && next.is_some_and(|next| dot(line, next) >= -slack)
     }
 }
 
