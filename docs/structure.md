@@ -1,0 +1,208 @@
+# Where things are
+
+One line for each source file: its task and the names to search for. How it works and why is in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+`module/test/structure.test.ts` fails when a file is missing here or gone, and when a name in its line is no longer in it. Whether the words are
+still right is for whoever changes the file and for the review.
+
+## Where do I start
+
+| To change | Start at |
+|---|---|
+| a message or a kind of job | `interface/protocol.ts`; `module/src/jobs.ts` has one case per kind; its struct in `core/topo-wasm/src/`; `INTERFACE` |
+| a parameter of an optimization | `Parameters` in `core/topo-core/src/problem.rs`; `core/topo-wasm/src/optimize.rs`; `OptimizeParameters` in `interface/protocol.ts` and `parametersOf` in `module/src/jobs.ts`; for the command line `core/topo-cli/src/part.rs` |
+| the loop of an optimization, or its goal | `core/topo-core/src/opt.rs` and the files in `opt/` |
+| the solver for grids of cubes | `core/topo-core/src/grid.rs`; its preconditioner `core/topo-core/src/grid/multigrid.rs` |
+| the solver for free meshes | `core/topo-core/src/mesh.rs`; its preconditioner `core/topo-core/src/mesh/multigrid.rs` |
+| the solver for a single layer | `core/topo-core/src/fronts.rs`, `core/topo-core/src/grid/plane.rs`, `core/topo-core/src/mesh/sheet.rs` |
+| the graphics card | `core/topo-core/src/accelerator.rs`, `core/topo-wasm/src/graphics.rs`, `module/src/graphics.ts`, `module/src/graphics-worker.ts`, `module/src/graphics-shaders.ts` |
+| loads, supports, zones and bolts on faces | `core/topo-geom/src/place.rs` and the files in `place/`; on a mesh `core/topo-geom/src/place/on_mesh.rs`; their way in: `FaceCondition` in `interface/protocol.ts`, `module/src/jobs.ts`, `core/topo-wasm/src/part.rs`, `core/topo-cli/src/part.rs` |
+| stress and what a support holds | `Optimization::solid` in `core/topo-core/src/opt.rs`, `core/topo-core/src/stress.rs`; `core/topo-geom/src/place/acts.rs` |
+| reading a file | `Format` and `recognize` in `core/topo-geom/src/lib.rs`; the readers `core/topo-geom/src/stl.rs` and `core/topo-geom/src/mesh/`; STEP: `module/src/step-file.ts` |
+| finding or mending faces | `core/topo-geom/src/surface.rs`; `core/topo-geom/src/repair.rs` |
+| meshes that follow the surface | `core/topo-geom/src/fitted/mod.rs` |
+| saving a result or a mesh | `module/src/result-save.ts`; `core/topo-geom/src/mesh/write.rs` |
+| cancel, crash, threads | `core/topo-core/src/job.rs`, `module/src/relay.ts`, `interface/client.ts`; `core/topo-core/src/pool.rs`, `module/src/thread-choice.ts` |
+
+## `interface`
+
+| File | Task |
+|---|---|
+| `protocol.ts` | Every message and every kind of job with what it takes and returns: `Jobs`, `JobSpec`, `INTERFACE`. |
+| `client.ts` | The page's side, `EngineClient`: runs jobs and replaces a core that crashed or hangs. |
+
+## `module/src`
+
+The core for the browser.
+
+| File | Task |
+|---|---|
+| `worker.ts` | What a page loads. |
+| `relay.ts` | `serveRelay` in that worker: always answers, passes on messages, writes the cancel word. |
+| `core-worker.ts` | The worker that computes: loads the core and serves the engine. |
+| `host.ts` | `serveEngine` connects the engine to its worker. |
+| `engine.ts` | `createEngine`: one job at a time, in steps. |
+| `jobs.ts` | `createJobs`: one case per kind of job, from message to WebAssembly and back. |
+| `core-load.ts` | `loadThreaded`, `loadSingle`, `defaultThreads`. |
+| `pool-worker.ts` | A thread of the pool. |
+| `thread-choice.ts` | `ThreadChoice` looks for the fastest number of threads during a run. |
+| `graphics.ts` | `startGraphics`: lets the waiting core use the graphics card. |
+| `graphics-worker.ts` | The solver on the card. |
+| `graphics-shaders.ts` | The programs of the card. |
+| `graphics-profile.ts` | `Profile`: times of each step, for measuring. |
+| `result-save.ts` | `createSaving`: a result as STL or STEP. |
+| `result-mesh.ts` | `cutResult` cuts the surface of a result with the part (Manifold); `stlOf`. |
+| `result-tidy.ts` | `tidy` keeps a surface closed when points fall together in a file. |
+| `result-recalculate.ts` | `createRecalculation`: the job that computes a result once more. |
+| `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
+| `step-save.ts` | `brepOf` and `solidOf`: a result as a body for STEP. |
+| `effects.ts` | `effectsOf` unpacks what each condition does. |
+| `issue.ts` | `issue`: an error with its code. |
+
+## `module/config`
+
+| File | Task |
+|---|---|
+| `delivery.ts` | `delivery`: licenses and compressed files of the build. |
+| `occt-without-eval.ts` | `occtWithoutEval`: OpenCascade without functions made from text. |
+
+## `core/topo-core/src`
+
+The computations.
+
+| File | Task |
+|---|---|
+| `lib.rs` | The modules. |
+| `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
+| `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
+| `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `evaluate`, `place_density` and `displace` for the outside; `State`. |
+| `opt/criteria.rs` | Optimality criteria, the update of stiff parts. |
+| `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms and of the lightest part. |
+| `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement. |
+| `opt/directions.rs` | `Directions`: forces of uncertain direction. |
+| `opt/projection.rs` | `project`: pushes densities to 0 and 1. |
+| `grid.rs` | `Cubes`: a grid of cubes as a `Discretization`. |
+| `grid/elasticity.rs` | `Elasticity`: stiffness times displacement without a matrix. |
+| `grid/multigrid.rs` | `Multigrid` for it, `cycle_twice`. |
+| `grid/coarsen.rs` | `Coarsening`: from one grid to the next coarser one. |
+| `grid/filter.rs` | `Filter` of the density. |
+| `grid/plane.rs` | `Sheet`: a single layer of cells, solved directly; `Plane`, the solver under it. |
+| `grid/solid.rs` | `volumes`: what of a grid is solid above a level. |
+| `grid/layout.rs` | `Layout`: how values lie in memory. |
+| `grid/tests.rs` | Tests of the grid. |
+| `mesh.rs` | `Free`: a mesh of any cells as a `Discretization`. |
+| `mesh/cells.rs` | The kinds of cells: `Shape`, `Stiffness`, `Bending`. |
+| `mesh/multigrid.rs` | `Multigrid` by smoothed aggregation. |
+| `mesh/filter.rs` | `Filter` of the density. |
+| `mesh/sheet.rs` | `Sheet`: a single layer of cells, solved directly. |
+| `mesh/folded.rs` | `Folded`: the share of a symmetric mesh that is enough. |
+| `mesh/sorted.rs` | `Sorted`: the mesh checked and in an order good for memory. |
+| `mesh/sparse.rs` | `Pattern`, `Graph`: sparse matrices on the nodes. |
+| `mesh/tests.rs` | Tests of the mesh. |
+| `gradients.rs` | `Gradients`: conjugate gradients for both. |
+| `fronts.rs` | `Fronts`: the direct solver for nodes in a plane. |
+| `banded.rs` | `Banded`: the direct solver for the coarsest level. |
+| `accelerator.rs` | `Accelerator`: what a graphics card takes over. |
+| `faces.rs` | Springs over faces and contacts. |
+| `stress.rs` | `Fit`: von Mises stress at the nodes. |
+| `symmetry.rs` | `Symmetry`, `Turn`: symmetric designs, and computing half of a grid. |
+| `job.rs` | `Job`, `Context` with `check_cancelled`, `JobError`, `try_vec`. |
+| `pool.rs` | `Pool`: the threads. |
+| `vector.rs` | `dot`, `sum` and other loops with a fixed order. |
+| `math.rs` | `exp`, `tanh`, `pow`, the same everywhere. |
+| `check.rs` | `SystemCheck`. |
+
+## `core/topo-geom/src`
+
+Parts, their files and conditions.
+
+| File | Task |
+|---|---|
+| `lib.rs` | `OpenFile`, the job that reads a part; `Part`, `Surface`, `Faces`, `Report`. |
+| `run.rs` | `Run`: a part with its conditions, from the grid to the densities; `PartInGrid`, `OnMesh`. |
+| `run/refined.rs` | From large cubes to small ones, for mesh continuation. |
+| `recalculate.rs` | `Recalculation`: a result once more, on two meshes along its surface. |
+| `surface.rs` | `examine` a surface; `Links` between its triangles, from which the faces come. |
+| `repair.rs` | `repair` a surface. |
+| `weld.rs` | `Welder`: loose triangles to shared points. |
+| `iso.rs` | `iso_surface` around the density. |
+| `stl.rs` | Reads STL. |
+| `scan.rs` | `Scanner`: words and numbers of a file, errors with their place. |
+| `memory.rs` | Arrays and a `Table` that report missing memory. |
+| `vector.rs` | `Vec3`. |
+| `angle.rs` | `sin`, `cos` and others, the same everywhere. |
+| `mesh/mod.rs` | What all mesh files share: `Raw`, `Element`, the sides of cells. |
+| `mesh/msh.rs` | Reads Gmsh. |
+| `mesh/vtk.rs` | Reads old VTK. |
+| `mesh/vtu.rs` | Reads VTK in XML. |
+| `mesh/inp.rs` | Reads Abaqus and CalculiX. |
+| `mesh/bdf.rs` | Reads Nastran. |
+| `mesh/write.rs` | Writes `msh` and `vtu`. |
+| `place.rs` | `plan` a grid around a part, `place` the part and its conditions in it; `FaceCondition`, `Placed`. |
+| `place/on_mesh.rs` | `place_on_mesh`: the same on a mesh. |
+| `place/shares.rs` | How much of each cell lies in the part. |
+| `place/spread.rs` | `Spread`: triangles cut at the borders of cells, for loads and springs. |
+| `place/clip.rs` | `Polygon`: cutting one triangle. |
+| `place/spot.rs` | `Spot`: a condition on a circle. |
+| `place/zone.rs` | `Body`, `near`: the cells of a zone. |
+| `place/bolt.rs` | `holes` for bolts, and where head and nut push. |
+| `place/acts.rs` | `Acts`, `Effect`: what each condition does to the finished part. |
+| `place/symmetry.rs` | `symmetries`: which ones a part and its loads have; `turns`. |
+| `place/thin.rs` | `thin`: walls with fewer than three cells. |
+| `place/groups.rs` | `Groups`: which cells hang together. |
+| `place/cubes.rs` | `cubes`: the cells of a part as a mesh. |
+| `place/sampling.rs` | `Sampling`: the density of a mesh read off on a grid. |
+| `place/shape.rs` | `Shape`: the surface as the computations need it. |
+| `place/tree.rs` | `Tree`: boxes around triangles, for searching. |
+| `fitted/mod.rs` | `body_fitted`, `flat_fitted`, `closely_fitted`: hexahedra along the surface. |
+| `fitted/tube.rs` | `Tube`: walls of round tubes. |
+| `fitted/blocks.rs` | Flat faces and cylinders along three directions. |
+| `fitted/overlay.rs` | Any other part: cubes inside, a layer around them. |
+| `fitted/voxels.rs` | `Voxels`: those cubes. |
+| `fitted/ledges.rs` | `ledges` about a cell wide. |
+| `fitted/smooth.rs` | `smooth` moves the points until the cells are good. |
+| `fitted/skin.rs` | `Skin`: the closest place on a face. |
+| `fitted/shapes.rs` | `shapes`: which faces are flat or round. |
+| `fitted/rows.rs` | `divide`: how many cells along each stretch. |
+| `fitted/mirror.rs` | `planes`, `halve`, `unfold` for mirrored parts. |
+| `fitted/plate/mod.rs` | `Plate`: flat parts with any outline. |
+| `fitted/plate/pose.rs` | `Pose`: coordinates that hardly depend on the position. |
+| `fitted/plate/outline.rs` | `Outline`. |
+| `fitted/plate/triangles.rs` | `triangles` in it. |
+| `fitted/plate/field.rs` | `Field`: the directions of the rows. |
+| `fitted/plate/map.rs` | `Map`: coordinates along the rows. |
+| `fitted/plate/squares.rs` | `squares`: the cells from them. |
+| `fitted/plate/cholesky.rs` | `Cholesky`, the solver for `field.rs` and `map.rs`. |
+
+## `core/topo-wasm/src`
+
+What the module calls.
+
+| File | Task |
+|---|---|
+| `lib.rs` | `setup`, threads, cancel, `Failure`, `SystemCheckJob`. |
+| `geometry.rs` | `OpenFileJob`, `OpenPart`, `FittedPart`. |
+| `part.rs` | `PartProblem`: a part with its conditions, call by call; `GridPlan`, `IsoSurface`. |
+| `optimize.rs` | `OptimizationJob`, `OptimizationParameters`, `GridProblem`; what a run returns. |
+| `recalculate.rs` | `RecalculationJob`. |
+| `graphics.rs` | `Graphics`: the card as an `Accelerator`. |
+| `arrays.rs` | Copies of arrays for JavaScript. |
+
+## `core/topo-cli/src`
+
+| File | Task |
+|---|---|
+| `main.rs` | The commands of `hexactine`. |
+| `part.rs` | Own parts: `faces`, `optimize` a job file, `mesh_file`. |
+| `case.rs` | `Case`: the reference cases, and how far a result is from them. |
+
+## Tests and the rest
+
+| Where | What |
+|---|---|
+| `core/topo-core/tests/`, `core/topo-geom/tests/` | One file per topic, against exact solutions and `fixtures/`. |
+| `module/test/` | The module under Node, partly with `support/stand-in-core.ts` in place of the core. |
+| `module/test/browser/` | The finished module in browsers. |
+| `module/bench/` | Times the graphics card against the processor. |
+| `core/build.mjs` | Builds the WebAssembly. |
+| `reference/` | The Python scripts of the reference values. |
