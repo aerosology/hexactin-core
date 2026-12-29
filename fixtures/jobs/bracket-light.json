@@ -1,0 +1,17 @@
+{
+  "file": "../geometry/bracket.stl",
+  "angle": 30,
+  "cell": 2.5,
+  "material": {"young": 2000, "poisson": 0.3},
+  "conditions": [
+    {"type": "fixed", "faces": [9], "components": [true, true, true]},
+    {"type": "bolt", "faces": [10], "head": 22, "ends": [true, true]},
+    {"type": "force", "faces": [11], "force": [100, 0, 20], "per": "total"},
+    {"type": "force", "faces": [3], "force": [0, 0, -0.1], "per": "area"},
+    {"type": "spring", "faces": [1], "stiffness": [0, 5000, 0], "per": "total"},
+    {"type": "spring", "faces": [4], "stiffness": [1, 0, 3], "per": "area"},
+    {"type": "solid", "faces": [5], "depth": 5},
+    {"type": "void", "faces": [8], "depth": 5}
+  ],
+  "parameters": {"volumeFraction": 1, "mostDisplacement": 0.4, "penalty": 3, "epsilon": 1e-06, "filterRadius": 3.75, "moveLimit": 0.05, "betaInterval": 5, "betaMax": 128, "maxIterations": 25, "tolerance": 1e-05}
+}

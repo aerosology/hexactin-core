@@ -196,8 +196,9 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
     };
     println!("iteration     beta         compliance     volume   change");
     let out = part::optimize(Path::new(job), &cx, |i| {
+        let moves = i.displacement.map_or(String::new(), |u| format!("  moves {u:.6}"));
         println!(
-            "{:9} {:8} {:18.10} {:10.6} {:8.5}",
+            "{:9} {:8} {:18.10} {:10.6} {:8.5}{moves}",
             i.number, i.beta, i.compliance, i.volume, i.change
         );
     })?;

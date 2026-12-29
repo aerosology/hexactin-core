@@ -1513,6 +1513,7 @@ fn a_single_layer_between_held_faces_does_not_move_along_z() {
             max_iterations: 1,
             tolerance: 1e-5,
             most_compliance: None,
+            most_displacement: None,
             conservatism: None,
             bending_modes: false,
         };

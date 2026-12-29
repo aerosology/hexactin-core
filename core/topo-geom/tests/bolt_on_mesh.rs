@@ -27,6 +27,7 @@ const SOLID: Parameters = Parameters {
     max_iterations: 1,
     tolerance: 1e-5,
     most_compliance: None,
+    most_displacement: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -322,6 +323,7 @@ fn full(cells: usize) -> State {
         beta: 1.0,
         contact: vec![],
         asymptotes: vec![],
+        finished: 1.0,
     }
 }
 

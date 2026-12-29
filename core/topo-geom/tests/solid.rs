@@ -79,6 +79,7 @@ const PARAMETERS: Parameters = Parameters {
     max_iterations: 1,
     tolerance: 1e-5,
     most_compliance: None,
+    most_displacement: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -94,6 +95,7 @@ fn error(case: &Case, cell: f64, by: f64) -> f64 {
             beta: 1.0,
             contact: vec![],
             asymptotes: vec![],
+            finished: 1.0,
         };
         let mut run = Optimization::on_cut_grid(&grid, &placed.inside, placed.problem, PARAMETERS, Some(solid))?;
         run.step(cx)?;

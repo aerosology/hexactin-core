@@ -320,6 +320,7 @@ const PARAMETERS: Parameters = Parameters {
     max_iterations: 1,
     tolerance: 1e-5,
     most_compliance: None,
+    most_displacement: None,
     conservatism: None,
     bending_modes: false,
 };

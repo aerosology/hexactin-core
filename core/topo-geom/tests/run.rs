@@ -36,6 +36,7 @@ const PARAMETERS: Parameters = Parameters {
     max_iterations: 24,
     tolerance: 1e-5,
     most_compliance: None,
+    most_displacement: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -143,6 +144,7 @@ fn state(run: &Run) -> State {
         design: run.per_cell(&own.design).unwrap().into_owned(),
         contact: run.contact().to_vec(),
         asymptotes: run.per_cell(&own.asymptotes).unwrap().into_owned(),
+        finished: own.finished,
         ..*own
     }
 }
@@ -259,7 +261,7 @@ fn the_page_sees_the_whole_fine_grid_at_any_time() {
     });
 }
 
-/// With the asymptotes of a mechanism and the contact of a bolt as well.
+/// With the asymptotes of a mechanism, the contact of a bolt and a limited displacement as well.
 #[test]
 fn a_saved_design_goes_on_where_it_was() {
     let mechanism = || {
@@ -293,8 +295,19 @@ fn a_saved_design_goes_on_where_it_was() {
         },
         ..Case::new(Some(8))
     };
+    let light = || Case {
+        parameters: Parameters {
+            volume_fraction: 1.0,
+            most_displacement: Some(3.0),
+            beta_interval: 3,
+            beta_max: 8.0,
+            max_iterations: 12,
+            ..PARAMETERS
+        },
+        ..Case::new(Some(8))
+    };
     on(2, |cx| {
-        for case in [&plain as &dyn Fn() -> Case, &mechanism] {
+        for case in [&plain as &dyn Fn() -> Case, &mechanism, &light] {
             let mut whole = case().start(cx).unwrap();
             go(&mut whole, cx, 12);
             for at in [5, 8, 10] {

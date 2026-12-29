@@ -352,6 +352,7 @@ fn holding(mirrored: bool) -> Vec<([usize; 3], bool)> {
         max_iterations: 5,
         tolerance: 1e-5,
         most_compliance: None,
+        most_displacement: None,
         conservatism: None,
         bending_modes: false,
     };
@@ -392,8 +393,23 @@ fn pair(thick: f64) -> Surface {
     surface(&all)
 }
 
-/// Two bolts, and this force on one end of the plate. The wall of the holes and the end stay solid.
-fn two_bolts(part: &Surface, cell: f64, force: [f64; 3]) -> Result<Optimization, JobError> {
+/// The contacts that hold the full part are the first; the finished part is held by those of the design.
+#[test]
+fn a_part_on_bolts_becomes_light() {
+    let part = pair(5.0);
+    let force = [0.0, 0.0, -100.0];
+    let light = |most| two_bolts(&part, 1.5, force, Some(most));
+    let most = 0.008;
+    let run = light(most).unwrap();
+    let last = run.last().unwrap();
+    assert!(!run.state().contact.is_empty() && last.volume < 0.9);
+    assert!((0.8..1.1).contains(&(last.displacement.unwrap() / most)), "{last:?}");
+    let refused = light(1e-9).err().unwrap().to_string();
+    assert!(refused.contains("times as far as allowed"), "{refused}");
+}
+
+/// Two bolts, and this force on one end of the plate, for the stiffest part or one that moves at most this far. The wall of the holes and the end stay solid.
+fn two_bolts(part: &Surface, cell: f64, force: [f64; 3], most: Option<f64>) -> Result<Optimization, JobError> {
     let walls = [-HALF, HALF].map(|h| wall(part, |[x, y, z]| [x - h, y, z])).concat();
     let end = on(part, |p| (p[0] - 2.0 * HALF).abs() < 1e-6);
     let zone = |triangles: &[u32]| FaceCondition::Zone {
@@ -413,16 +429,17 @@ fn two_bolts(part: &Surface, cell: f64, force: [f64; 3]) -> Result<Optimization,
         },
     ];
     let parameters = Parameters {
-        volume_fraction: 0.3,
+        volume_fraction: if most.is_some() { 1.0 } else { 0.3 },
         penalty: 3.0,
         epsilon: 1e-6,
         filter_radius: 1.5 * cell,
         move_limit: 0.02,
-        beta_interval: 50,
+        beta_interval: if most.is_some() { 8 } else { 50 },
         beta_max: 128.0,
-        max_iterations: 3,
+        max_iterations: if most.is_some() { 40 } else { 3 },
         tolerance: 1e-5,
         most_compliance: None,
+        most_displacement: most,
         conservatism: None,
         bending_modes: false,
     };
@@ -444,7 +461,7 @@ fn a_plate_can_be_pulled_across_its_bolts() {
     for thick in [3.0, 5.0] {
         let part = pair(thick);
         for cell in [1.0, 1.5, 2.0] {
-            let run = |force| two_bolts(&part, cell, force).unwrap().last().unwrap().compliance;
+            let run = |force| two_bolts(&part, cell, force, None).unwrap().last().unwrap().compliance;
             let straight = run([100.0, 0.0, 0.0]);
             // Next to nothing of the force along the bolts changes next to nothing.
             close(run([100.0, 0.0, 0.01]), straight, 1e-3);

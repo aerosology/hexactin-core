@@ -31,6 +31,7 @@ const PARAMETERS: Parameters = Parameters {
     max_iterations: 30,
     tolerance: 1e-5,
     most_compliance: None,
+    most_displacement: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -507,6 +508,7 @@ fn solid(part: &Part, material: Material, conditions: &[FaceCondition]) -> f64 {
         beta: 1.0,
         contact: vec![],
         asymptotes: vec![],
+        finished: 1.0,
     };
     let parameters = Parameters {
         volume_fraction: 1.0,

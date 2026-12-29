@@ -203,6 +203,19 @@ describe.each([
     expect(resultOf('optimize', await run(2, { ...spec, parameters: { ...parameters, maxIterations: 5 }, from: state }))).toMatchObject({ state: { iterations: 5 } });
   });
 
+  it('goes on with a light part from what its optimizer remembers', async () => {
+    const from = part(3);
+    const parameters = { ...from.parameters, mostDisplacement: 0.5 };
+    readAtOnce(1);
+    const { state, iterations } = resultOf('optimize', await run(1, { ...from, parameters }));
+    const seen = [...reports().flatMap((p) => p.iterations), ...iterations];
+    expect(seen.map((i) => i.displacement)).toEqual([1, 1 / 2, 1 / 3]);
+    expect(state).toMatchObject({ finished: 0.8, asymptotes: { length: 4 * state.design.length } });
+    readAtOnce(2);
+    const longer = { ...from, parameters: { ...parameters, maxIterations: 5 }, from: { ...state, finished: 0.7 } };
+    expect(resultOf('optimize', await run(2, longer))).toMatchObject({ state: { iterations: 5, finished: 0.7 } });
+  });
+
   it('keeps the design when the solid part does not carry the load, or when there is no memory for its deformation', async () => {
     expect(resultOf('optimize', await run(1, job(1)))).toMatchObject({ deformation: 'not-carried', state: { iterations: 1 } });
     await start({ shared, noRoom: true });

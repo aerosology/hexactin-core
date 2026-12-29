@@ -298,6 +298,7 @@ impl Recalculation {
             max_iterations: 1,
             tolerance: 1.0,
             most_compliance: (!problem.output.is_empty()).then_some(f64::MAX),
+            most_displacement: None,
             conservatism: (!problem.turning.is_empty()).then_some(0.0),
             bending_modes: true,
         };
@@ -308,6 +309,7 @@ impl Recalculation {
             beta: 1.0,
             contact: vec![],
             asymptotes: vec![],
+            finished: 1.0,
         };
         Ok(Placed {
             job: Optimization::on_mesh(&volume.mesh, problem, parameters, Some(solid))?,
