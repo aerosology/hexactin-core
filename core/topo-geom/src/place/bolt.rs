@@ -148,7 +148,11 @@ pub fn drilled(
     }
     for wall in walls {
         cx.check_cancelled()?;
-        let hole = fit(shape, &wall, stretch)?;
+        let corners = reached(shape, &wall, stretch);
+        if corners.is_empty() {
+            continue;
+        }
+        let hole = fit(shape, &wall, &corners, stretch)?;
         let mut drilled = Drilled {
             hole,
             wall,
@@ -190,6 +194,9 @@ pub fn drilled(
             }
         }
         push(&mut holes, drilled)?;
+    }
+    if holes.is_empty() {
+        return bad("its stretch has nothing of the hole");
     }
     Ok(holes)
 }
@@ -301,26 +308,24 @@ impl Around<'_> {
         drilled.hole.flat[end] = twice > LEAST_RING * hole.radius * hole.radius;
     }
 
-    /// Whether a face closes this end of the hole or makes it narrower, so that no head gets in there.
+    /// Whether faces that lead inward from the edge of this end close the hole or make it narrower, so that no head gets
+    /// in there.
     fn is_closed(&self, hole: &Hole, end: usize) -> bool {
+        let [radius, at] = hole.rims[end];
         let near = 10.0 * ROUNDING * hole.radius;
-        let mut there: Vec<u32> = self.triangles.iter().map(|(_, t)| *t).collect();
-        there.sort_unstable();
-        there.dedup();
-        let faces_in = |t: &Corners| {
-            let along = normal(*t)[hole.axis];
-            t.iter().all(|p| (p[hole.axis] - hole.ends[end]).abs() <= near) && (along > 0.0) == (end == 0)
-        };
-        let corners = there.iter().map(|t| self.shape.triangles[*t as usize]);
-        let twice: f64 = corners
-            .filter(faces_in)
-            .flat_map(|t| {
-                fan(&under(hole, hole.radius, t))
-                    .map(|t| length(normal(t)))
-                    .collect::<Vec<_>>()
+        let points = self.triangles.iter().map(|(p, _)| *p);
+        let rim: BTreeSet<u32> = points
+            .filter(|p| {
+                let p = self.surface.points[*p as usize];
+                (p[hole.axis] - at).abs() <= near && hole.off_axis(p) <= radius + near
             })
-            .sum();
-        twice > LEAST_RING * hole.radius * hole.radius
+            .collect();
+        let along = |t: u32| normal(self.shape.triangles[t as usize])[hole.axis] * if end == 0 { 1.0 } else { -1.0 };
+        let inward = self.grow(&rim, |t| {
+            let corners = self.shape.triangles[t as usize];
+            along(t) > SLIGHT * length(normal(corners)) && corners.iter().all(|p| hole.off_axis(*p) <= radius + near)
+        });
+        inward.into_iter().map(along).sum::<f64>() > LEAST_RING * hole.radius * hole.radius
     }
 
     /// The sides that no other of these triangles shares, in the direction of their triangle.
@@ -394,8 +399,36 @@ fn normal([a, b, c]: Corners) -> Vec3 {
     cross(sub(b, a), sub(c, a))
 }
 
-/// The hole around a wall, of which only the stretch has to be whole and round.
-fn fit(shape: &Shape, wall: &[u32], stretch: Option<&Spot>) -> Result<Hole, JobError> {
+/// The triangles that a stretch has something of.
+fn reached(shape: &Shape, wall: &[u32], stretch: Option<&Spot>) -> Vec<Corners> {
+    let mut all: Vec<Corners> = wall.iter().map(|t| shape.triangles[*t as usize]).collect();
+    if let Some(Spot::Stretch { from, to }) = stretch {
+        let way = sub(*to, *from);
+        let long = length(way);
+        let at = |p: &Vec3| dot(sub(*p, *from), way) / long;
+        let ends = |t: &Corners| {
+            t.iter()
+                .map(at)
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], x| [a.min(x), b.max(x)])
+        };
+        let [low, high] = all
+            .iter()
+            .map(ends)
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], [c, d]| {
+                [a.min(c), b.max(d)]
+            });
+        // One that only touches it is not part of it.
+        let least = ROUNDING * (high - low);
+        all.retain(|t| {
+            let [low, high] = ends(t);
+            high > least && low < long - least
+        });
+    }
+    all
+}
+
+/// The hole around a wall, of which only what the stretch has, `reached`, has to be whole and round.
+fn fit(shape: &Shape, wall: &[u32], reached: &[Corners], stretch: Option<&Spot>) -> Result<Hole, JobError> {
     let no_hole = || bad("its faces are not the whole wall of a round hole along x, y or z");
     let all = || wall.iter().map(|t| shape.triangles[*t as usize]);
     let twice: f64 = all().map(|t| length(normal(t))).sum();
@@ -420,15 +453,9 @@ fn fit(shape: &Shape, wall: &[u32], stretch: Option<&Spot>) -> Result<Hole, JobE
         }
         _ => whole_wall,
     };
-    // One that only touches the stretch is not part of it.
-    let least = ROUNDING * (whole_wall[1] - whole_wall[0]);
-    let corners =
-        || all().filter(|t| t.iter().any(|p| p[axis] > cut[0] + least) && t.iter().any(|p| p[axis] < cut[1] - least));
+    let corners = || reached.iter().copied();
     let points = || corners().flatten();
-    let count = 3.0 * corners().count() as f64;
-    if count == 0.0 {
-        return bad("its stretch has nothing of the hole");
-    }
+    let count = 3.0 * reached.len() as f64;
     let mean = scale(points().fold([0.0; 3], add), 1.0 / count);
 
     // The circle x² + y² = 2ax + 2by + c with the least error, around the mean of the points: there the sums of x and y

@@ -381,7 +381,7 @@ parallel planes, does the same for some of the depth of a hole.
 flat ring in that plane, integrated exactly in the cells next to it, below cells that stay void as their center lies in the pocket. On an own mesh the
 ring is made of the sides between emptied cells and the others, so it is off by up to a cell. A solid plate is as stiff as one with a real bore within
 3 % with 12 cells per radius of the hole. A saved or recalculated result gets the exact pocket (`module/src/pockets.ts`): the density next to it goes on
-into it first, as emptied cells end up to half a cell beside its floor.
+into it first, as emptied cells end up to half a cell beside its floor. A head is refused if other pockets empty more than half of what lies under it.
 
 A **zone** lies behind faces or in a body of its own (`place/zone.rs`), a box or a cylinder, and has the cells with their center in it. Forces and
 outputs leave out what of their faces lies in front of a void cell: nothing would carry them there. With a symmetry the zones count for

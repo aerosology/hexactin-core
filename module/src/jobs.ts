@@ -495,8 +495,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
   }
 
-  function surfaceAround(id: JobId, { grid, density, level, pockets = [] }: Pick<JobSpec<'save-result'>, 'grid' | 'density' | 'level' | 'pockets'>): Surface {
-    const around = new api.IsoSurface(id, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), pockets.length ? upToPockets(grid, density, pockets) : density, level);
+  function surfaceAround(id: JobId, { grid, density, level, pockets = [], ofMesh = false }: Pick<JobSpec<'save-result'>, 'grid' | 'density' | 'level' | 'pockets' | 'ofMesh'>): Surface {
+    const around = new api.IsoSurface(id, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), pockets.length ? upToPockets(grid, density, pockets, ofMesh) : density, level);
     try {
       return { points: around.points(), triangles: around.triangles() };
     } finally {

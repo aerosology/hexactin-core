@@ -94,10 +94,12 @@ enum AimEntry {
 /// The condition then acts on what lies at most `radius` away from `center` only, or between the planes through both
 /// points, across the line from one to the other.
 #[derive(Clone, Copy, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum SpotEntry {
-    Ball { center: [f64; 3], radius: f64 },
-    Stretch { from: [f64; 3], to: [f64; 3] },
+#[serde(deny_unknown_fields)]
+struct SpotEntry {
+    center: Option<[f64; 3]>,
+    radius: Option<f64>,
+    from: Option<[f64; 3]>,
+    to: Option<[f64; 3]>,
 }
 
 #[derive(Deserialize)]
@@ -267,9 +269,10 @@ fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
     };
     Ok(match within {
         Some(spot) => FaceCondition::Within {
-            spot: match spot {
-                SpotEntry::Ball { center, radius } => Spot::Ball { center, radius },
-                SpotEntry::Stretch { from, to } => Spot::Stretch { from, to },
+            spot: match (spot.center, spot.radius, spot.from, spot.to) {
+                (Some(center), Some(radius), None, None) => Spot::Ball { center, radius },
+                (None, None, Some(from), Some(to)) => Spot::Stretch { from, to },
+                _ => return Err("`within` needs either `center` and `radius` or `from` and `to`".into()),
             },
             condition: Box::new(condition),
         },

@@ -3,7 +3,7 @@
 use super::bolt::{Ring, drilled, no_seat};
 use super::shape::Shape;
 use super::zone::ROUNDING;
-use super::{Body, Checked, Pieces, held};
+use super::{Body, Checked, FaceCondition, Pieces, held};
 use crate::Surface;
 use crate::memory::make_room;
 use crate::vector::Vec3;
@@ -52,8 +52,31 @@ impl Sunk {
     }
 }
 
+/// Those of the conditions that are bolts.
+pub fn bolts(
+    surface: &Surface,
+    shape: &Shape,
+    conditions: &[Checked<'_>],
+    cx: &Context<'_>,
+) -> Result<Vec<Option<Bolts>>, JobError> {
+    let bolts = |one: &Checked<'_>| match one.condition {
+        FaceCondition::Bolt { head, ends, .. } => Bolts::new(surface, shape, one, *head, *ends, cx).map(Some),
+        _ => Ok(None),
+    };
+    conditions.iter().map(bolts).collect()
+}
+
+pub fn pockets(bolts: &[Option<Bolts>]) -> Vec<Body> {
+    let heads = bolts.iter().flatten().flat_map(|b| &b.heads);
+    let pocket = |head: &Head| match &head.on {
+        Seat::OnFaces(_) => None,
+        Seat::Sunk(sunk) => Some(sunk.pocket),
+    };
+    heads.filter_map(pocket).collect()
+}
+
 impl Bolts {
-    pub fn new(
+    fn new(
         surface: &Surface,
         shape: &Shape,
         condition: &Checked<'_>,
@@ -93,13 +116,6 @@ impl Bolts {
         }
         Ok(Self { bands, heads })
     }
-
-    pub fn sunk(&self) -> impl Iterator<Item = &Sunk> {
-        self.heads.iter().filter_map(|head| match &head.on {
-            Seat::OnFaces(_) => None,
-            Seat::Sunk(sunk) => Some(sunk),
-        })
-    }
 }
 
 /// Contacts with the mean displacement of each piece only. The mean decides whether a piece holds, so nothing else may
@@ -116,8 +132,13 @@ pub fn add_contacts(problem: &mut Problem, springs: Vec<FaceSpring>, push: [f64;
     Ok(())
 }
 
-pub fn no_floor(place: &str) -> JobError {
-    JobError::BadInput(format!(
+/// Refuses a head with less than half of what lies under it, as other pockets empty the rest.
+pub fn check_floor(all: &[FaceSpring], left: &[FaceSpring], place: &str) -> Result<(), JobError> {
+    let area = |springs: &[FaceSpring]| -> f64 { springs.iter().flat_map(|s| s.matrix()).flatten().sum() };
+    if !left.is_empty() && area(left) >= 0.5 * area(all) {
+        return Ok(());
+    }
+    Err(JobError::BadInput(format!(
         "{place}: the part has nothing under the head at this depth for cells of this size"
-    ))
+    )))
 }

@@ -601,6 +601,8 @@ export interface SaveResultSpec {
   readonly moved: readonly Uint32Array[];
   /** Cut out of the part as well: those of its bolts, see `Hole`. Material under their floors reaches up to these. */
   readonly pockets?: readonly Pocket[];
+  /** Whether the density was read off a mesh, from the file or fitted: then emptied cells may end further beside a pocket. */
+  readonly ofMesh?: boolean;
   /** For the format `step`, the original STEP file: what is left of its faces is then exact. Moved to the engine. */
   readonly bytes?: ArrayBuffer;
 }
@@ -713,7 +715,10 @@ export interface Hole {
   /** Whether a flat face for a head or a nut lies around each rim. */
   readonly flat: readonly [boolean, boolean];
   readonly cones: readonly [boolean, boolean];
-  /** Whether an end lies inside the hole, as the stretch ends there: then a head has a pocket, from there to that end of `whole`. */
+  /**
+   * Whether an end lies inside the hole, as the stretch ends there: then a head has a pocket, from there to that end
+   * of `whole`; whether it gets in there from further out is not checked.
+   */
   readonly sunk: readonly [boolean, boolean];
   /** Where the hole itself ends, if `sunk` with its chamfer or countersink; the smaller coordinate first. */
   readonly whole: readonly [number, number];

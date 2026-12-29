@@ -26,7 +26,7 @@ use acts::On;
 pub(crate) use acts::Solved;
 pub use acts::{Acts, Effect};
 pub use bolt::{Hole, holes};
-use bolts::{Bolts, Seat, Sunk, add_contacts, no_floor};
+use bolts::{Seat, Sunk, add_contacts, bolts, check_floor, pockets};
 pub use cubes::cubes;
 use groups::Groups;
 pub use on_mesh::place_on_mesh;
@@ -281,8 +281,10 @@ pub fn place(
     let mut problem = Problem::new(material, grid.cell_count(), nodes)?;
     let spread = Spread::new(grid, &inside, cx);
     let mut acts = Acts::new(material.young, &conditions, &shape);
-    let mut pockets = vec![];
-    for (n, one) in conditions.iter().enumerate() {
+    let bolts = bolts(surface, &shape, &conditions, cx)?;
+    let pockets = pockets(&bolts);
+    let is_emptied = |cell| pockets.iter().any(|pocket| pocket.has(center_of(grid, cell)));
+    for (n, (one, bolts)) in conditions.iter().zip(&bolts).enumerate() {
         let before = (problem.face_springs.len(), problem.contacts.len());
         cx.check_cancelled()?;
         let Checked { condition, place, .. } = one;
@@ -297,8 +299,8 @@ pub fn place(
                 let corners = one.corners(&shape);
                 add_springs(&spread, corners, place, stiffness, &mut problem.face_springs)?;
             }
-            FaceCondition::Bolt { head, ends, .. } => {
-                let bolts = Bolts::new(surface, &shape, one, *head, *ends, cx)?;
+            FaceCondition::Bolt { .. } => {
+                let bolts = bolts.as_ref().expect("every bolt was found above");
                 for (pieces, stiffness) in &bolts.bands {
                     let corners = pieces.iter().map(|(_, corners)| *corners);
                     add_springs(&spread, corners, place, *stiffness, &mut problem.face_springs)?;
@@ -313,15 +315,18 @@ pub fn place(
                         Seat::Sunk(sunk) => {
                             let corners = sunk.floor.iter().copied();
                             let home = |p| Ok(under_pocket(&spread, sunk, p));
-                            add_springs_on(&spread, corners, &home, head.stiffness, &mut springs)?;
-                            if springs.is_empty() {
-                                return Err(no_floor(place));
-                            }
+                            let mut all = vec![];
+                            add_springs_on(&spread, corners.clone(), &home, head.stiffness, &mut all)?;
+                            let left = |p| {
+                                let cell = under_pocket(&spread, sunk, p);
+                                Ok(cell.filter(|c| !is_emptied(number(grid.cells, *c))))
+                            };
+                            add_springs_on(&spread, corners, &left, head.stiffness, &mut springs)?;
+                            check_floor(&all, &springs, place)?;
                         }
                     }
                     add_contacts(&mut problem, springs, head.push)?;
                 }
-                pockets.extend(bolts.sunk().map(|sunk| sunk.pocket));
             }
             // They need to know what is held.
             FaceCondition::Force { .. } | FaceCondition::Output { .. } => {}
@@ -360,9 +365,9 @@ pub fn place(
         }
         acts.add_new_springs(n, &problem, before, |cell| acts::corners_of(grid, cell))?;
     }
-    for pocket in pockets {
+    if !pockets.is_empty() {
         for (cell, zone) in problem.zones.iter_mut().enumerate() {
-            if pocket.has(center_of(grid, cell)) && in_part(&inside[cell]) {
+            if in_part(&inside[cell]) && is_emptied(cell) {
                 *zone = Zone::Void;
             }
         }

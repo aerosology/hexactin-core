@@ -114,3 +114,11 @@ it('the finished part hangs on the head inside its hole', async () => {
     .filter(([x = 0, y = 0, z = 0]) => Math.hypot(x - 10, y - 10) < 5.9 && z > floor + 1e-3);
   expect(inPocket).toEqual([]);
 });
+
+it('a seat is whole where a mesh with larger cells than the grid was emptied further', async () => {
+  const pocket = pocketAt(3.7);
+  const spec = { kind: 'save-result', format: 'stl', surface: plate, grid, density: densityWith(pocketAt(2.2)), level: 0.5, deviation: 0, held: none, loaded: none, moved: [], pockets: [pocket] } as const;
+  const exact = 400 * 6 - Math.PI * (9 * 3.7 + 36 * 2.3);
+  expect(Math.abs((await run({ ...spec, ofMesh: true })).volume / exact - 1)).toBeLessThan(2e-3);
+  expect((await run(spec)).volume / exact).toBeLessThan(0.98);
+});

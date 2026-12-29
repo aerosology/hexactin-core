@@ -359,9 +359,13 @@ impl Load<'_> {
             (Spot::Stretch { from, to }, Spot::Stretch { from: low, to: high }) => {
                 let [from, to] = [from, to].map(|p| image(*p));
                 let long = length(sub(to, from));
-                let off = |p: &Vec3, q: Vec3| (dot(sub(*p, q), sub(to, from)) / long).abs() <= near;
-                let along = length(cross(sub(to, from), sub(*high, *low)));
-                along <= near * long && (off(low, from) && off(high, to) || off(low, to) && off(high, from))
+                let way = scale(sub(to, from), 1.0 / long);
+                // Where in the part, as beyond it they do not matter.
+                let reach = 0.5 * (0..3).map(|d| way[d].abs() * (max[d] - min[d])).sum::<f64>();
+                let at = |p: Vec3| dot(sub(p, middle), way).clamp(-reach, reach);
+                let is = |p: &Vec3, q: Vec3| (at(*p) - at(q)).abs() <= near;
+                length(cross(way, sub(*high, *low))) <= near
+                    && (is(low, from) && is(high, to) || is(low, to) && is(high, from))
             }
             _ => false,
         }

@@ -2,7 +2,8 @@ use super::shape::Shape;
 use super::tree::Tree;
 use super::zone::{ROUNDING, distance};
 use super::{
-    Acts, Bolts, Checked, FaceCondition, On, Per, Seat, Sunk, acts, add_contacts, all_void, area, held, no_floor,
+    Acts, Body, Checked, FaceCondition, On, Per, Seat, Sunk, acts, add_contacts, all_void, area, bolts, check_floor,
+    held, pockets,
 };
 use crate::memory::{CHUNK, make_room, numbered, push, room_for};
 use crate::mesh::{key, measure, side_of, sides};
@@ -45,16 +46,11 @@ pub fn place_on_mesh(
     for one in &conditions {
         own.add_zone(&shape, one, &mut problem.zones, cx)?;
     }
-    let bolts: Vec<Option<Bolts>> = conditions
-        .iter()
-        .map(|one| match one.condition {
-            FaceCondition::Bolt { head, ends, .. } => Bolts::new(surface, &shape, one, *head, *ends, cx).map(Some),
-            _ => Ok(None),
-        })
-        .collect::<Result<_, _>>()?;
-    for sunk in bolts.iter().flatten().flat_map(Bolts::sunk) {
+    let bolts = bolts(surface, &shape, &conditions, cx)?;
+    let pockets = pockets(&bolts);
+    for pocket in &pockets {
         for (cell, zone) in problem.zones.iter_mut().enumerate() {
-            if sunk.pocket.has(own.center(cell)) {
+            if pocket.has(own.center(cell)) {
                 *zone = Zone::Void;
             }
         }
@@ -152,11 +148,14 @@ pub fn place_on_mesh(
                 for head in &bolts.heads {
                     let springs = match &head.on {
                         Seat::OnFaces(pieces) => own.springs(&shape, pieces, head.stiffness)?,
-                        Seat::Sunk(sunk) => own.springs_under(sunk, head.stiffness, cx)?,
+                        Seat::Sunk(sunk) => {
+                            let [all, left] = [std::slice::from_ref(&sunk.pocket), &pockets]
+                                .map(|emptied| own.springs_under(sunk, emptied, head.stiffness, cx));
+                            let left = left?;
+                            check_floor(&all?, &left, place)?;
+                            left
+                        }
                     };
-                    if springs.is_empty() && matches!(head.on, Seat::Sunk(_)) {
-                        return Err(no_floor(place));
-                    }
                     add_contacts(&mut problem, springs, head.push)?;
                 }
             }
@@ -456,8 +455,14 @@ impl<'a> OwnMesh<'a> {
         Ok(springs)
     }
 
-    /// One spring for each side between a cell of the pocket and one behind its floor.
-    fn springs_under(&self, sunk: &Sunk, stiffness: [f64; 3], cx: &Context<'_>) -> Result<Vec<FaceSpring>, JobError> {
+    /// One spring for each cell behind the floor of a pocket that is not `emptied`, over its sides to cells of the pocket.
+    fn springs_under(
+        &self,
+        sunk: &Sunk,
+        emptied: &[Body],
+        stiffness: [f64; 3],
+        cx: &Context<'_>,
+    ) -> Result<Vec<FaceSpring>, JobError> {
         let kinds = &self.volume.mesh.kinds;
         let is_taken = |cell: usize| sunk.pocket.has(self.center(cell));
         let mut open = BTreeSet::new();
@@ -476,7 +481,10 @@ impl<'a> OwnMesh<'a> {
                 cx.check_cancelled()?;
             }
             let nodes = self.cell(cell);
-            if open.is_empty() || sunk.is_beyond(self.center(cell)[sunk.axis]) || is_taken(cell) {
+            if open.is_empty()
+                || sunk.is_beyond(self.center(cell)[sunk.axis])
+                || emptied.iter().any(|e| e.has(self.center(cell)))
+            {
                 continue;
             }
             // By the corners of the cell

@@ -9,6 +9,10 @@ type Shape = ReturnType<OcctKernel['importStep']>;
 const SIDES = 128;
 /** So much longer beyond the open end than the pocket, as a share of its radius: no skin may stay there. */
 const LONGER = 0.01;
+/** Half a cell of a mesh, in cells of the grid that its density is read off to; some are larger than others. */
+const HALF_OF_MESH = 2;
+/** As a share of a distance, as in the core: a center exactly on the floor belongs to the pocket. */
+const ROUNDING = 1e-9;
 
 /** Along the pocket from its floor, and two directions across it, all of length 1. */
 function frameOf({ from, to }: Pocket): { readonly u: Point; readonly v: Point; readonly along: Point; readonly length: number } {
@@ -41,9 +45,9 @@ export function pocketInStep(kernel: OcctKernel, pocket: Pocket): Shape {
 
 /**
  * The density with the material around the pockets going on into them, for a cut there: in the result it ends with whole cells,
- * up to half of one beside floor and side.
+ * up to half of one beside floor and side. `ofMesh`: these are of a mesh that the density was read off.
  */
-export function upToPockets({ cells, size, origin }: GridSpec, density: Float32Array, pockets: readonly Pocket[]): Float32Array {
+export function upToPockets({ cells, size, origin }: GridSpec, density: Float32Array, pockets: readonly Pocket[], ofMesh: boolean): Float32Array {
   const filled = density.slice();
   const [nx, ny, nz] = [cells[0] + 1, cells[1] + 1, cells[2] + 1];
   const nodeAt = (i: number, j: number, k: number) => (i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz ? i + nx * (j + ny * k) : -1);
@@ -52,27 +56,37 @@ export function upToPockets({ cells, size, origin }: GridSpec, density: Float32A
   /** Beside a cell that a pocket empties, and not filled yet. */
   const open = new Set<number>();
   const frames = pockets.map((pocket) => ({ ...pocket, ...frameOf(pocket) }));
-  const inPocket = ({ from, along, length, radius }: (typeof frames)[number], p: Point) => {
+  const placeIn = ({ from, along }: (typeof frames)[number], p: Point) => {
     const off = minus(p, from);
     const above = dot(off, along);
     const out = minus(off, [above * along[0], above * along[1], above * along[2]]);
-    return { above, out, across: Math.hypot(...out), isIn: above >= 0 && above <= length && Math.hypot(...out) <= radius };
+    return { above, out, across: Math.hypot(...out) };
   };
-  for (let k = 0; k < cells[2]; k++) {
-    for (let j = 0; j < cells[1]; j++) {
-      for (let i = 0; i < cells[0]; i++) {
-        const center = place(i + 0.5, j + 0.5, k + 0.5);
-        if (frames.some((frame) => inPocket(frame, center).isIn)) for (let c = 0; c < 8; c++) open.add(nodeAt(i + (c & 1), j + (c >> 1 & 1), k + (c >> 2)));
+  const wider = ofMesh ? HALF_OF_MESH * Math.max(...size) : 0;
+  for (const frame of frames) {
+    const { length, radius, from, to } = frame;
+    const slack = ROUNDING * length;
+    const reach = radius + wider;
+    const [low, high] = ([[Math.min, Math.floor, -1], [Math.max, Math.ceil, 1]] as const).map(([least, whole, side]) =>
+      ([0, 1, 2] as const).map((d) => Math.min(cells[d], Math.max(0, whole((least(from[d], to[d]) + side * reach - origin[d]) / size[d]))))) as [number[], number[]];
+    const [[x0 = 0, y0 = 0, z0 = 0], [x1 = 0, y1 = 0, z1 = 0]] = [low, high];
+    for (let k = z0; k < z1; k++) {
+      for (let j = y0; j < y1; j++) {
+        for (let i = x0; i < x1; i++) {
+          const { above, across } = placeIn(frame, place(i + 0.5, j + 0.5, k + 0.5));
+          if (above < -slack - wider || above > length + slack || across > reach * (1 + ROUNDING)) continue;
+          for (let c = 0; c < 8; c++) open.add(nodeAt(i + (c & 1), j + (c >> 1 & 1), k + (c >> 2)));
+        }
       }
     }
   }
-  // The second time for the first nodes inside, which the surface needs beyond the cut
-  for (let time = 0; time < 2; time++) {
+  // Layer by layer inward, the last one for the first nodes inside, which the surface needs beyond the cut
+  for (let layer = 0; layer < (ofMesh ? HALF_OF_MESH : 0) + 2; layer++) {
     const now: [number, number][] = [];
     for (const n of open) {
       const at = [n % nx, Math.floor(n / nx) % ny, Math.floor(n / (nx * ny))] as const;
       const p = place(...at);
-      const { along, radius, above, out, across } = frames.map((frame) => ({ ...frame, ...inPocket(frame, p) }))
+      const { along, radius, above, out, across } = frames.map((frame) => ({ ...frame, ...placeIn(frame, p) }))
         .reduce((a, b) => (Math.max(-a.above, a.across - a.radius) <= Math.max(-b.above, b.across - b.radius) ? a : b));
       // Out of the pocket the shortest way
       const way: Point = above < radius - across || across === 0 ? [-along[0], -along[1], -along[2]] : [out[0] / across, out[1] / across, out[2] / across];

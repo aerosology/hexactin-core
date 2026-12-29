@@ -495,6 +495,7 @@ fn stretches_have_to_be_images_of_each_other_for_a_symmetry() {
     assert_eq!(by_all(&[hold(0.0, 2.0)]), [true, true, false]);
     assert_eq!(by_all(&[hold(2.0, 4.0)]), [true, true, true]);
     assert_eq!(by_all(&[hold(4.0, 2.0)]), [true, true, true]);
+    assert_eq!(by_all(&[hold(-1.0, 6.0)]), [true, true, true]);
     assert_eq!(by_all(&[hold(0.0, 2.0), hold(4.0, 6.0)]), [true, true, true]);
     assert_eq!(by_all(&[hold(0.0, 2.0), hold(4.1, 6.0)]), [true, true, false]);
     let one = |low, high, ends| within(depth(low, high, 2, 1.0), bolt(triangles.clone(), None, ends));
@@ -520,4 +521,56 @@ fn stretches_have_to_be_images_of_each_other_for_a_symmetry() {
         })
     });
     close(found[1], found[0], 1e-6);
+}
+
+/// Two heads whose pockets together leave no cell between them
+#[test]
+fn a_head_does_not_rest_on_what_another_pocket_empties() {
+    let surface = plate(PLAIN, 2, 1.0);
+    let one = bolt(wall(&surface, PLAIN, 2, 1.0), None, [true; 2]);
+    let between = |low, high| within(depth(low, high, 2, 1.0), one.clone());
+    for (low, high) in [(2.6, 3.4), (2.9, 3.3)] {
+        assert!(refused(on_grid(&surface, 1.0, &[between(low, high)])).contains("nothing under the head"));
+    }
+    let on_solid = |problem: &Problem| {
+        let contacts = problem.contacts.iter();
+        assert!(contacts.clone().count() > 0);
+        assert!(
+            contacts
+                .map(|c| c.spring.cell)
+                .all(|cell| problem.zones[cell] != Zone::Void)
+        );
+    };
+    on_solid(&on_grid(&surface, 1.0, &[between(2.4, 3.6)]).unwrap().1.problem);
+    for cut in CUTS {
+        let part = meshed(cut, 1, 1.0);
+        let one = bolt(wall(&part.surface, PLAIN, 2, 1.0), None, [true; 2]);
+        match on_mesh(&part, &[within(depth(2.6, 3.4, 2, 1.0), one)]) {
+            Ok(problem) => on_solid(&problem),
+            Err(JobError::BadInput(what)) => assert!(what.contains("nothing under the head"), "{what}"),
+            Err(other) => panic!("{other}"),
+        }
+    }
+}
+
+/// A hole drilled into the plate: its tip is a cone.
+#[test]
+fn a_tip_closes_a_hole_and_its_pieces_beyond_the_stretch_do_not_count() {
+    const TIP: Outline = &[[3.0, 4.5], [0.001, 5.5], [0.001, 6.0]];
+    let surface = plate(TIP, 2, 1.0);
+    let triangles = wall(&surface, TIP, 2, 1.0);
+    let [hole] = found(&surface, &triangles, depth(0.0, 2.5, 2, 1.0)).unwrap()[..] else {
+        panic!("one hole")
+    };
+    assert_eq!((hole.sunk, hole.flat), ([false, true], [true, false]));
+
+    // A groove divides the wall.
+    const GROOVE: Outline = &[[3.0, 2.5], [4.0, 2.5], [4.0, 4.0], [3.0, 4.0], [3.0, 6.0]];
+    let surface = plate(GROOVE, 2, 1.0);
+    let both = wall(&surface, PLAIN, 2, 1.0);
+    let holes = found(&surface, &both, depth(0.0, 2.0, 2, 1.0)).unwrap();
+    assert_eq!(holes.len(), 1);
+    close(holes[0].ends[1], 2.0, 1e-9);
+    let one = within(depth(0.0, 2.0, 2, 1.0), bolt(both, None, [true, false]));
+    assert!(on_grid(&surface, 1.0, &[one]).is_ok());
 }
