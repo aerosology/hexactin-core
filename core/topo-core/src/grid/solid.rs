@@ -2,7 +2,7 @@
 
 use super::elasticity::{FAR, NEAR, stored_row};
 use super::{Cubes, corners, nodes};
-use crate::discretization::{number, place, range_of, share_above};
+use crate::discretization::{Volumes, number, place, range_of, share_above};
 use crate::job::{JobError, try_vec};
 
 /// Trees of nodes, each named by its root.
@@ -46,7 +46,7 @@ fn held(cubes: &Cubes) -> Result<Vec<bool>, JobError> {
     Ok(all)
 }
 
-pub fn volumes(cubes: &Cubes, physical: &[f64], level: f64, load: &[f64]) -> Result<Vec<f64>, JobError> {
+pub fn volumes(cubes: &Cubes, physical: &[f64], level: f64, load: &[f64]) -> Result<Volumes, JobError> {
     let (cells, count) = (cubes.layout.cells, cubes.shares.len());
     let is_solid = |node: usize| physical[node] > level && cubes.shares[node] > 0.0;
     let mut bodies = Bodies(try_vec(0, count)?);
@@ -82,7 +82,10 @@ pub fn volumes(cubes: &Cubes, physical: &[f64], level: f64, load: &[f64]) -> Res
         }
     }
 
-    let mut volumes = try_vec(0.0, count)?;
+    let mut volumes = Volumes {
+        of_nodes: try_vec(0.0, count)?,
+        in_cells: try_vec([0.0; 8], cubes.layout.cell_count())?,
+    };
     let eighth = cubes.size.iter().product::<f64>() * cubes.edge.powi(3) / 8.0;
     // Of corner `a` at the Gauss point `q`
     let weight = |a: usize, q: usize| (0..3).fold(1.0, |w, d| w * if (a ^ q) >> d & 1 == 0 { NEAR } else { FAR });
@@ -99,12 +102,13 @@ pub fn volumes(cubes: &Cubes, physical: &[f64], level: f64, load: &[f64]) -> Res
         let range = range_of(density.into_iter());
         for (q, weights) in weights.iter().enumerate() {
             let middle = density.iter().zip(weights).map(|(rho, w)| rho * w).sum();
-            let volume = eighth * share(cell, q) * share_above(level, middle, 0.5 * range);
+            let filled = share(cell, q) * share_above(level, middle, 0.5 * range);
+            volumes.in_cells[cell][q] = filled;
             // Not to the nodes in the void: hardly anything but it holds them.
             let to = nodes.iter().zip(weights).filter(|(node, _)| is_solid(**node));
             let whole: f64 = to.clone().map(|(_, weight)| weight).sum();
             for (node, weight) in to {
-                volumes[*node] += volume * weight / whole;
+                volumes.of_nodes[*node] += eighth * filled * weight / whole;
             }
         }
     }

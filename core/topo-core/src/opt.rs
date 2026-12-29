@@ -5,7 +5,7 @@ mod lightest;
 mod projection;
 
 use crate::accelerator::Accelerator;
-use crate::discretization::{Discretization, Grid, LOOSE, Mesh};
+use crate::discretization::{Discretization, Grid, LOOSE, Mesh, Volumes};
 use crate::grid::{Cubes, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, room_for, try_collect, try_vec};
 use crate::mesh::{self, Folded, Free};
@@ -518,6 +518,11 @@ impl Optimization {
         self.load.len() / (3 * self.on.nodes())
     }
 
+    /// Three values per node
+    pub fn load(&self, number: usize) -> Option<&[f64]> {
+        self.load.chunks_exact(3 * self.on.nodes()).nth(number)
+    }
+
     /// One per cell of the design. What lies outside of a part is void.
     pub fn zones(&self) -> &[Zone] {
         &self.zones
@@ -631,10 +636,9 @@ impl Optimization {
         Ok(Some(Carried { density, displacement }))
     }
 
-    /// Takes a finished part instead of a design: solid where `density`, one value per node, exceeds `level`. Returns the
-    /// volume that belongs to each node; bodies that join no load with a support are left out, as if they were void. Finds
-    /// for each load which contacts hold. Needs the whole of a grid.
-    pub fn place_density(&mut self, cx: &Context<'_>, density: Vec<f64>, level: f64) -> Result<Vec<f64>, JobError> {
+    /// Takes a finished part instead of a design: solid where `density`, one value per node, exceeds `level`. Bodies
+    /// that join no load with a support are left out of the volumes, as if they were void. Finds for each load which contacts hold. Needs the whole of a grid.
+    pub fn place_density(&mut self, cx: &Context<'_>, density: Vec<f64>, level: f64) -> Result<Volumes, JobError> {
         if density.len() != self.on.nodes() || !density.iter().all(|x| x.is_finite()) || !level.is_finite() {
             return Err(JobError::BadInput(
                 "a finished part needs a density for each node".into(),
@@ -657,7 +661,7 @@ impl Optimization {
             }
         }
         let volumes = self.on.solid_volumes(&density, level, &loaded)?;
-        if !volumes.iter().any(|v| *v > 0.0) {
+        if !volumes.of_nodes.iter().any(|v| *v > 0.0) {
             return Err(JobError::BadInput(
                 "the solid part does not join a load with a support".into(),
             ));
@@ -682,8 +686,15 @@ impl Optimization {
 
     /// The displacement of the part from [`Optimization::place_density`] under `force`, three values per node, in place of
     /// its loads. It is linear in the force: the contacts that hold under the load `number` hold here as well. `None` if the
-    /// supports do not hold the part against it.
-    pub fn displace(&mut self, cx: &Context<'_>, number: usize, force: &[f64]) -> Result<Option<Vec<f64>>, JobError> {
+    /// supports do not hold the part against it, which nobody asks of a force `in_balance` with itself: however little it moves the part,
+    /// what it does to the void counts for nothing.
+    pub fn displace(
+        &mut self,
+        cx: &Context<'_>,
+        number: usize,
+        force: &[f64],
+        in_balance: bool,
+    ) -> Result<Option<Vec<f64>>, JobError> {
         let loads = self.loads();
         let Some(placed) = &mut self.placed else {
             return Err(JobError::BadInput("no finished part was placed".into()));
@@ -706,6 +717,9 @@ impl Optimization {
             Err(JobError::NotConverged { .. }) => return Ok(None),
             solved => solved?,
         };
+        if in_balance {
+            return Ok(Some(displacement));
+        }
         let work = dot(cx.pool, force, &displacement);
         let in_void = self.on.void_energy(cx, &displacement)?;
         Ok((in_void <= MOST_IN_VOID * work).then_some(displacement))

@@ -190,7 +190,10 @@ uncertain direction cannot be combined with several.
 **Any forces on a finished part** (`Optimization::place_density`, `Optimization::displace`): a density from anywhere takes the place of the design, solid
 above a level as below, and any force at its nodes that of the loads. The contacts are those that hold under a load of the problem, so the displacement
 is linear in the force. The volume around each node comes with it, so that a force can be spread over the material. It goes to the solid nodes only: on a
-node in the void, held by hardly anything else, a force would do more work on the void than on the part.
+node in the void, held by hardly anything else, a force would do more work on the void than on the part. `Volumes::in_cells` has the solid share of
+each Gauss point, with which the stiffness is integrated, so that one can compute the same integrals outside; `Optimization::load` has the forces of
+the conditions at the nodes. For forces in balance with themselves the share of the void in the work is not looked at: small ones that act on a few nodes
+move the part so little that it says nothing.
 
 **Stress and displacement** are those of the saved part, not of the design with its partly filled cells. When a run ends or is stopped,
 `Optimization::solid` solves once more: solid where the density exceeds the level at which the surface is drawn and saved, void elsewhere.

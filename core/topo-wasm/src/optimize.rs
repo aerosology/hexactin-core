@@ -240,6 +240,16 @@ pub struct SolidPart {
     pub effects: Float64Array,
 }
 
+/// Of a finished part, as `Volumes`
+#[wasm_bindgen]
+pub struct PlacedPart {
+    #[wasm_bindgen(getter_with_clone)]
+    pub volumes: Float32Array,
+    /// Eight per cell of the grid
+    #[wasm_bindgen(getter_with_clone)]
+    pub filled: Float32Array,
+}
+
 /// 0 for a zone, 1 with center, displacement and force, 2 with center, force and moment; the rest is 0.
 pub(crate) fn packed(effect: Effect) -> [f64; 10] {
     let (kind, [a, b, c]) = match effect {
@@ -390,18 +400,38 @@ impl OptimizationJob {
     }
 
     /// As `Optimization::place_density`, on a grid that is computed as a whole
-    pub fn place_density(&mut self, density: &js_sys::Float32Array, level: f64) -> Result<Float32Array, Failure> {
+    pub fn place_density(&mut self, density: &js_sys::Float32Array, level: f64) -> Result<PlacedPart, Failure> {
         let cx = context(self.id);
         let density = doubled(density)?;
         let volumes = self.running_mut()?.job_mut().place_density(&cx, density, level)?;
-        self.read_off(volumes.as_chunks::<1>().0)
+        let in_cells = volumes.in_cells.as_flattened();
+        let mut filled = try_vec(0.0f32, in_cells.len())?;
+        filled.iter_mut().zip(in_cells).for_each(|(to, x)| *to = *x as f32);
+        Ok(PlacedPart {
+            volumes: self.read_off(volumes.of_nodes.as_chunks::<1>().0)?,
+            filled: float32(&filled)?,
+        })
+    }
+
+    /// The forces of the load `number`, counted from 0, as `displace` takes them
+    pub fn load(&self, number: usize) -> Result<Float32Array, Failure> {
+        let load = self.running()?.job().load(number);
+        self.read_off(load.ok_or_else(|| bad("there is no such load"))?.as_chunks::<3>().0)
     }
 
     /// As `Optimization::displace`
-    pub fn displace(&mut self, number: usize, force: &js_sys::Float32Array) -> Result<Option<Float32Array>, Failure> {
+    pub fn displace(
+        &mut self,
+        number: usize,
+        force: &js_sys::Float32Array,
+        in_balance: bool,
+    ) -> Result<Option<Float32Array>, Failure> {
         let cx = context(self.id);
         let force = doubled(force)?;
-        let moved = self.running_mut()?.job_mut().displace(&cx, number, &force)?;
+        let moved = self
+            .running_mut()?
+            .job_mut()
+            .displace(&cx, number, &force, in_balance)?;
         moved.map(|u| self.read_off(u.as_chunks::<3>().0)).transpose()
     }
 

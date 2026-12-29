@@ -67,6 +67,10 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     }
   }
 
+  class PlacedPart extends Tracked {
+    constructor(readonly volumes: Float32Array, readonly filled: Float32Array) { super(); }
+  }
+
   class GridProblem extends Tracked {
     readonly cells: number;
     readonly nodes: number;
@@ -268,20 +272,24 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       this.done = 10 * beta;
       return new Evaluated(Float64Array.of(beta, 2 * beta), [design.map((x) => -x), design.map((x) => -2 * x)], new Float64Array(design.length).fill(0.1));
     }
-    /** Every node has half of its density as its volume. */
+    /** Every node has half of its density as its volume, every eighth of a cell is filled up to the level. */
     place_density(density: Float32Array, level: number) {
       this.running();
       if (density.length !== this.count) throw error('bad-input', 'a finished part needs a density for each node');
       compute(this.id);
       given.push(['place', level]);
-      return density.map((x) => x / 2);
+      return new PlacedPart(density.map((x) => x / 2), new Float32Array(8 * this.values.length).fill(level));
+    }
+    load(number: number) {
+      this.running();
+      return new Float32Array(3 * this.count).fill(number + 1);
     }
     /** Nothing holds the part along x. */
-    displace(load: number, force: Float32Array) {
+    displace(load: number, force: Float32Array, inBalance: boolean) {
       this.running();
       compute(this.id);
       given.push(['displace', load]);
-      return force[0] ? undefined : force.map((f) => 3 * f);
+      return force[0] && !inBalance ? undefined : force.map((f) => 3 * f);
     }
     resume(id: number, limit: number) {
       this.running();

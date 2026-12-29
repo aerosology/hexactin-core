@@ -323,11 +323,14 @@ describe('a part for an optimizer outside', () => {
     await start({ shared: true });
     resultOf('analyze-part', await run(1, placed()));
     resultOf('evaluate', await run(2, { kind: 'evaluate', design, beta: 1 }));
-    const { volumes } = resultOf('place-density', await run(3, { kind: 'place-density', density: new Float32Array(NODES).fill(1), level: 0.4 }));
+    const { volumes, filled, loads } = resultOf('place-density', await run(3, { kind: 'place-density', density: new Float32Array(NODES).fill(1), level: 0.4 }));
     expect(volumes).toEqual(new Float32Array(NODES).fill(0.5));
+    expect(filled).toEqual(new Float32Array(8 * 6 * 2).fill(0.4));
+    expect(loads).toEqual([1, 2].map((f) => new Float32Array(3 * NODES).fill(f)));
     const forces = [Float32Array.of(0, 1, 2), Float32Array.of(1, 0, 0)];
     expect(resultOf('displace', await run(4, { kind: 'displace', forces, load: 1 })).displacements).toEqual([Float32Array.of(0, 3, 6), 'not-carried']);
-    expect(standIn.given.slice(-3)).toEqual([['place', 0.4], ['displace', 1], ['displace', 1]]);
+    expect(resultOf('displace', await run(7, { kind: 'displace', forces: [Float32Array.of(1, 0, -1)], load: 1, inBalance: true })).displacements).toEqual([Float32Array.of(3, 0, -3)]);
+    expect(standIn.given.slice(-4)).toEqual([['place', 0.4], ['displace', 1], ['displace', 1], ['displace', 1]]);
     // The design from before is no longer what the engine has.
     expect(await run(5, { kind: 'deform' })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
     expect(await run(6, { kind: 'displace', forces })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
