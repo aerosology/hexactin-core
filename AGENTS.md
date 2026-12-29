@@ -1,6 +1,8 @@
 # Working on Hexactine Core
 
-In a fresh checkout run `scripts/setup.sh` first. How it is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+In a fresh checkout run `scripts/setup.sh` first. To find a file, a function or where a change starts:
+[docs/structure.md](docs/structure.md); a new or renamed file gets its line there. How it works and why:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 `npm run build:wasm` after every change in `core/`; `npm run build` for the module; `npm run check` runs all tests.
 
