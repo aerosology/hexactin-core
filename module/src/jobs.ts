@@ -266,6 +266,17 @@ function lastIteration(job: OptimizationJob): Iteration | null {
   return { number, compliance, ...(output !== undefined && { output }), volume, change, beta, solverIterations };
 }
 
+/** Left out when memory runs out: the design must not be lost for it. */
+function meshDensityOf(job: OptimizationJob): Pick<OptimizeResult, 'meshDensity'> {
+  try {
+    const meshDensity = job.mesh_density();
+    return meshDensity ? { meshDensity } : {};
+  } catch (e) {
+    if (e instanceof Error && e.name === 'out-of-memory') return {};
+    throw e;
+  }
+}
+
 /** Comes after the design, which must not be lost when memory runs out here. */
 function deformationOf(job: OptimizationJob, level: number, load = 0): OptimizeResult['deformation'] {
   try {
@@ -455,6 +466,31 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
   }
 
+  function saveMesh(id: JobId, spec: JobSpec<'save-mesh'>): RunningJob {
+    let bytes: Uint8Array | undefined;
+    const density = spec.format === 'vtu' ? spec.density : undefined;
+    const write = (problem: PartProblem): void => {
+      if ('mesh' in spec) onMesh(problem, spec.mesh);
+      bytes = problem.mesh_file(id, spec.format === 'vtu', density);
+    };
+    return {
+      step() {
+        const about = { conditions: [], material: { young: 1, poisson: 0 } }; // without effect here
+        if ('mesh' in spec) onPart(api, { ...about, surface: { points: new Float64Array(), triangles: new Uint32Array() } }, write);
+        else onPart(api, { ...about, surface: spec.surface }, write, spec.grid);
+        return true;
+      },
+      progress: () => {
+        throw new Error('writing a mesh takes one step');
+      },
+      result() {
+        if (!bytes) throw new Error('there is no file');
+        return { kind: 'save-mesh', bytes };
+      },
+      end: () => undefined,
+    };
+  }
+
   function surfaceAround(id: JobId, { grid, density, level }: Pick<JobSpec<'save-result'>, 'grid' | 'density' | 'level'>): Surface {
     const around = new api.IsoSurface(id, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), density, level);
     try {
@@ -536,7 +572,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     const density = copy(densityIn(of.job));
     of.level = shownFrom(density);
     choice?.took(performance.now() - start, solverIterations + BESIDES_SOLVER);
-    return { kind: 'evaluate', loads: changes.map((change, i) => ({ compliance: compliances[i] ?? NaN, change })), volume, volumeChange, density, solverIterations, threads: used, ...(graphics && { graphics: graphics.takeWaited() }) };
+    return { kind: 'evaluate', loads: changes.map((change, i) => ({ compliance: compliances[i] ?? NaN, change })), volume, volumeChange, density, ...meshDensityOf(of.job), solverIterations, threads: used, ...(graphics && { graphics: graphics.takeWaited() }) };
   });
 
   const deform = (id: JobId): RunningJob => analyzed(id, ({ job, loads, level }) => {
@@ -600,6 +636,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
           ended: stopped ? 'stopped' : job.converged() ? 'converged' : 'max-iterations',
           iterations: takeFresh(),
           density,
+          ...meshDensityOf(job),
           state: { design: job.design(), iterations: job.iterations(), beta: job.beta(), contact: job.contact(), asymptotes: job.asymptotes() },
           deformation: deformationOf(job, shownFrom(density)),
         };
@@ -633,6 +670,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return findSymmetry(id, spec);
       case 'save-result':
         return createSaving(spec, () => surfaceAround(id, spec));
+      case 'save-mesh':
+        return saveMesh(id, spec);
       case 'recalculate':
         return recalculate(id, spec);
       case 'optimize':

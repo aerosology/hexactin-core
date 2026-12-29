@@ -14,6 +14,15 @@ pub fn push<T>(list: &mut Vec<T>, value: T) -> Result<(), JobError> {
     Ok(())
 }
 
+pub fn append(list: &mut Vec<u8>, bytes: &[u8]) -> Result<(), JobError> {
+    if list.capacity() - list.len() < bytes.len() {
+        let more = list.len().max(bytes.len());
+        list.try_reserve(more).map_err(|_| out_of_memory::<u8>(more))?;
+    }
+    list.extend_from_slice(bytes);
+    Ok(())
+}
+
 /// Items a loop handles between two looks at the cancel word.
 pub const CHUNK: usize = 1 << 14;
 

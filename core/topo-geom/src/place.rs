@@ -4,6 +4,7 @@
 mod acts;
 mod bolt;
 mod clip;
+mod cubes;
 mod groups;
 mod on_mesh;
 mod sampling;
@@ -24,6 +25,7 @@ use acts::On;
 pub(crate) use acts::Solved;
 pub use acts::{Acts, Effect};
 pub use bolt::{Hole, holes};
+pub use cubes::cubes;
 use groups::Groups;
 pub use on_mesh::place_on_mesh;
 pub use sampling::{Sampling, mesh_size, sampling_grid, sampling_layer};
@@ -228,6 +230,22 @@ fn volume(shares: &[f32; 8]) -> f64 {
     shares.iter().map(|s| f64::from(*s)).sum::<f64>() / 8.0
 }
 
+/// Refuses a grid that does not hold the whole part.
+fn shape_in(surface: &Surface, grid: &Grid, cx: &Context<'_>) -> Result<Shape, JobError> {
+    grid.check()?;
+    if grid.cells.iter().map(|c| *c as f64).product::<f64>() > MOST_CELLS {
+        return bad("the grid has more than 5 million cells");
+    }
+    let shape = Shape::new(surface, cx)?;
+    for d in 0..3 {
+        let place = |x: f64| (x - grid.origin[d]) / grid.size[d];
+        if !(place(shape.min[d]) >= -BEYOND && place(shape.max[d]) <= grid.cells[d] as f64 + BEYOND) {
+            return bad("the part reaches beyond the grid");
+        }
+    }
+    Ok(shape)
+}
+
 /// Puts the part and its conditions onto a grid. Refuses points that are no numbers and triangles without a point, as
 /// the surface may come from the page. With a `symmetry`, zones count for their images as well, and no load goes there
 /// into a void one.
@@ -240,17 +258,7 @@ pub fn place(
     cx: &Context<'_>,
 ) -> Result<Placed, JobError> {
     cx.check_cancelled()?;
-    grid.check()?;
-    if grid.cells.iter().map(|c| *c as f64).product::<f64>() > MOST_CELLS {
-        return bad("the grid has more than 5 million cells");
-    }
-    let shape = Shape::new(surface, cx)?;
-    for d in 0..3 {
-        let place = |x: f64| (x - grid.origin[d]) / grid.size[d];
-        if !(place(shape.min[d]) >= -BEYOND && place(shape.max[d]) <= grid.cells[d] as f64 + BEYOND) {
-            return bad("the part reaches beyond the grid");
-        }
-    }
+    let shape = shape_in(surface, grid, cx)?;
     let conditions = Checked::new(conditions, &shape, cx)?;
 
     let layers = Layers::new(&shape, grid, cx)?;

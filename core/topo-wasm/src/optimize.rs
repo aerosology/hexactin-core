@@ -430,6 +430,12 @@ impl OptimizationJob {
         Ok(self.shown.as_ptr())
     }
 
+    /// The same at the nodes of the mesh of the part; nothing on a grid.
+    pub fn mesh_density(&self) -> Result<Option<Float32Array>, Failure> {
+        let density = self.running()?.mesh_density()?;
+        density.map(|d| float32(&d)).transpose()
+    }
+
     /// What the load `number`, counted from 0, does to the part that is solid where the shown density exceeds `level`; nothing if that does not
     /// carry it.
     pub fn solid(&mut self, level: f64, number: usize) -> Result<Option<SolidPart>, Failure> {
