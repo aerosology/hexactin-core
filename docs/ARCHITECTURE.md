@@ -1,5 +1,7 @@
 # Architecture
 
+Every file with its task is in [structure.md](structure.md).
+
 ```
  any page                  module/src: worker.js        module/src: core-worker         pool workers
  interface/client.ts  ◀──▶ relay.ts                ◀──▶ engine.ts               ◀──▶    the same WebAssembly module,

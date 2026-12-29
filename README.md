@@ -28,7 +28,7 @@ cd core && cargo run --release -p topo-cli -- optimize ../fixtures/jobs/bracket.
 | `npm run check` | all checks and tests: Rust, TypeScript, and browsers against the native core |
 | `npm run bench` | a page that times the solver on the graphics card against the one on the processor |
 
-For how it works see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+For how it works see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), for what is in which file [docs/structure.md](docs/structure.md).
 
 ## Versions
 
