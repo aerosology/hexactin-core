@@ -5,14 +5,15 @@ mod support;
 use std::f64::consts::PI;
 use support::*;
 use topo_core::discretization::Grid;
-use topo_core::job::{CancelWord, Context, Job, JobError};
+use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::opt::{Optimization, State};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Contact, FaceSpring, Material, Parameters, Problem, Zone};
 use topo_core::symmetry::{Symmetry, Turn};
 use topo_geom::place::{
-    Allowed, FaceCondition, Hole, Per, Placed, Spot, holes, place, place_on_mesh, plan, symmetries,
+    Allowed, Effect, FaceCondition, Hole, Per, Placed, Spot, holes, place, place_on_mesh, plan, symmetries,
 };
+use topo_geom::recalculate::{Recalculated, Recalculation};
 use topo_geom::{Part, Surface};
 
 const STEEL: Material = Material {
@@ -573,4 +574,90 @@ fn a_tip_closes_a_hole_and_its_pieces_beyond_the_stretch_do_not_count() {
     close(holes[0].ends[1], 2.0, 1e-9);
     let one = within(depth(0.0, 2.0, 2, 1.0), bolt(both, None, [true, false]));
     assert!(on_grid(&surface, 1.0, &[one]).is_ok());
+}
+
+/// The plate as a square whose sides lean, with the hole beside its middle: none of the parts with a mesh in even rows.
+fn block(outline: Outline, unit: f64) -> Surface {
+    let mut surface = plate(outline, 2, unit);
+    for p in &mut surface.points {
+        let r = p[0].hypot(p[1]);
+        if (r / unit - WIDE).abs() < 1e-3 {
+            let far = (WIDE + 0.25 * p[2] / unit) * unit / p[0].abs().max(p[1].abs());
+            *p = [far * p[0] + 2.0 * unit, far * p[1], p[2]];
+        }
+    }
+    surface
+}
+
+/// With the outer side pushed along the axis. The mesh does not follow the edges of the bore exactly.
+fn once_more(result: &Surface, part: &Surface, spot: Option<Spot>, unit: f64, size: f64) -> Recalculated {
+    let result = result.clone();
+    let hole = where_all(part, |p| (p[0].hypot(p[1]) / unit - RADIUS).abs() < 1e-3);
+    let mut held = bolt(hole, Some(12.0 * unit), [true; 2]);
+    if let Some(spot) = spot {
+        held = within(spot, held);
+    }
+    let outer = where_all(part, |p| p[0].hypot(p[1]) / unit > 7.9);
+    let outer = outer
+        .into_iter()
+        .filter(|t| {
+            let z = part.triangles[*t as usize].map(|p| part.points[p as usize][2]);
+            z != [z[0]; 3]
+        })
+        .collect();
+    let conditions = vec![held, total(outer, [0.0, 0.0, 50.0 * unit * unit])];
+    with(|cx| {
+        let grid = plan(part, unit, &[], false, cx)?.grid;
+        let mut job = Recalculation::new(result, part, STEEL, conditions, size * unit, grid, cx)?;
+        while job.step(cx)? == Status::Running {}
+        Ok::<_, JobError>(job.take().unwrap())
+    })
+    .unwrap()
+}
+
+/// As if the part had the bore from the start. The first size is too large for the hole.
+#[test]
+fn a_result_with_a_sunk_head_can_be_calculated_once_more() {
+    let values = |made: &Recalculated, unit: f64| match &made.values.effects[..] {
+        [Effect::Holds { force, .. }, Effect::Moved { displacement, .. }] => {
+            [force[2] / (unit * unit), displacement[2] / unit]
+        }
+        other => panic!("{other:?}"),
+    };
+    let mut moved = vec![];
+    for (size, unit) in [(2.7, 1.0), (1.3, 1.0), (1.3, 25.4)] {
+        let result = block(BORE, unit);
+        let made = once_more(&result, &block(PLAIN, unit), Some(depth(0.0, 3.0, 2, unit)), unit, size);
+        let bored = once_more(&result, &result, None, unit, size);
+        let [[force, by], other] = [&made, &bored].map(|r| values(r, unit));
+        close(force, -50.0, 1e-6);
+        close(by, other[1], 1e-9);
+        let first = made.larger.unwrap().1.size / unit;
+        assert!(if size > 2.0 {
+            first < size
+        } else {
+            (first - size).abs() < 1e-9
+        });
+        moved.push(by);
+    }
+    close(moved[0], moved[1], 0.1);
+    // The mesh of a mirrored part depends on rounding.
+    close(moved[2], moved[1], 1e-2);
+}
+
+/// A pad lower than what a node may be moved, and a chamfer that a mesh may leave out in one place and not in another.
+#[test]
+fn what_lies_close_to_a_seat_stays_apart_from_it() {
+    const PAD: Outline = &[[3.0, 6.1], [4.0, 6.1], [4.0, 6.0]];
+    let part = plate(PAD, 2, 1.0);
+    assert!(once_more(&part, &part, None, 1.0, 1.3).larger.is_some());
+    let part = block(CHAMFER, 1.0);
+    let made = once_more(&part, &part, None, 1.0, 1.3);
+    let first = made.larger.unwrap().1;
+    let [a, b] = [&made.values, &first].map(|v| match v.effects[1] {
+        Effect::Moved { displacement, .. } => displacement[2],
+        _ => 0.0,
+    });
+    // The force pulls the plate against the head on the chamfer.
+    close(a, b, 0.05);
 }

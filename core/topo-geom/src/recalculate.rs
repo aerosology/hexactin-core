@@ -1,6 +1,8 @@
 //! The surface of a result calculated once more, on hexahedra along it. Two meshes with cells of different size tell how
 //! far the values still depend on them.
 
+mod bolted;
+
 use crate::fitted::{Fitted, closely_fitted};
 use crate::memory::room_for;
 use crate::place::tree::Tree;
@@ -9,6 +11,7 @@ use crate::place::{Acts, Effect, FaceCondition, Sampling, Solved, place_on_mesh}
 use crate::scan::bad;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use crate::{Format, Part, Surface, surface};
+use bolted::Bolted;
 use std::cell::Cell;
 use topo_core::discretization::Grid;
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
@@ -61,12 +64,15 @@ pub struct Recalculated {
 enum Stage {
     /// Makes the mesh for the size with this number.
     Fit(usize),
-    Place(Box<Fitted>),
+    /// With the number of its size
+    Place(usize, Box<Fitted>),
     Solve(Box<Placed>),
     Done,
 }
 
 struct Placed {
+    /// Of its size
+    number: usize,
     fitted: Fitted,
     job: Optimization,
     acts: Acts,
@@ -74,9 +80,18 @@ struct Placed {
     acting: Vec<bool>,
 }
 
+/// The conditions on the triangles of a mesh.
+struct On {
+    conditions: Vec<FaceCondition>,
+    /// Which of all act on the result: the others are not among the conditions.
+    acting: Vec<bool>,
+}
+
 pub struct Recalculation {
     result: Part,
     conditions: Vec<FaceCondition>,
+    /// One per condition; empty for all but bolts
+    holes: Vec<Vec<Bolted>>,
     /// For each triangle of the result the one of the part it lies on.
     of_part: Vec<Option<u32>>,
     material: Material,
@@ -212,6 +227,10 @@ impl Recalculation {
         }
         let (report, links) = surface::examine(&mut result, 0, None, cx)?;
         let of_part = found_on(&result, part, cx)?;
+        let mut holes = vec![];
+        for condition in &conditions {
+            holes.push(Bolted::find(part, &result, &of_part, condition, cx)?);
+        }
         Ok(Self {
             result: Part {
                 format: Format::Stl,
@@ -223,6 +242,7 @@ impl Recalculation {
                 cad_faces: None,
             },
             conditions,
+            holes,
             of_part,
             material,
             size,
@@ -236,9 +256,11 @@ impl Recalculation {
     pub fn fraction(&self) -> f64 {
         let (start, part) = if self.done.is_none() { (0.0, 0.3) } else { (0.3, 0.7) };
         let more = |share: f64| start + share * part;
+        let tried = |number: usize| more(0.3 * (number - self.first) as f64 / TRIES as f64);
         match &self.stage {
-            Stage::Fit(size) => more(0.3 * (size - self.first) as f64 / TRIES as f64),
-            Stage::Place(_) => more(0.3),
+            Stage::Fit(number) => tried(*number),
+            // The next size may follow.
+            Stage::Place(number, _) => tried(number + 1),
             Stage::Solve(..) => more(0.4),
             Stage::Done => 1.0,
         }
@@ -258,9 +280,18 @@ impl Recalculation {
         now >= MORE * before
     }
 
-    /// With the conditions on the triangles of the mesh.
-    fn place(&self, fitted: Fitted, cx: &Context<'_>) -> Result<Placed, JobError> {
-        let part = &fitted.part;
+    /// Goes on after a mesh that was refused.
+    fn after(&self, number: usize, refused: JobError, smaller: bool) -> Result<Stage, JobError> {
+        if smaller && number + 1 < self.first + TRIES {
+            Ok(Stage::Fit(number + 1))
+        } else if self.done.is_some() {
+            Ok(Stage::Done)
+        } else {
+            Err(refused)
+        }
+    }
+
+    fn conditions_on(&self, fitted: &Fitted) -> Result<On, JobError> {
         let mut conditions = vec![];
         let mut acting = vec![];
         for (n, condition) in self.conditions.iter().enumerate() {
@@ -283,10 +314,37 @@ impl Recalculation {
             }
             acting.push(acts);
         }
-        let Some(volume) = &part.volume else {
+        Ok(On { conditions, acting })
+    }
+
+    /// The surface of the mesh with the holes of all bolts exactly as they are: the mesh itself follows them only nearly,
+    /// too little for what a bolt asks of its hole. Moving its nodes as well would turn cells inside out. Refuses a mesh
+    /// that lacks a hole or a seat even so.
+    fn with_holes(&self, fitted: &Fitted, on: &On, number: usize, cx: &Context<'_>) -> Result<Surface, JobError> {
+        let mut surface = fitted.part.surface.clone();
+        let holes = self.holes.iter().zip(&on.acting).filter(|(_, acts)| **acts);
+        let bolts = || on.conditions.iter().zip(holes.clone().map(|(holes, _)| holes));
+        for hole in bolts().flat_map(|(_, holes)| holes) {
+            hole.draw(&mut surface, &fitted.lies_on, self.size_of(number));
+        }
+        for (condition, holes) in bolts() {
+            bolted::check(&surface, condition, holes, cx)?;
+        }
+        Ok(surface)
+    }
+
+    fn place(
+        &self,
+        fitted: Fitted,
+        surface: &Surface,
+        on: On,
+        number: usize,
+        cx: &Context<'_>,
+    ) -> Result<Placed, JobError> {
+        let Some(volume) = &fitted.part.volume else {
             return bad("the mesh is missing");
         };
-        let (problem, acts) = place_on_mesh(&part.surface, volume, self.material, &conditions, None, cx)?;
+        let (problem, acts) = place_on_mesh(surface, volume, self.material, &on.conditions, None, cx)?;
         let parameters = Parameters {
             volume_fraction: 1.0,
             penalty: 1.0,
@@ -312,16 +370,18 @@ impl Recalculation {
             finished: 1.0,
         };
         Ok(Placed {
+            number,
             job: Optimization::on_mesh(&volume.mesh, problem, parameters, Some(solid))?,
             fitted,
             acts,
-            acting,
+            acting: on.acting,
         })
     }
 
     /// Reads everything off once the job is done.
     fn read(&mut self, placed: Placed, cx: &Context<'_>) -> Result<(), JobError> {
         let Placed {
+            number,
             fitted,
             mut job,
             acts,
@@ -370,7 +430,7 @@ impl Recalculation {
             in_grid,
             moved_in_grid,
             values: Values {
-                size: self.size_of(self.first),
+                size: self.size_of(number),
                 cells,
                 effects,
             },
@@ -397,8 +457,7 @@ impl Job for Recalculation {
                 } else {
                     match closely_fitted(&self.result, size, cx) {
                         Ok(fitted) if self.is_new(&fitted) => {
-                            self.first = number;
-                            self.stage = Stage::Place(Box::new(fitted));
+                            self.stage = Stage::Place(number, Box::new(fitted));
                             return Ok(Status::Running);
                         }
                         Ok(_) => JobError::BadInput("the mesh is as before".into()),
@@ -406,22 +465,24 @@ impl Job for Recalculation {
                         Err(other) => return Err(other),
                     }
                 };
-                if !too_many && number + 1 < self.first + TRIES {
-                    Stage::Fit(number + 1)
-                } else if self.done.is_some() {
-                    Stage::Done
-                } else {
-                    return Err(refused);
+                self.after(number, refused, !too_many)?
+            }
+            Stage::Place(number, fitted) => {
+                let on = self.conditions_on(&fitted)?;
+                match self.with_holes(&fitted, &on, number, cx) {
+                    Ok(surface) => Stage::Solve(Box::new(self.place(*fitted, &surface, on, number, cx)?)),
+                    Err(refused @ JobError::BadInput(_)) => self.after(number, refused, true)?,
+                    Err(other) => return Err(other),
                 }
             }
-            Stage::Place(fitted) => Stage::Solve(Box::new(self.place(*fitted, cx)?)),
             Stage::Solve(mut placed) => {
                 if placed.job.step(cx)? == Status::Running {
                     Stage::Solve(placed)
                 } else {
+                    let number = placed.number;
                     self.read(*placed, cx)?;
                     if self.done.as_ref().is_some_and(|d| d.larger.is_none()) {
-                        self.first += APART;
+                        self.first = number + APART;
                         Stage::Fit(self.first)
                     } else {
                         Stage::Done

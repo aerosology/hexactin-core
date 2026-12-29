@@ -418,6 +418,9 @@ a solid part:
    in a thousand points up to 0.9 cells away, such as the tip of an edge: `body_fitted` lets a few folds and lost tips pass, which here would be a
    wrong stress. Then the next size is tried, 7 % smaller, up to nine times. Refused meshes took most of the time, so a mesh that is not close after
    nine of its turns is given up, and one that leaves the surface in the last turns stays as it was before.
+   For the search for the hole of a bolt and the seats of its heads, the points of the surface beside them are moved exactly onto them, by less than
+   a third of a cell. The mesh itself stays: with its nodes moved, cells at the rim turned inside out. Where that is not enough for the bolt, the
+   next size is tried as well.
 3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
 4. For a look inside, stress and displacement are also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
 
