@@ -494,14 +494,28 @@ test('a finished part moves under forces at its nodes', async ({ page }) => {
       kind: 'save-result', format: 'stl', surface, grid, density, level: 0.5, deviation: 0, held: Uint32Array.from([...on('fixed'), ...on('bolt')]), loaded: on('force'), moved: [],
     })).result;
     await engine.run({ kind: 'analyze-part', surface, grid, conditions, material: part.material, parameters: { penalty, epsilon, filterRadius } });
-    const { volumes } = (await engine.run({ kind: 'place-density', density, level: 0.5 })).result;
+    const { volumes, filled, loads } = (await engine.run({ kind: 'place-density', density, level: 0.5 })).result;
     const pull = (way: readonly number[]) => Float32Array.from({ length: 3 * volumes.length }, (_, i) => (volumes[Math.floor(i / 3)] ?? NaN) * (way[i % 3] ?? NaN));
     const ways = [[1, 0, 0], [0, 1, 0], [0, 0.5, 2]] as const;
     const { displacements } = (await engine.run({ kind: 'displace', forces: ways.map((way) => pull(way)) })).result;
     const work = ways.map((way) => displacements.map((u) => (typeof u === 'object' ? pull(way).reduce((sum, f, i) => sum + f * (u[i] ?? NaN), 0) : NaN)));
-    return { volume: volumes.reduce((a, b) => a + b, 0), saved: saved.volume, work };
+    // One of the forces acts beside what the design left there.
+    const under = Float32Array.from(density, (x, i) => ([0, 1, 2].some((c) => loads[0]?.[3 * i + c]) ? 1 : x));
+    await engine.run({ kind: 'place-density', density: under, level: 0.5 });
+    const { displacements: [moved] } = (await engine.run({ kind: 'displace', forces: loads.map((f) => f.slice()) })).result;
+    const own = loads.map((f) => [0, 1, 2].map((c) => f.reduce((sum, x, i) => (i % 3 === c ? sum + x : sum), 0)));
+    const sum = (values: Float32Array) => values.reduce((a, b) => a + b, 0);
+    const { ofTriangle, areas } = opened.faces;
+    const given = conditions.flatMap((c) => (c.type === 'force' ? [c.force.map((f) => f * (c.per === 'area' ? (areas[ofTriangle[c.triangles[0] ?? -1] ?? -1] ?? NaN) : 1))] : []));
+    return { volume: sum(volumes), inCells: (sum(filled) / 8) * grid.size[0] * grid.size[1] * grid.size[2], eighths: filled.length / 8, cells: grid.cells, saved: saved.volume, work, own, given, moved: typeof moved === 'object' };
   }, CELL);
   expect(Math.abs(seen.volume / seen.saved - 1)).toBeLessThan(0.01);
+  expect(Math.abs(seen.inCells / seen.volume - 1)).toBeLessThan(1e-5);
+  expect(seen.eighths).toBe(seen.cells[0] * seen.cells[1] * seen.cells[2]);
+  // The forces at the nodes are those of the conditions, and the part carries them.
+  expect(seen.own).toHaveLength(1);
+  [0, 1, 2].forEach((c) => { expect(seen.own[0]?.[c]).toBeCloseTo(seen.given.reduce((sum, force) => sum + (force[c] ?? NaN), 0), 2); });
+  expect(seen.moved).toBe(true);
   // Each force does the same work along the movement by the other as the other way round.
   for (const [i, row] of seen.work.entries()) {
     for (const [j, work] of row.entries()) {

@@ -434,6 +434,16 @@ export interface PlaceDensityResult {
   readonly kind: 'place-density';
   /** Of the solid part, divided among the nodes with a density above `level`. Bodies that join no force with a support have none. */
   readonly volumes: Float32Array;
+  /**
+   * The solid share, 0 to 1, of the eight eighths of each cell, x first, then y, then z; 0 in these bodies as well. The part is as stiff
+   * as if this much of its material were at the Gauss point of each.
+   */
+  readonly filled: Float32Array;
+  /**
+   * In the order of `loads`: the forces of the conditions, x, y, z of each node, for `displace`. The nodes on which they act may lie in
+   * the void, where they find no hold.
+   */
+  readonly loads: readonly Float32Array[];
 }
 
 /** What forces at the nodes do to the part of the last `place-density`, instead of those in its conditions; `bad-input` without one. */
@@ -443,6 +453,8 @@ export interface DisplaceSpec {
   readonly forces: readonly Float32Array[];
   /** What bolts touch is as under this one of the `loads`, whatever the forces, so the displacement is linear in them. Without it as under the first. */
   readonly load?: number;
+  /** Each list is in balance with itself, so no support has to hold the part against it: `not-carried` is then only one without a solution. */
+  readonly inBalance?: boolean;
 }
 
 export interface DisplaceResult {

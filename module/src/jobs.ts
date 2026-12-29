@@ -583,12 +583,15 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
 
   const placeDensity = (id: JobId, { density, level }: JobSpec<'place-density'>): RunningJob => analyzed(id, (of) => {
     of.level = null;
-    return { kind: 'place-density', volumes: of.job.place_density(density, level) };
+    const placed = of.job.place_density(density, level);
+    const { volumes, filled } = placed;
+    placed.free();
+    return { kind: 'place-density', volumes, filled, loads: Array.from({ length: of.loads }, (_, load) => of.job.load(load)) };
   });
 
-  const displace = (id: JobId, { forces, load = 0 }: JobSpec<'displace'>): RunningJob => analyzed(id, ({ job }) => {
+  const displace = (id: JobId, { forces, load = 0, inBalance = false }: JobSpec<'displace'>): RunningJob => analyzed(id, ({ job }) => {
     const [number = 0] = whole([load], 'number of the load');
-    return { kind: 'displace', displacements: forces.map((force) => job.displace(number, force) ?? 'not-carried') };
+    return { kind: 'displace', displacements: forces.map((force) => job.displace(number, force, inBalance) ?? 'not-carried') };
   });
 
   function optimization(job: OptimizationJob): RunningJob {

@@ -11,7 +11,7 @@ mod solid;
 mod tests;
 
 use crate::accelerator::{Accelerator, System, Weights};
-use crate::discretization::{Discretization, Grid, VOID, number, place, stiffness_above};
+use crate::discretization::{Discretization, Grid, VOID, Volumes, number, place, stiffness_above};
 use crate::faces::{Face, Layers, Place};
 use crate::gradients::{Gradients, LIMIT, Preconditioner, TOLERANCE};
 use crate::job::{Context, JobError, room_for, try_vec};
@@ -535,7 +535,7 @@ impl Discretization for Cubes {
         )
     }
 
-    fn solid_volumes(&self, physical: &[f64], level: f64, load: &[f64]) -> Result<Vec<f64>, JobError> {
+    fn solid_volumes(&self, physical: &[f64], level: f64, load: &[f64]) -> Result<Volumes, JobError> {
         solid::volumes(self, physical, level, load)
     }
 

@@ -117,6 +117,14 @@ pub fn range_of(values: impl Iterator<Item = f64>) -> f64 {
     high - low
 }
 
+/// Of the solid part
+pub struct Volumes {
+    /// Divided among the solid nodes around it
+    pub of_nodes: Vec<f64>,
+    /// For each cell the share of each of its eighths, numbered as its corners
+    pub in_cells: Vec<[f64; 8]>,
+}
+
 /// What the optimizer needs of a discretization. Material, fixed components and springs of its
 /// [`Problem`](crate::problem::Problem) stay as they are.
 ///
@@ -148,9 +156,9 @@ pub trait Discretization {
     /// [`Discretization::add_energy`] is not for this.
     fn set_solid(&mut self, cx: &Context<'_>, physical: &[f64], level: f64) -> Result<(), JobError>;
 
-    /// Volume of what is solid as in [`Discretization::set_solid`], divided among the solid nodes
-    /// around it. Bodies that join no node with a `load`, three values per node, with a support count as void.
-    fn solid_volumes(&self, _physical: &[f64], _level: f64, _load: &[f64]) -> Result<Vec<f64>, JobError> {
+    /// What is solid as in [`Discretization::set_solid`]. Bodies that join no node with a `load`, three values per node,
+    /// with a support count as void.
+    fn solid_volumes(&self, _physical: &[f64], _level: f64, _load: &[f64]) -> Result<Volumes, JobError> {
         Err(JobError::BadInput("this needs a grid of cubes, not a free mesh".into()))
     }
 

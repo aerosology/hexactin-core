@@ -13,7 +13,7 @@ between them: no shared memory, no functions. Neither side has to know how the o
 A core is a folder of static files with a module script `worker.js` in it, served from the address of the page:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/0.15.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/0.16.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -50,7 +50,8 @@ page                                     core
 - **An optimizer of one's own** needs no part of the core: `analyze-part` places a part once, `evaluate` then takes a design and gives back the
   compliance and the volume with their derivatives, for one or several loads, and `deform` says how the solid part moves under each. The core
   decides nothing about the next design. `place-density` takes a finished part instead of a design, and `displace` says how that moves
-  under any forces at its nodes. The core keeps the last `analyze-part` or the last optimization, not both.
+  under any forces at its nodes, also under those of its conditions, which `place-density` returns with the solid share of each cell.
+  The core keeps the last `analyze-part` or the last optimization, not both.
 - **Kinds of jobs** are the keys of `Jobs` in `protocol.ts`, with what each takes, reports and returns. A core that lacks one answers `bad-input`.
 
 ## Large arrays
