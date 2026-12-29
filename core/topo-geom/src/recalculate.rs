@@ -360,7 +360,6 @@ impl Recalculation {
             conservatism: (!problem.turning.is_empty()).then_some(0.0),
             bending_modes: true,
         };
-        // One iteration, for bolts after the search for what they push on: the values are of the design it starts with.
         let solid = State {
             design: try_vec(1.0, volume.mesh.kinds.len())?,
             iterations: 0,
@@ -369,9 +368,12 @@ impl Recalculation {
             asymptotes: vec![],
             finished: 1.0,
         };
+        let mut job = Optimization::on_mesh(&volume.mesh, problem, parameters, Some(solid))?;
+        // It only searches what bolts push on: `solid` solves.
+        job.set_max_iterations(0);
         Ok(Placed {
             number,
-            job: Optimization::on_mesh(&volume.mesh, problem, parameters, Some(solid))?,
+            job,
             fitted,
             acts,
             acting: on.acting,

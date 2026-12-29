@@ -331,6 +331,9 @@ describe('a part for an optimizer outside', () => {
     expect(resultOf('displace', await run(4, { kind: 'displace', forces, load: 1 })).displacements).toEqual([Float32Array.of(0, 3, 6), 'not-carried']);
     expect(resultOf('displace', await run(7, { kind: 'displace', forces: [Float32Array.of(1, 0, -1)], load: 1, inBalance: true })).displacements).toEqual([Float32Array.of(3, 0, -3)]);
     expect(standIn.given.slice(-4)).toEqual([['place', 0.4], ['displace', 1], ['displace', 1], ['displace', 1]]);
+    expect(resultOf('displace', await run(8, { kind: 'displace', forces, load: 1, tolerance: 0.5 }))).toEqual({
+      kind: 'displace', displacements: [Float32Array.of(0, 1.5, 3), 'not-carried'], left: [Float32Array.of(0, 0.5, 1), null],
+    });
     // The design from before is no longer what the engine has.
     expect(await run(5, { kind: 'deform' })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
     expect(await run(6, { kind: 'displace', forces })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });

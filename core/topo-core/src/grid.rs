@@ -147,6 +147,7 @@ impl Accelerated {
     fn solve(
         &mut self,
         cx: &Context<'_>,
+        tolerance: f64,
         gradients: &mut Gradients<3>,
         r32: &mut Field<f32>,
         residual: impl Fn(&Field<f64>, &Field<f64>, &mut Field<f64>),
@@ -156,7 +157,7 @@ impl Accelerated {
         let Some(whole) = self.device.solve(r32, &mut self.x, f64::INFINITY, 1.0) else {
             return Ok(None);
         };
-        let goal = TOLERANCE * whole.length * size;
+        let goal = tolerance * whole.length * size;
         let (mut iterations, mut before) = (0, f64::INFINITY);
         for _ in 0..ROUNDS {
             cx.check_cancelled()?;
@@ -388,7 +389,7 @@ impl Cubes {
     }
 
     /// Solves for `gradients.b`; `NotConverged` where one plane cannot stand for both.
-    fn solve_on_sheet(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
+    fn solve_on_sheet(&mut self, cx: &Context<'_>, tolerance: f64) -> Result<usize, JobError> {
         let pool = cx.pool;
         let cannot = Err(JobError::NotConverged { iterations: 0 });
         let Some(sheet) = self.sheet.as_mut().filter(|s| s.carries(&self.gradients.b)) else {
@@ -406,21 +407,27 @@ impl Cubes {
             self.elasticity.apply(pool, &self.layout, &self.density, u, f);
             self.held.apply(u, f);
         };
-        self.gradients
-            .solve(cx, Preconditioner::NearlyExact, MOST_ON_SHEET, multiply, |r, z| {
+        self.gradients.solve(
+            cx,
+            Preconditioner::NearlyExact,
+            tolerance,
+            MOST_ON_SHEET,
+            multiply,
+            |r, z| {
                 let size = to_single(pool, slices(r), slices_mut(&mut self.r32));
                 let solution = sheet.solve(pool, &self.r32);
                 convert(pool, slices(solution), slices_mut(z), |z| f64::from(z) * size);
-            })
+            },
+        )
     }
 
     /// Solves for `gradients.b` from the start vector in `gradients.x`. Returns the number of iterations.
-    fn solve_padded(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
+    fn solve_padded(&mut self, cx: &Context<'_>, tolerance: f64) -> Result<usize, JobError> {
         let pool = cx.pool;
         self.held.clear(&mut self.gradients.x);
         self.held.clear(&mut self.gradients.b);
         if self.sheet.is_some() {
-            match self.solve_on_sheet(cx) {
+            match self.solve_on_sheet(cx, tolerance) {
                 Err(JobError::NotConverged { iterations: 0 }) => {}
                 Err(JobError::NotConverged { .. }) => self.gradients.x.iter_mut().for_each(|x| x.fill(0.0)),
                 done => return done,
@@ -444,12 +451,12 @@ impl Cubes {
         let Gradients { b, x, r, .. } = &mut self.gradients;
         residual(b, x, r);
         if let Some(accelerated) = self.accelerator.as_mut().filter(|a| a.ready)
-            && let Some(iterations) = accelerated.solve(cx, &mut self.gradients, &mut self.r32, residual)?
+            && let Some(iterations) = accelerated.solve(cx, tolerance, &mut self.gradients, &mut self.r32, residual)?
         {
             return Ok(iterations);
         }
         self.gradients
-            .solve(cx, Preconditioner::Rough, LIMIT, multiply, |r, z| {
+            .solve(cx, Preconditioner::Rough, tolerance, LIMIT, multiply, |r, z| {
                 let size = to_single(pool, slices(r), slices_mut(&mut self.r32));
                 let solution = self.multigrid.solve(pool, &self.density32, &self.r32);
                 convert(pool, slices(solution), slices_mut(z), |z| f64::from(z) * size);
@@ -586,12 +593,38 @@ impl Discretization for Cubes {
                 layout.gather(pool, 3, c, 1.0, f, &mut self.gradients.b[c]);
                 layout.gather(pool, 3, c, self.stiffness, u, &mut self.gradients.x[c]);
             }
-            most = most.max(self.solve_padded(cx)?);
+            most = most.max(self.solve_padded(cx, TOLERANCE)?);
             for (c, x) in self.gradients.x.iter().enumerate() {
                 layout.scatter(pool, 3, c, 1.0 / self.stiffness, x, u, false);
             }
         }
         Ok(most)
+    }
+
+    fn solve_roughly(
+        &mut self,
+        cx: &Context<'_>,
+        tolerance: f64,
+        f: &[f64],
+        u: &mut [f64],
+        left: &mut [f64],
+    ) -> Result<(), JobError> {
+        let (pool, layout) = (cx.pool, self.layout);
+        for c in 0..3 {
+            layout.gather(pool, 3, c, 1.0, f, &mut self.gradients.b[c]);
+            self.gradients.x[c].fill(0.0);
+        }
+        self.solve_padded(cx, tolerance)?;
+        // Not every way to solve keeps the residual of its last step.
+        let Gradients { b, x, r, .. } = &mut self.gradients;
+        self.elasticity.apply(pool, &layout, &self.density, x, r);
+        self.held.apply(x, r);
+        for c in 0..3 {
+            layout.scatter(pool, 3, c, 1.0 / self.stiffness, &x[c], u, false);
+            layout.scatter(pool, 3, c, 1.0, &b[c], left, false);
+            layout.scatter(pool, 3, c, -1.0, &r[c], left, true);
+        }
+        Ok(())
     }
 
     fn add_energy(
