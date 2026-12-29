@@ -289,7 +289,11 @@ impl<'a> Loads<'a> {
             let axes = match condition {
                 FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => continue,
                 FaceCondition::Bolt { triangles, .. } => {
-                    holes(surface, triangles, cx)?.iter().map(|hole| hole.axis).collect()
+                    let stretch = spot.as_ref().map(|(spot, _)| spot);
+                    holes(surface, triangles, stretch, cx)?
+                        .iter()
+                        .map(|hole| hole.axis)
+                        .collect()
                 }
                 _ => vec![],
             };
@@ -345,9 +349,22 @@ impl Load<'_> {
         };
         let Shape { min, max, .. } = self.pieces.shape;
         let middle = scale(add(*min, *max), 0.5);
-        let image = add(turn.vector(sub(one.center, middle)), middle);
+        let image = |p: Vec3| add(turn.vector(sub(p, middle)), middle);
         let near = SAME_SPOT * length(sub(*max, *min));
-        length(sub(image, there.center)) <= near && (one.radius - there.radius).abs() <= near
+        match (one, there) {
+            (Spot::Ball { center, radius }, Spot::Ball { center: c, radius: r }) => {
+                length(sub(image(*center), *c)) <= near && (radius - r).abs() <= near
+            }
+            // Only the planes count, not where in them the points lie.
+            (Spot::Stretch { from, to }, Spot::Stretch { from: low, to: high }) => {
+                let [from, to] = [from, to].map(|p| image(*p));
+                let long = length(sub(to, from));
+                let off = |p: &Vec3, q: Vec3| (dot(sub(*p, q), sub(to, from)) / long).abs() <= near;
+                let along = length(cross(sub(to, from), sub(*high, *low)));
+                along <= near * long && (off(low, from) && off(high, to) || off(low, to) && off(high, from))
+            }
+            _ => false,
+        }
     }
 }
 

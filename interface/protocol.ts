@@ -309,6 +309,12 @@ export interface Spot {
   readonly radius: number;
 }
 
+/** What lies between the planes through both points, across the line from one to the other: in a hole, some of its depth. */
+export interface Stretch {
+  readonly from: Vec3;
+  readonly to: Vec3;
+}
+
 /** In the length of the surface. A box along x, y and z, or a cylinder between the centers of its two ends. */
 export type Body =
   | { readonly kind: 'box'; readonly min: Vec3; readonly max: Vec3 }
@@ -316,26 +322,28 @@ export type Body =
 
 /**
  * Refers to triangles, which outlast a new angle between faces; refused without any. `per`: the value is for all of them together
- * or per area. `within`: acts only on what the spot has of the triangles, exactly, whatever the cells; refused if that is nothing.
+ * or per area. `within`: acts only on what the spot or stretch has of the triangles, exactly, whatever the cells; refused if that is nothing.
  */
 export type FaceCondition =
-  | { readonly type: 'fixed'; readonly triangles: Uint32Array; readonly components: readonly [boolean, boolean, boolean]; readonly within?: Spot }
-  | { readonly type: 'force'; readonly triangles: Uint32Array; readonly force: Vec3; readonly per: 'total' | 'area'; readonly aim?: Aim; readonly within?: Spot }
+  | { readonly type: 'fixed'; readonly triangles: Uint32Array; readonly components: readonly [boolean, boolean, boolean]; readonly within?: Spot | Stretch }
+  | { readonly type: 'force'; readonly triangles: Uint32Array; readonly force: Vec3; readonly per: 'total' | 'area'; readonly aim?: Aim; readonly within?: Spot | Stretch }
   /** Makes the part a mechanism: the mean movement along `direction`, a unit vector, is to become large. */
-  | { readonly type: 'output'; readonly triangles: Uint32Array; readonly direction: Vec3; readonly within?: Spot }
+  | { readonly type: 'output'; readonly triangles: Uint32Array; readonly direction: Vec3; readonly within?: Spot | Stretch }
   /** Springs against the ground along x, y and z, zero or more: force per length, or that per area. */
-  | { readonly type: 'spring'; readonly triangles: Uint32Array; readonly stiffness: Vec3; readonly per: 'total' | 'area'; readonly within?: Spot }
+  | { readonly type: 'spring'; readonly triangles: Uint32Array; readonly stiffness: Vec3; readonly per: 'total' | 'area'; readonly within?: Spot | Stretch }
   /**
    * Loose bolts through round holes along x, y or z, whose walls the triangles are: head and nut only push, on the flat face
    * around the end or in its countersink. `head` is their diameter; null: twice that of the hole or the width of its countersink.
-   * `ends`: whether something pushes at the end with the smaller coordinate and at the other.
+   * `ends`: whether something pushes at the end with the smaller coordinate and at the other. `within`: a stretch along the hole.
+   * Where that ends inside of it, head or nut sit in a pocket as wide as they are, which stays empty up to the end of the hole
+   * whatever the zones say.
    */
-  | { readonly type: 'bolt'; readonly triangles: Uint32Array; readonly head: number | null; readonly ends: readonly [boolean, boolean] }
+  | { readonly type: 'bolt'; readonly triangles: Uint32Array; readonly head: number | null; readonly ends: readonly [boolean, boolean]; readonly within?: Stretch }
   /**
    * What lies at most `depth` away from the triangles stays solid or void. The last zone on a cell counts. Forces and outputs
    * act only where nothing stays void behind their triangles; a total is that of the rest, and refused if there is none.
    */
-  | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number; readonly within?: Spot }
+  | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number; readonly within?: Spot | Stretch }
   /** The same for the cells of the part with their center in a body, which needs no faces and may reach beyond the part. */
   | { readonly type: 'solid' | 'void'; readonly body: Body };
 
@@ -565,6 +573,13 @@ export interface OptimizeResult {
   readonly state: DesignState;
 }
 
+/** A cylinder with a flat floor around `from`, open at `to`. */
+export interface Pocket {
+  readonly from: Vec3;
+  readonly to: Vec3;
+  readonly radius: number;
+}
+
 /**
  * Makes a file of the surface around the dense parts, cut where the part ends, in millimeters. Bodies that join no force with a
  * support, or of a mechanism also with what it moves, are left out.
@@ -584,6 +599,8 @@ export interface SaveResultSpec {
   readonly loaded: Uint32Array;
   /** The triangles of each effector. A body has to reach one of them as well, and each has to be reached. */
   readonly moved: readonly Uint32Array[];
+  /** Cut out of the part as well: those of its bolts, see `Hole`. Material under their floors reaches up to these. */
+  readonly pockets?: readonly Pocket[];
   /** For the format `step`, the original STEP file: what is left of its faces is then exact. Moved to the engine. */
   readonly bytes?: ArrayBuffer;
 }
@@ -674,6 +691,8 @@ export interface FindHolesSpec {
   readonly kind: 'find-holes';
   readonly surface: Surface;
   readonly triangles: Uint32Array;
+  /** As for the bolt. */
+  readonly within?: Stretch;
 }
 
 /** Where a hole that widens at its end is widest. */
@@ -694,6 +713,10 @@ export interface Hole {
   /** Whether a flat face for a head or a nut lies around each rim. */
   readonly flat: readonly [boolean, boolean];
   readonly cones: readonly [boolean, boolean];
+  /** Whether an end lies inside the hole, as the stretch ends there: then a head has a pocket, from there to that end of `whole`. */
+  readonly sunk: readonly [boolean, boolean];
+  /** Where the hole itself ends, if `sunk` with its chamfer or countersink; the smaller coordinate first. */
+  readonly whole: readonly [number, number];
 }
 
 export interface FindHolesResult {

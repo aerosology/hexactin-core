@@ -113,6 +113,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     }
     fix(...a: unknown[]) { this.add('fix', ...a); }
     within(...a: unknown[]) { this.add('within', ...a); }
+    between(...a: unknown[]) { this.add('between', ...a); }
     force(...a: unknown[]) { this.add('force', ...a); this.loads++; }
     turning_force(...a: unknown[]) { this.add('turning', ...a); this.loads++; this.turning++; }
     spring(...a: unknown[]) { this.add('spring', ...a); }

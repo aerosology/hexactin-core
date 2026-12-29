@@ -172,7 +172,7 @@ fn a_head_lies_around_a_chamfer_or_in_a_countersink() {
 fn a_hole_knows_how_wide_it_gets() {
     let found = |outline: Outline| -> Hole {
         let part = plate(outline, 64, 1.0);
-        with(2, |cx| holes(&part, &wall(&part, outline, 1.0), cx)).unwrap()[0]
+        with(2, |cx| holes(&part, &wall(&part, outline, 1.0), None, cx)).unwrap()[0]
     };
     for (outline, rim, flat) in [
         (PLAIN, [3.0, 6.0], true),
@@ -207,7 +207,7 @@ fn units_and_coarse_circles_do_not_move_the_head() {
     for outline in [SUNK, WIDE_ANGLE] {
         for sides in [8, 9, 12] {
             let part = plate(outline, sides, 1.0);
-            let hole = with(2, |cx| holes(&part, &wall(&part, outline, 1.0), cx)).unwrap()[0];
+            let hole = with(2, |cx| holes(&part, &wall(&part, outline, 1.0), None, cx)).unwrap()[0];
             assert_eq!((hole.cones, hole.flat), ([false, true], [true; 2]), "{sides}");
         }
     }

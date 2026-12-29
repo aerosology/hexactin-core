@@ -374,7 +374,14 @@ without two sides. Two ends of a missing bore are closed one by one, because not
 
 A **spot** (`place/spot.rs`) limits a condition to a ball around a point: each triangle is cut at the circle in its plane, and loads and springs are
 integrated over the pieces. So neither triangles nor cells change its size or place, and several conditions share a face. On an own mesh a held spot is
-a spring without give over its pieces, as for bolts, because nodes would hold more or less than the spot.
+a spring without give over its pieces, as for bolts, because nodes would hold more or less than the spot. A **stretch**, between two
+parallel planes, does the same for some of the depth of a hole.
+
+**A bolt with a stretch** (`place/bolts.rs`) has its band in the middle of the stretch. Where that ends inside the hole, the head sits in a pocket: a
+flat ring in that plane, integrated exactly in the cells next to it, below cells that stay void as their center lies in the pocket. On an own mesh the
+ring is made of the sides between emptied cells and the others, so it is off by up to a cell. A solid plate is as stiff as one with a real bore within
+3 % with 12 cells per radius of the hole. A saved or recalculated result gets the exact pocket (`module/src/pockets.ts`): the density next to it goes on
+into it first, as emptied cells end up to half a cell beside its floor.
 
 A **zone** lies behind faces or in a body of its own (`place/zone.rs`), a box or a cylinder, and has the cells with their center in it. Forces and
 outputs leave out what of their faces lies in front of a void cell: nothing would carry them there. With a symmetry the zones count for

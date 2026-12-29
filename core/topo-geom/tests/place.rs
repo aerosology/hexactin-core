@@ -1531,7 +1531,7 @@ fn a_single_layer_between_held_faces_does_not_move_along_z() {
         // Springs over the faces stay where something may move along z.
         let one_face = fixed(&side(2, 1.0), [false, false, true]);
         let spot = FaceCondition::Within {
-            spot: Spot {
+            spot: Spot::Ball {
                 center: [2.0 * unit, unit, unit],
                 radius: 0.6 * unit,
             },

@@ -1,7 +1,8 @@
 /** Manifold does the cut: its answer is closed whatever the triangles are. */
 import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { issue, messageOf } from './issue';
-import type { Surface } from '../../interface/protocol';
+import { pocketIn } from './pockets';
+import type { Pocket, Surface } from '../../interface/protocol';
 
 export type Point = readonly [number, number, number];
 
@@ -33,6 +34,8 @@ export interface CutSpec {
   readonly loaded: Uint32Array;
   /** Of each effector. */
   readonly moved: readonly Uint32Array[];
+  /** Cut out of the part. */
+  readonly pockets: readonly Pocket[];
 }
 
 export async function loadCutter(): Promise<ManifoldToplevel> {
@@ -149,7 +152,7 @@ export function compact(points: Float64Array, triangles: Uint32Array): Surface {
   return { points: used, triangles: renumbered };
 }
 
-export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, held, loaded, moved }: CutSpec): CutResult {
+export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, held, loaded, moved, pockets }: CutSpec): CutResult {
   const { Manifold: Solid, Mesh64 } = cutter;
   const id = Solid.reserveIDs(2);
   const made: Manifold[] = [];
@@ -168,7 +171,8 @@ export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, h
     const uncut = meshOf(keep(whole.simplify(deviation))).surface;
     // Bodies of the part may touch or overlap; the computation takes them as one.
     const inside = bodiesOf(part).map(({ shells }) => shells.flat());
-    const limits = inside.length > 1 ? keep(Solid.union(inside.map((triangles) => numbered(part, id + 1, triangles)))) : numbered(part, id + 1);
+    const sides = inside.length > 1 ? keep(Solid.union(inside.map((triangles) => numbered(part, id + 1, triangles)))) : numbered(part, id + 1);
+    const limits = pockets.length ? keep(sides.subtract(keep(Solid.union(pockets.map((pocket) => keep(pocketIn(cutter, pocket))))))) : sides;
     const { surface, from, numbers } = meshOf(keep(numbered(uncut, id).intersect(limits)));
     const bodies = bodiesOf(surface);
     if (bodies.length === 0) throw issue('bad-input', 'nothing of the result is dense enough yet: let it compute longer');
@@ -192,7 +196,11 @@ export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, h
     const complete = carries.length > 0 && effectors.every((faces) => touches(carries, faces));
     const kept = complete ? carries : bodies;
     const left = [new Set<number>(), new Set<number>()] as const;
-    for (const { shells } of kept) for (const shell of shells) for (const t of shell) left[from[t] === id ? 0 : 1].add(numbers[t] ?? -1);
+    for (const { shells } of kept) for (const shell of shells) for (const t of shell) {
+      // Of a pocket, each triangle for itself
+      if (from[t] === id + 1) left[1].add(numbers[t] ?? -1);
+      else left[0].add(from[t] === id ? numbers[t] ?? -1 : -1 - t);
+    }
     return {
       surface,
       kept,

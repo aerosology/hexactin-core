@@ -51,7 +51,7 @@ fn bottom(surface: &Surface) -> Vec<u32> {
 
 fn within(center: [f64; 3], radius: f64, condition: FaceCondition) -> FaceCondition {
     FaceCondition::Within {
-        spot: Spot { center, radius },
+        spot: Spot::Ball { center, radius },
         condition: Box::new(condition),
     }
 }
@@ -414,7 +414,7 @@ fn what_makes_no_sense_is_refused() {
         head: None,
         ends: [true; 2],
     };
-    assert!(refused(&[within(at, 1.0, bolt)]).contains("the whole wall"));
+    assert!(refused(&[within(at, 1.0, bolt)]).contains("the wall of its hole all around"));
     let hold = |center, radius| within(center, radius, fixed(top(&surface)));
     assert!(refused(&[hold(at, 2.0), within(at, 1.0, push())]).contains("where they do nothing"));
     assert!(refused(&[fixed(top(&surface)), within(at, 1.0, push())]).contains("where they do nothing"));

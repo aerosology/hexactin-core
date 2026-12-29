@@ -103,21 +103,32 @@ pub(crate) fn surface(points: &js_sys::Float64Array, triangles: &js_sys::Uint32A
     Ok(surface)
 }
 
-/// The round holes whose walls the triangles `wall` are, as one step that the job `id` can cancel. 15 numbers each: the
+/// The round holes whose walls the triangles `wall` are, as one step that the job `id` can cancel; with `from` and
+/// `to` of that stretch of them, as in `between`. 19 numbers each: the
 /// axis (0, 1 or 2), the center, the radius, both ends along the axis, for each end 1 if a flat face lies around it,
-/// for each end how wide the hole gets there and where along the axis, and for each end 1 if it widens in a cone.
+/// for each end how wide the hole gets there and where along the axis, for each end 1 if it widens in a cone,
+/// for each end 1 if it lies inside the hole, and both ends of the whole hole.
 #[wasm_bindgen]
 pub fn find_holes(
     id: u32,
     points: &js_sys::Float64Array,
     triangles: &js_sys::Uint32Array,
     wall: &js_sys::Uint32Array,
+    from: Option<Vec<f64>>,
+    to: Option<Vec<f64>>,
 ) -> Result<Vec<f64>, Failure> {
-    let found = holes(&surface(points, triangles)?, &numbers(wall)?, &context(id))?;
+    let stretch = from.zip(to).map(|(from, to)| stretch(&from, &to)).transpose()?;
+    let found = holes(
+        &surface(points, triangles)?,
+        &numbers(wall)?,
+        stretch.as_ref(),
+        &context(id),
+    )?;
     let all = |h: Hole| {
         let ([x, y, z], [low, high]) = (h.center, h.ends);
         let [flat_low, flat_high] = h.flat.map(f64::from);
         let [cone_low, cone_high] = h.cones.map(f64::from);
+        let [sunk_low, sunk_high] = h.sunk.map(f64::from);
         let [[wide_low, rim_low], [wide_high, rim_high]] = h.rims;
         [
             h.axis as f64,
@@ -135,9 +146,20 @@ pub fn find_holes(
             rim_high,
             cone_low,
             cone_high,
+            sunk_low,
+            sunk_high,
+            h.wall[0],
+            h.wall[1],
         ]
     };
     Ok(found.into_iter().flat_map(all).collect())
+}
+
+fn stretch(from: &[f64], to: &[f64]) -> Result<Spot, Failure> {
+    Ok(Spot::Stretch {
+        from: triple(from, "start")?,
+        to: triple(to, "end")?,
+    })
 }
 
 #[wasm_bindgen]
@@ -409,14 +431,14 @@ impl PartProblem {
 
     /// The condition added last then acts on what lies at most `radius` away from `center` only.
     pub fn within(&mut self, center: &[f64], radius: f64) -> Result<(), Failure> {
-        let conditions = &mut self.0.as_mut().ok_or_else(taken)?.conditions;
-        let condition = Box::new(conditions.pop().ok_or_else(|| bad("there is no condition yet"))?);
-        let spot = Spot {
-            center: triple(center, "center")?,
-            radius,
-        };
-        conditions.push(FaceCondition::Within { spot, condition });
-        Ok(())
+        let center = triple(center, "center")?;
+        self.limit(Spot::Ball { center, radius })
+    }
+
+    /// The condition added last then acts only on what lies between the planes through both points, across the line from
+    /// one to the other.
+    pub fn between(&mut self, from: &[f64], to: &[f64]) -> Result<(), Failure> {
+        self.limit(stretch(from, to)?)
     }
 
     pub fn solid(&mut self, triangles: &js_sys::Uint32Array, depth: f64) -> Result<(), Failure> {
@@ -452,6 +474,17 @@ impl PartProblem {
     fn zone_in(&mut self, solid: bool, body: Body) -> Result<(), Failure> {
         let zone = if solid { Zone::Solid } else { Zone::Void };
         self.add(FaceCondition::ZoneIn { body, zone })
+    }
+
+    fn limit(&mut self, spot: Spot) -> Result<(), Failure> {
+        let conditions = &mut self.0.as_mut().ok_or_else(taken)?.conditions;
+        let condition = Box::new(
+            conditions
+                .pop()
+                .ok_or_else(|| bad("a part of the faces needs its condition first"))?,
+        );
+        conditions.push(FaceCondition::Within { spot, condition });
+        Ok(())
     }
 
     fn add(&mut self, condition: FaceCondition) -> Result<(), Failure> {

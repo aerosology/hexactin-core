@@ -9,6 +9,9 @@ use topo_core::job::{Context, JobError};
 
 pub type Cell = [usize; 3];
 
+/// The cell that takes the piece around a point, if any does.
+pub type Home<'a> = dyn Fn(Vec3) -> Result<Option<Cell>, JobError> + 'a;
+
 /// Twelve places in a triangle as shares of its corners, each with its share of the area, exact up to the sixth degree
 /// (Dunavant 1985): that of the product of two shape functions. So a load or spring does not depend on how the triangles
 /// divide a face.
@@ -52,12 +55,11 @@ impl<'a> Spread<'a> {
     }
 
     /// Calls `visit` with places on the triangles: the cell, the shape functions of its corners there, and the area the
-    /// place stands for. `carrier` may name another cell for the piece around a point.
+    /// place stands for.
     pub fn over(
         &self,
         triangles: impl Iterator<Item = [Vec3; 3]>,
-        place: &str,
-        carrier: &dyn Fn(Cell, Vec3) -> Result<Cell, JobError>,
+        home: &Home<'_>,
         visit: &mut dyn FnMut(Cell, [f64; 8], f64) -> Result<(), JobError>,
     ) -> Result<(), JobError> {
         let Grid { cells, size, .. } = *self.grid;
@@ -86,12 +88,9 @@ impl<'a> Spread<'a> {
                     }
                     let [a, b, c] = piece;
                     let center = scale(add(add(a, b), c), 1.0 / 3.0);
-                    let Some(cell) = self.home(center) else {
-                        return bad(format!(
-                            "{place} lies where the part is too thin for cells of this size"
-                        ));
+                    let Some(cell) = home(center)? else {
+                        continue;
                     };
-                    let cell = carrier(cell, center)?;
                     for ([u, v, w], share) in PLACES {
                         let p = add(add(scale(a, u), scale(b, v)), scale(c, w));
                         let at = [0, 1, 2].map(|d| p[d] - cell[d] as f64);
@@ -110,17 +109,25 @@ impl<'a> Spread<'a> {
     }
 
     /// The cell at `p`, or the nearest one around it, that has more than a sliver of the part.
-    fn home(&self, p: Vec3) -> Option<Cell> {
+    pub fn home(&self, p: Vec3, place: &str) -> Result<Cell, JobError> {
         let count = self.grid.cells;
         let used = |cell: &Cell| carries(&self.inside[number(count, *cell)]);
         let at = [0, 1, 2].map(|d| (p[d].floor() as usize).min(count[d] - 1));
         if used(&at) {
-            return Some(at);
+            return Ok(at);
         }
-        around(at, count)
+        let nearest = around(at, count)
             .filter(used)
             .map(|cell| (distance(cell, p), cell))
             .reduce(|a, b| if b.0 < a.0 { b } else { a })
-            .map(|(_, cell)| cell)
+            .map(|(_, cell)| cell);
+        nearest.map_or_else(
+            || {
+                bad(format!(
+                    "{place} lies where the part is too thin for cells of this size"
+                ))
+            },
+            Ok,
+        )
     }
 }
