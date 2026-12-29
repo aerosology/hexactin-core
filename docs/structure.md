@@ -52,6 +52,7 @@ The core for the browser.
 | `graphics-profile.ts` | `Profile`: times of each step, for measuring. |
 | `result-save.ts` | `createSaving`: a result as STL or STEP. |
 | `result-mesh.ts` | `cutResult` cuts the surface of a result with the part (Manifold); `stlOf`. |
+| `pockets.ts` | The way out behind a head inside of its hole: as a body to cut with (`pocketIn`, `pocketInStep`), and the density beside it (`upToPockets`). |
 | `result-tidy.ts` | `tidy` keeps a surface closed when points fall together in a file. |
 | `result-recalculate.ts` | `createRecalculation`: the job that computes a result once more. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
@@ -122,6 +123,7 @@ Parts, their files and conditions.
 | `run.rs` | `Run`: a part with its conditions, from the grid to the densities; `PartInGrid`, `OnMesh`. |
 | `run/refined.rs` | From large cubes to small ones, for mesh continuation. |
 | `recalculate.rs` | `Recalculation`: a result once more, on two meshes along its surface. |
+| `recalculate/bolted.rs` | `Bolted`: finds the holes of a bolt on the mesh of a result. |
 | `surface.rs` | `examine` a surface; `Links` between its triangles, from which the faces come. |
 | `repair.rs` | `repair` a surface. |
 | `weld.rs` | `Welder`: loose triangles to shared points. |
@@ -143,9 +145,10 @@ Parts, their files and conditions.
 | `place/shares.rs` | How much of each cell lies in the part. |
 | `place/spread.rs` | `Spread`: triangles cut at the borders of cells, for loads and springs. |
 | `place/clip.rs` | `Polygon`: cutting one triangle. |
-| `place/spot.rs` | `Spot`: a condition on a circle. |
+| `place/spot.rs` | `Spot`: a condition on a circle or a stretch of its faces. |
 | `place/zone.rs` | `Body`, `near`: the cells of a zone. |
 | `place/bolt.rs` | `holes` for bolts, and where head and nut push. |
+| `place/bolts.rs` | `bolts`: the springs of heads and walls, and the pockets of heads inside of their holes. |
 | `place/acts.rs` | `Acts`, `Effect`: what each condition does to the finished part. |
 | `place/symmetry.rs` | `symmetries`: which ones a part and its loads have; `turns`. |
 | `place/thin.rs` | `thin`: walls with fewer than three cells. |
