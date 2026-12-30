@@ -1,45 +1,55 @@
-# How it runs in the browser
+# Execution in the browser
 
 [Overview](../ARCHITECTURE.md)
 
-A computation can take minutes. Meanwhile the page has to stay usable, and "Cancel" has to work at once. So the core does not run inside the
-page but beside it, in background programs of the browser called *workers*.
+In the browser the core runs as WebAssembly, a portable binary format that is compiled to machine code. The computation takes place in separate
+threads (*web workers*), so the page remains responsive at all times.
+
+## Components
 
 ```mermaid
 flowchart LR
-    page["Page"] <-->|messages| relay["Relay<br>always answers"]
-    relay <--> engine["Engine<br>does one job at a time"]
-    engine <--> pool["Threads<br>share the work"]
+    page["Page"] <-->|messages| relay["Relay<br>protocol, cancellation"]
+    relay <--> engine["Engine<br>one job at a time"]
+    engine <--> pool["Thread pool<br>shared memory"]
 ```
 
-- The **relay** is the contact for the page. It does not compute, so it is always free to answer.
-- The **engine** does the job. It works in short steps and reports its progress in between.
-- The **threads** each take a share of the work. All of them use the same memory.
+| Component | Task |
+|---|---|
+| Relay | Communicates with the page by the [message protocol](../../interface/README.md). Performs no computation and can therefore always respond. |
+| Engine | Executes one job at a time, divided into short steps, and reports progress between them. |
+| Thread pool | Executes parallel loops. All threads operate on the same memory. |
 
-The Rust code runs here as *WebAssembly*, a format that browsers execute almost like a normal program.
+Engine and thread pool share their memory with the relay but never with the page. Results are passed to the page as copies.
 
-## What happens when you cancel
+## Cancellation and failure
 
-The relay writes a short note into the memory that it shares with the engine. The engine looks there often, even in the middle of a long
-computation, and stops. If it has not stopped after 0.9 seconds, the page ends the worker and starts a new one.
+**Cancellation.** The relay writes the number of the job into a variable in shared memory. The engine reads this variable at least once per solver
+iteration and then ends the job. If it does not respond within 0.9 seconds, the page terminates the worker and starts a new one. Without shared
+memory, see [below](#number-of-threads), a cancellation takes effect only between two steps of a job.
 
-## What happens after a crash
+**Failure.** After a crash the WebAssembly instance is discarded together with its memory, the job is reported as failed, and a new instance is
+started. Failed allocations of large arrays are handled as ordinary errors.
 
-The job is reported as failed, and a new core starts. Nothing from the memory of the old one is used again.
+## Number of threads
 
-## How many threads compute
+By default the core uses two thirds of the logical processors, because memory bandwidth rather than computing power limits the solver. During an
+optimization it measures the time with other numbers of threads and adopts the fastest. This does not affect the result.
 
-The core starts with two thirds of the processor's threads. More of them often make it no faster, because they all wait for the same memory.
-During an optimization it tries other numbers and keeps the fastest. This is safe because the number of threads never changes the result.
+Browsers permit shared memory only for pages that are *cross-origin isolated*, which requires certain HTTP headers, see the [interface
+description](../../interface/README.md). Without isolation a variant with a single thread is used.
 
-Browsers allow shared memory only on pages with certain security settings. Without them the core computes with one thread. The
-[description of the interface](../../interface/README.md) names these settings.
+## Reproducibility
 
-## Why the result is always the same
+Floating-point addition is not associative: the order of the summands affects the last digits. In an iterative optimization such differences can
+grow. The core therefore fixes everything that influences rounding:
 
-Computers round every number a little, so the order in which numbers are added changes the last digits. The core therefore always adds in the
-same order, no matter which thread finishes first.
+- Loops are divided into blocks whose size does not depend on the number of threads, and partial sums are always added in the same order.
+- Instructions whose result depends on the processor, such as relaxed SIMD or optional fused multiply-add, are not used.
+- Elementary functions such as $`\tanh`$ are implemented in the core itself, since those of the platforms round differently.
+
+Native and WebAssembly builds consequently yield bit-identical results. The [graphics card](solver.md#graphics-card) is the only exception.
 
 ---
 
-Details: [notes on browser, memory and threads](../notes/browser.md)
+Implementation details and measurements: [working notes](../notes/browser.md)

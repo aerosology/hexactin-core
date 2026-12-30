@@ -1,6 +1,6 @@
 # Notes: Files, faces and conditions
 
-> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For how it works in plain words read [parts.md](../architecture/parts.md).
+> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For the methods read [parts.md](../architecture/parts.md).
 
 ## The geometry
 

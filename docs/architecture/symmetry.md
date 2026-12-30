@@ -1,40 +1,62 @@
-# Using symmetry
+# Symmetry
 
 [Overview](../ARCHITECTURE.md)
 
-Many parts are the same on the left and on the right. If their supports and forces are too, the best shape is usually wanted symmetric as well.
-The core can guarantee that, and often save half of the work.
+If geometry, supports and loads are symmetric, the design can be required to be symmetric as well. In many cases it then suffices to analyze a
+half or a quarter of the part. Symmetries are detected on request and only applied if they are selected explicitly.
 
-Nothing happens on its own: the core finds the symmetries of a part, and somebody chooses which of them to use.
+## Candidates and detection
 
-## What it looks for
+Twelve operations through the center of the bounding box are examined:
 
-- Mirror planes across x, y or z
-- Diagonal mirror planes, between two of these directions
-- Quarter turns, as in a square plate with four equal holes
+- three reflections across the planes normal to x, y and z,
+- six reflections across the diagonal planes between two axes,
+- three rotations by 90° about x, y and z.
 
-All of them go through the middle of the part. Supports and forces have to fit as well, not only the shape.
+An operation is a symmetry if it maps the surface, the faces and the values of all supports and loads onto themselves. Deviations of up to 0.2 %
+of the diagonal of the bounding box are accepted, because triangulations of curved faces are rarely exactly symmetric. Solid and void zones are
+not compared; they are united with their images.
 
-## What it gains
+## Reduced models
 
 ```mermaid
 flowchart TD
-    A["A symmetry is chosen"] --> B{"Can one side stand<br>for the whole part?"}
-    B -->|yes| C["Compute one side only<br>and mirror the result"]
-    B -->|no| D["Compute the whole part<br>and make the result symmetric"]
-    C --> E["Symmetric and about<br>twice as fast"]
-    D --> F["Symmetric, same speed"]
+    A["Selected symmetry"] --> B{"Reflection across a plane<br>between cells, compatible<br>with supports and loads?"}
+    B -->|yes| C["Analysis of one side,<br>symmetry conditions on the plane"]
+    B -->|no| D["Analysis of the whole part,<br>sensitivities averaged over all images"]
+    C --> E["Symmetric design,<br>lower computing time"]
+    D --> F["Symmetric design,<br>unchanged computing time"]
 ```
 
-With cubes, one side is enough for the mirror planes across x, y and z. Two such planes leave a quarter, which is about 3 to 4 times as fast on
-large grids. Diagonal planes only work this way with cells that follow the shape, not with cubes. For quarter turns the whole part is always computed.
+| Operation | Grid of cubes | Free mesh that is itself symmetric |
+|---|---|---|
+| Reflection normal to an axis | Reduced model | Reduced model |
+| Diagonal reflection | Averaged sensitivities | Reduced model |
+| Rotation by 90° | Averaged sensitivities | Averaged sensitivities |
 
-## Forces that point the other way
+On a free mesh, a reflection plane that passes through cells also leads to averaged sensitivities. A free mesh that is not mapped onto itself is
+refused for the selected symmetry.
 
-Sometimes the mirror image of a force is exactly its opposite. Picture a beam that is pressed down at its end, and a mirror plane between its top and bottom.
-The best shape is still symmetric, because a part is equally stiff in both directions. The core recognizes this and uses such a plane too.
-The exception is a bolt, because it can only push.
+On large models, one plane reduces the time per iteration by a factor of about 2, two planes by a factor of 3 to 4.
+
+## Symmetric and antisymmetric loads
+
+Let $`\mathbf n`$ be the normal of the plane and $`\mathbf u`$ the displacement on it.
+
+| Load under reflection | Condition on the plane |
+|---|---|
+| Unchanged (symmetric) | $`\mathbf u \cdot \mathbf n = 0`$; tangential displacements free |
+| Reversed (antisymmetric) | Tangential displacements zero; $`\mathbf u \cdot \mathbf n`$ free |
+
+The second case is admissible because the strain energy is quadratic in the displacement: reversing the load changes the sign of $`\mathbf u`$ but
+not the sensitivities, so the optimal design remains symmetric. An example is a cantilever with a transverse force at its end, with respect to its
+horizontal center plane. Bolts exclude this case, since unilateral contact is not invariant under load reversal.
+
+Loads of [uncertain direction](optimization.md#loads-of-uncertain-direction) do not permit a reduced model, as most of their directions are not
+symmetric.
+
+Compliance, volume and output displacement always refer to the whole part.
 
 ---
 
-Details: [notes on symmetry](../notes/symmetry.md)
+Implementation details and measurements: [working notes](../notes/symmetry.md)

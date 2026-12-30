@@ -1,58 +1,177 @@
-# Finding the shape
+# Optimization
 
 [Overview](../ARCHITECTURE.md)
 
-The core does not cut material away in one go. It starts with material spread evenly over the whole part and moves it a little in every round,
-until a clear shape remains.
+This page describes one iteration of the optimization loop, the update schemes, and the available objectives. The symbols are those of the
+[overview](../ARCHITECTURE.md#notation).
 
-![A beam held on the left and loaded on the right: evenly gray at first, then clearer from round to round until black struts remain](../images/iterations.png)
+![Density distribution of a cantilever after 1, 5, 15, 40, 100 and 200 iterations, from uniform gray to distinct struts](../images/iterations.png)
 
-*A beam, held on the left side and pressed down on the right. Black is solid, white is empty. Half of the material may stay.*
-
-## One round
+*Physical density of a cantilever, fixed at the left and loaded at the right, with a volume fraction of 0.5. Black denotes solid material, white
+void.*
 
 ```mermaid
-flowchart TD
-    A["1. Smooth the densities<br>and sharpen them"] --> B["2. Compute how the<br>part bends"]
-    B --> C["3. Ask for each cell:<br>how much would more material help?"]
-    C --> D["4. Give useful cells more,<br>the others less"]
-    D -->|next round| A
+flowchart LR
+    A["Design<br>variables"] -->|filter| B["Filtered<br>densities"]
+    B -->|projection| C["Physical<br>densities"]
+    C -->|analysis| D["Displacements,<br>objective"]
+    D -->|chain rule| E["Sensitivities"]
+    E -->|update| A
 ```
 
-1. **Smooth and sharpen.** Smoothing mixes each cell with its neighbors. Without it the result would have struts as thin as a single cell.
-   Sharpening then pushes every density towards empty or solid. It starts gently and gets stronger during the run.
-2. **Compute the bending.** This is the work of the [solver](solver.md).
-3. **Ask what helps.** The core computes for all cells at once how much stiffer the part would get with a bit more material there.
-4. **Move material.** The total stays at the amount you allowed. Each density may change only a little per round, so that the shape does not
-   jump back and forth.
+**Initial design.** For a given volume fraction, the run starts from a uniform density $`\rho_e = v_{\max}`$, with prescribed zones set to 1 or 0.
+For [minimum volume](#minimum-volume-under-a-displacement-limit) the uniform density follows from an analysis of the full design domain, such that
+its displacement is close to the limit.
 
-The run ends when hardly anything changes any more, or after the number of rounds you set.
+## Material interpolation
 
-## Half-filled cells
+The physical density $`\bar\rho`$ is defined at the nodes and interpolated within each cell. At every integration point the stiffness follows the
+modified SIMP law (solid isotropic material with penalization) [[1]](#references):
 
-During the run a cell may be half full, which no real part can be. So the core makes half-filled cells a bad deal: with the usual setting, half
-of the material gives only an eighth of the stiffness. It pays off to fill a cell completely or not at all.
+```math
+E(\bar\rho) = \bigl[\varepsilon + (1 - \varepsilon)\, \bar\rho^{\,p}\bigr]\, E_0 .
+```
 
-## Other goals
+With $`p = 3`$, material of density 0.5 costs half the volume but provides only an eighth of the stiffness. Intermediate densities are therefore
+uneconomical, and the design tends towards 0 and 1. The small stiffness $`\varepsilon`$ of the void, usually $`10^{-6}`$, keeps $`\mathbf K`$
+positive definite.
 
-"As stiff as possible" is the usual goal. The core knows three more:
+## Filter
 
-| Goal | What you give | What you get |
-|---|---|---|
-| As light as possible | How far the part may move | The least material that keeps to it |
-| A mechanism | Where it is pushed, and which face is to move | A part that passes the movement on by bending |
-| Uncertain direction of a force | How far the direction may vary | A part that is stiff for all these directions, not only for one |
+Without regularization the solution depends on the mesh: finer cells yield ever finer struts, and checkerboard patterns can occur. The design
+variables are therefore smoothed by a Helmholtz-type partial differential equation [[2]](#references) with natural boundary conditions:
 
-## Bolts
+```math
+-R^2\, \nabla^2 \tilde\rho + \tilde\rho = \rho \quad \text{in } \Omega, \qquad
+\nabla \tilde\rho \cdot \mathbf n = 0 \quad \text{on } \partial\Omega .
+```
 
-A bolt head only holds where the part presses against it. Where that is depends on the shape, and the shape changes all the time. So the core
-finds the places that touch before the first round and updates them after each one.
+$`R`$ is the parameter `filterRadius`, a length independent of the mesh. A conventional filter with linearly decreasing weights has a comparable
+effect with the radius $`2\sqrt3\, R \approx 3.5\, R`$. Discretized with the shape functions of the analysis, the equation reads
 
-## Stopping and continuing
+```math
+(R^2\, \mathbf K_{\mathrm f} + \mathbf M)\, \tilde{\boldsymbol\rho} = \mathbf T \boldsymbol\rho ,
+```
 
-You can stop a run, look at the shape and let it go on. A saved run can also be continued later. The result then agrees with that of an
-uninterrupted run except for tiny differences.
+where $`\mathbf K_{\mathrm f}`$ and $`\mathbf M`$ are the matrices of the Laplacian and the mass, and $`\mathbf T`$ distributes the cell values to
+the nodes. The system is solved to a relative residual of $`10^{-9}`$.
+
+## Projection
+
+A smoothed Heaviside function with threshold 0.5 restores a sharp transition between solid and void [[3]](#references):
+
+```math
+\bar\rho = \frac{\tanh(\beta/2) + \tanh\bigl(\beta(\tilde\rho - \tfrac12)\bigr)}{2 \tanh(\beta/2)} .
+```
+
+The steepness $`\beta`$ starts at 1 and doubles every `betaInterval` iterations as long as it is below `betaMax`; from 1 with `betaMax` = 128 it
+thus takes the values 2, 4, …, 128. This continuation is necessary because a steep projection from the outset would freeze the design in a poor
+local optimum.
+
+## Sensitivity analysis
+
+The compliance problem is self-adjoint, so its derivative requires no further solution of the equilibrium equations:
+
+```math
+\frac{\partial c}{\partial \bar\rho_i} = -\,\mathbf u^{\mathsf T}\, \frac{\partial \mathbf K}{\partial \bar\rho_i}\, \mathbf u .
+```
+
+The chain rule through projection and filter yields the derivative with respect to the design variables:
+
+```math
+\frac{\partial c}{\partial \boldsymbol\rho} = \mathbf T^{\mathsf T} (R^2\, \mathbf K_{\mathrm f} + \mathbf M)^{-1}
+\left( \frac{\partial \bar{\boldsymbol\rho}}{\partial \tilde{\boldsymbol\rho}} \odot \frac{\partial c}{\partial \bar{\boldsymbol\rho}} \right) ,
+```
+
+where $`\odot`$ denotes the componentwise product. The volume is treated likewise. An iteration with this objective thus comprises one analysis
+and three solutions of the filter equation.
+
+## Update of the design
+
+**Optimality criteria** [[1]](#references) serve the standard problem, with its single constraint on the volume:
+
+```math
+\rho_e^{\text{new}} = \mathrm{clip}\!\left( \rho_e \sqrt{\frac{-\,\partial c / \partial \rho_e}{\lambda\; \partial V / \partial \rho_e}} \right) .
+```
+
+`clip` limits the change per iteration to `moveLimit` and the value to its bounds. The Lagrange multiplier $`\lambda`$ is found by bisection such
+that the volume constraint is satisfied.
+
+**The method of moving asymptotes** (MMA) [[4]](#references) serves the problems with two constraints described below. Each iteration replaces
+objective and constraints by separable convex approximations, whose asymptotes adapt to the history of each variable. The subproblem is solved
+through its two Lagrange multipliers.
+
+The bounds are $`[0, 1]`$ in general, $`[0.99, 1]`$ in prescribed solid zones and $`[0, 0.01]`$ in prescribed voids. The physical density of nodes
+that lie entirely within such a zone is set to exactly 1 or 0.
+
+The iteration ends when no design variable changes by more than `tolerance`, or at `maxIterations`.
+
+## Objectives
+
+| Objective | Formulation | Update | Analyses per iteration |
+|---|---|---|---|
+| Minimum compliance | $`\min c`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria | 1 |
+| Minimum volume | $`\min V`$ subject to $`\max \lVert \mathbf u \rVert \le u_{\max}`$ | MMA | 2, from $`\beta = 8`$ on 3 |
+| Compliant mechanism | $`\max \mathbf l^{\mathsf T} \mathbf u`$ subject to $`V \le v_{\max} V_0`$, $`c \le c_{\max}`$ | MMA | 2 |
+| Uncertain load direction | $`\min \sqrt{\mu_c^2 + (\kappa \sigma_c)^2}`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria | 1, with 3 load vectors per uncertain force and one for all fixed forces |
+
+### Minimum volume under a displacement limit
+
+The limit $`u_{\max}`$ (`mostDisplacement`) applies to the largest displacement in the entire part. The maximum is not differentiable where it
+passes from one node to another. The direction of its derivative is therefore taken from a power mean,
+
+```math
+\left( \int_\Omega \bar\rho^{\,3}\, \lVert \mathbf u \rVert^{16}\, \mathrm d\Omega \right)^{1/16} ,
+```
+
+and its magnitude from the largest value itself. The derivative requires an adjoint solution. Since cells of intermediate density make the design
+softer than the solid part derived from it, from $`\beta = 8`$ on each iteration also analyzes that solid part, and the constraint refers to its
+displacement. If even the full design domain violates the limit, the problem is refused as infeasible.
+
+### Compliant mechanisms
+
+The vector $`\mathbf l`$ defines the output as the mean displacement of a face in a given direction. With the adjoint solution
+$`\mathbf K \boldsymbol\lambda = \mathbf l`$, the derivative of the output displacement is
+$`-\boldsymbol\lambda^{\mathsf T} (\partial \mathbf K / \partial \bar\rho_i)\, \mathbf u`$. The limit $`c_{\max}`$ (`mostCompliance`) on the
+compliance prevents designs that merely yield. Springs at input and output represent the stiffness of the actuator and the resistance of the
+workpiece.
+
+### Loads of uncertain direction
+
+The magnitude of the force is given, while its direction is random: either uniformly distributed in space, or normally distributed about the
+nominal direction within a plane, where the stated angle corresponds to two standard deviations. The objective combines the mean $`\mu_c`$ and the
+standard deviation $`\sigma_c`$ of the compliance [[5]](#references), with the weight $`\kappa`$ (`conservatism`, 0 to 1).
+
+Every direction is a linear combination of forces along the axes, so the displacement fields for these determine the compliance for all
+directions. The compliance is a quadratic form in the direction. Twelve quadrature directions per force integrate $`\mu_c`$ and $`\sigma_c`$
+exactly, without a sampling error. Up to four independent forces may be uncertain. This objective cannot be combined with mechanisms, bolts or a
+displacement limit.
+
+## Unilateral contact
+
+The head and nut of a bolt transmit compressive forces only. They are modeled as unilateral springs on small patches of the contact surface: a
+patch is active as long as its mean displacement presses it against the bolt. The active set is determined before the first iteration by repeated
+analyses. Afterwards each iteration updates it from the current solution for the next one, without additional analyses.
+
+## Interruption and continuation
+
+A run held in memory continues bit for bit as if it had not been interrupted. A saved state contains the design variables, the displacement ratio
+of the solid part, $`\beta`$, the iteration counter, the active contacts and the asymptotes, but not the start vectors of the solvers. A run
+continued from it agrees with the uninterrupted one within the tolerance of the solver.
 
 ---
 
-Details: [notes on the optimizer](../notes/optimization.md)
+Implementation details and measurements: [working notes](../notes/optimization.md)
+
+## References
+
+1. M. P. Bendsøe, O. Sigmund: *Topology Optimization: Theory, Methods, and Applications*. Springer, 2004.
+   [doi:10.1007/978-3-662-05086-6](https://doi.org/10.1007/978-3-662-05086-6)
+2. B. S. Lazarov, O. Sigmund: Filters in topology optimization based on Helmholtz-type differential equations. *International Journal for
+   Numerical Methods in Engineering* 86 (2011), 765–781. [doi:10.1002/nme.3072](https://doi.org/10.1002/nme.3072)
+3. F. Wang, B. S. Lazarov, O. Sigmund: On projection methods, convergence and robust formulations in topology optimization. *Structural and
+   Multidisciplinary Optimization* 43 (2011), 767–784. [doi:10.1007/s00158-010-0602-y](https://doi.org/10.1007/s00158-010-0602-y)
+4. K. Svanberg: The method of moving asymptotes – a new method for structural optimization. *International Journal for Numerical Methods in
+   Engineering* 24 (1987), 359–373. [doi:10.1002/nme.1620240207](https://doi.org/10.1002/nme.1620240207)
+5. A. J. Torii: Robust compliance-based topology optimization: A discussion on physical consistency. *Computer Methods in Applied Mechanics and
+   Engineering* 352 (2019). [doi:10.1016/j.cma.2019.04.022](https://doi.org/10.1016/j.cma.2019.04.022)

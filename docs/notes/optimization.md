@@ -1,6 +1,6 @@
 # Notes: The optimizer
 
-> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For how it works in plain words read [optimization.md](../architecture/optimization.md).
+> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For the methods read [optimization.md](../architecture/optimization.md).
 
 ## The files and the trait
 
@@ -61,7 +61,7 @@ anywhere in the part. The update is that of a mechanism.
 - **Where the design comes apart** (more than 1.5 times as far as allowed), the rest of it is not strained any more and would vanish as well. The displacement
   itself is then the goal until the part holds together again.
 - **Checked:** a plate twice as long as high that may move twice as far as the full one keeps 37.9 % of its material with 16 and with 32 cells across and
-  moves 1.015 and 0.999 times as far as allowed (200 iterations); the stiffest part of that weight moves 1.022 times as far. The bracket with
+  moves 1.015 and 0.999 times as far as allowed (200 iterations); the stiffest part of that weight moves 1.022 times as far. An angle bracket with
   solid zones, 400 iterations: 0.3997 mm of 0.4 mm with 54 % of the material.
 - **Limits:** where so much displacement is allowed that struts would get thinner than cells and filter can show, the part moves less than allowed or does
   not carry the load. On coarse grids thin struts can also come and go until the end, so that single iterations move several times too far. Without solid zones around the loads a run is less steady, as for the stiffest part.

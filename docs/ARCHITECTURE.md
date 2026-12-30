@@ -1,81 +1,119 @@
-# How Hexactine Core works
+# Architecture and methods of Hexactine Core
 
-Hexactine Core takes a solid part and removes the material it does not need. You say where the part is held, where forces act on it, and
-how much material may stay. The core then looks for the stiffest shape with that amount of material. This is called *topology optimization*.
+Hexactine Core performs density-based topology optimization of linearly elastic parts. Given a design domain, supports, loads and an admissible
+amount of material, it computes the material distribution that minimizes the compliance of the part, that is, maximizes its stiffness. Two further
+objectives are available: minimum volume under a displacement limit, and maximum output displacement of a compliant mechanism.
 
-![A bracket, where it is held and loaded, the same bracket divided into cubes, and the lighter result](images/from-part-to-result.png)
+The formulation follows FEniTop [[1]](#references). Discretization, linear solvers and mesh generation are implementations of its own in Rust,
+which run natively and, compiled to WebAssembly, in the browser.
 
-*The bracket from this repository, with a quarter of its material left.*
+![Four views of a bracket: the block it is made from, its supports and loads, the block divided into cubes, and the optimized design](images/from-part-to-result.png)
 
-This page gives the overview. Each step has a short page of its own.
+*Example bracket, 80 × 50 × 60 mm. (a) Design domain. (b) Boundary conditions: the walls of both screw holes are fixed over the lowest 10 mm
+(green), a force of 1 kN acts on the wall of the pin hole (orange), and the space above the screw heads is prescribed as void (gray). (c)
+Hexahedral grid, drawn with cells of 2.5 mm. (d) Optimized design with 6 % of the material, computed with cells of 1.25 mm.*
 
-## From the file to the result
+## Problem statement
+
+The design domain $`\Omega`$ is divided into $`n`$ finite elements ("cells"). Each has a design variable $`\rho_e \in [0, 1]`$, its relative
+material density: 0 denotes void, 1 solid material. The standard problem is
+
+```math
+\begin{aligned}
+\min_{\boldsymbol\rho}\quad & c(\boldsymbol\rho) = \mathbf f^{\mathsf T} \mathbf u \\
+\text{subject to}\quad & \mathbf K(\bar{\boldsymbol\rho})\, \mathbf u = \mathbf f, \\
+& V(\bar{\boldsymbol\rho}) / V_0 \le v_{\max}, \\
+& 0 \le \rho_e \le 1, \qquad e = 1, \dots, n,
+\end{aligned}
+```
+
+with the compliance $`c`$, the nodal displacements $`\mathbf u`$ and forces $`\mathbf f`$, the stiffness matrix $`\mathbf K`$, the volume $`V`$ of
+the material, the volume $`V_0`$ of the design domain and the admissible volume fraction $`v_{\max}`$. The physical densities
+$`\bar{\boldsymbol\rho}`$ result from the design variables by filtering and projection. [Optimization](architecture/optimization.md) derives each
+step.
+
+## Process
 
 ```mermaid
 flowchart TD
-    A["Read the file<br>and find its faces"] --> B["Put supports and forces<br>on the faces"]
-    B --> C["Divide the part<br>into small cells"]
-    C --> D["Compute how the part<br>bends under the forces"]
-    D --> E["Move material to<br>where it helps most"]
-    E -->|"again, often 100 times or more"| D
-    E --> F["Compute stress and<br>save the new shape"]
+    A["Import of the geometry,<br>detection of faces"] --> B["Boundary conditions<br>on faces"]
+    B --> C["Discretization:<br>grid or body-fitted mesh"]
+    C --> D["Filter and projection"]
+    D --> E["Finite element analysis"]
+    E --> F["Sensitivity analysis"]
+    F --> G["Update of the design"]
+    G -->|not converged| D
+    G -->|converged| H["Analysis of the solid part,<br>stress, export"]
 ```
 
-| Step | What happens | Read more |
-|---|---|---|
-| Read the file | The core reads the surface of the part and groups its triangles into faces, so that you can choose "this hole" or "that side". | [Parts](architecture/parts.md) |
-| Supports and forces | Each one belongs to one or more faces. Supports, forces, springs and bolts are possible. | [Parts](architecture/parts.md) |
-| Divide into cells | Cubes, or cells that follow the shape of the part. | [Cells](architecture/cells.md) |
-| Compute the bending | A large system of equations, solved anew in every round. This takes most of the time. | [Solver](architecture/solver.md) |
-| Move the material | Every cell gets a little more or a little less material. | [Optimization](architecture/optimization.md) |
-| Stress and saving | The finished shape is computed once more and saved as a file. | [Results](architecture/results.md) |
-
-If the part and its forces are symmetric, the core can compute half of it and mirror the rest: [Symmetry](architecture/symmetry.md).
-
-## The building blocks
-
-The same computations run in two places: on the command line and in the browser.
-
-```mermaid
-flowchart TD
-    page["A web page"] <-->|messages| module["module<br>runs the core in the browser"]
-    cli["topo-cli<br>the command line"] --> geom
-    module --> wasm["topo-wasm<br>makes the Rust code callable"]
-    wasm --> geom["topo-geom<br>files, faces, cells"]
-    geom --> core["topo-core<br>solver and optimization"]
-```
-
-- **`topo-core`** does the mathematics. It knows nothing about files or browsers.
-- **`topo-geom`** knows parts: it reads files, finds faces and prepares everything for `topo-core`.
-- **`topo-wasm`** and **`module`** bring both into the browser, see [How it runs](architecture/how-it-runs.md).
-- **`topo-cli`** is the program for the command line, see [its description](command-line.md).
-- **`interface`** describes the messages between a page and the core, see [its description](../interface/README.md).
-
-## Four decisions that shape everything
-
-**The same input gives the same result, to the last bit.** It does not matter which computer, which browser or how many processor cores are
-used. So a changed result always has a reason that can be found. The one exception is the graphics card, which a page has to ask for.
-
-**A page and the core only exchange messages.** They share no memory, and neither has to know how the other is built. So a page can use another core, and the core can serve
-other pages.
-
-**Your data stays on your computer.** The browser itself does the computing. There is no server that receives the part.
-
-**Nothing changes a result silently.** If a shortcut makes the core faster but shifts the result, it is a setting that somebody has to turn on.
-
-## Words used on these pages
-
-| Word | Meaning |
+| Page | Contents |
 |---|---|
-| Cell | One of the many small pieces that the part is divided into for computing. |
-| Node | A corner of a cell. The core computes how far each node moves. |
-| Mesh | All cells together. If they are equal cubes in rows, it is also called a grid. |
-| Density | How much material a place has: 0 is empty, 1 is solid. |
-| Compliance | How much the part gives way under its forces. Less is stiffer. The command line prints it for every iteration. |
-| Iteration | One round of computing the bending and moving the material. |
+| [Geometry and boundary conditions](architecture/parts.md) | File formats, face detection, surface repair, supports, loads, bolts, zones |
+| [Discretization](architecture/cells.md) | Grids with cut cells, body-fitted meshes, incompatible modes, mesh continuation |
+| [Optimization](architecture/optimization.md) | Material interpolation, filter, projection, sensitivities, update schemes, objectives |
+| [Linear solvers](architecture/solver.md) | Preconditioned conjugate gradients, geometric and algebraic multigrid, direct solver, graphics card |
+| [Symmetry](architecture/symmetry.md) | Detection of symmetries, reduced models |
+| [Evaluation and export](architecture/results.md) | Solid part, stress recovery, recalculation, file formats |
+| [Execution in the browser](architecture/how-it-runs.md) | Workers, shared memory, cancellation, reproducibility |
 
-## If you want to change the code
+## Software structure
 
-- [structure.md](structure.md) lists every file and says where a change starts.
-- The [notes](notes/) have the details: exact methods, measurements and exceptions, one file for each page here. They are working notes, dense
-  and meant for looking things up.
+```mermaid
+flowchart TD
+    page["Web page"] <-->|messages| module["module<br>TypeScript, runs in workers"]
+    cli["topo-cli<br>command line"] --> geom
+    module --> wasm["topo-wasm<br>WebAssembly bindings"]
+    wasm --> geom["topo-geom<br>files, faces, meshes"]
+    geom --> core["topo-core<br>solvers, optimization"]
+```
+
+| Component | Responsibility |
+|---|---|
+| `core/topo-core` | Finite element operators, linear solvers, filter, optimizer. No input or output, no dependence on a browser. |
+| `core/topo-geom` | Readers, surface topology, faces, boundary conditions, mesh generation, surface extraction. Depends on `topo-core`, never the reverse. |
+| `core/topo-wasm` | Exports of both crates to JavaScript. |
+| `core/topo-cli` | [Command-line program](command-line.md). |
+| `module` | Workers and job control in the browser; STEP files by OpenCascade, solid modeling by Manifold. |
+| `interface` | [Message protocol](../interface/README.md) between a page and the core, under the MIT license. |
+
+## Design principles
+
+1. **Reproducibility.** For the same input, native and WebAssembly builds agree bit for bit, for any number of threads. The only exception is the
+   optional [graphics card](architecture/solver.md#graphics-card), whose rounding depends on the device.
+2. **Invariance.** Results depend neither on the system of units nor, within the discretization error, on the mesh. No unit is assumed: length,
+   force and stiffness only have to be consistent.
+3. **Explicit approximations.** Approximations that shorten the computation but shift the result, such as [mesh
+   continuation](architecture/cells.md#mesh-continuation), are options that are off by default.
+4. **Separation by messages.** A page and the core exchange messages only and share no memory, so either can be replaced.
+5. **Local computation.** In the browser all computations run on the user's device; the core sends no data to a server.
+
+## Scope
+
+The material is homogeneous, isotropic and linearly elastic, and displacements are small. The only nonlinearity is the unilateral contact of
+bolts. Plasticity, large deformations and friction are not modeled. An optimization takes one load, which may consist of any number of forces
+acting together.
+
+## Notation
+
+| Symbol | Meaning |
+|---|---|
+| $`\rho`$, $`\tilde\rho`$, $`\bar\rho`$ | Design variable, filtered density, physical (projected) density |
+| $`\mathbf K`$, $`\mathbf u`$, $`\mathbf f`$ | Stiffness matrix, nodal displacements, nodal forces |
+| $`c`$, $`V`$ | Compliance, volume |
+| $`E_0`$, $`\nu`$ | Young's modulus and Poisson's ratio of the solid material |
+| $`p`$, $`\varepsilon`$ | Penalization exponent, relative stiffness of the void |
+| $`R`$ | Length parameter of the filter |
+| $`\beta`$ | Steepness of the projection |
+| $`h`$ | Edge length of a cell |
+
+## Further documentation
+
+[structure.md](structure.md) lists every source file and where a change starts. The [working notes](notes/) record implementation details,
+measurements and exceptions, one file per page above.
+
+## References
+
+1. Y. Jia, C. Wang, X. S. Zhang: FEniTop: a simple FEniCSx implementation for 2D and 3D topology optimization supporting parallel computing.
+   *Structural and Multidisciplinary Optimization* 67 (2024). [doi:10.1007/s00158-024-03818-7](https://doi.org/10.1007/s00158-024-03818-7)
+2. M. P. Bendsøe, O. Sigmund: *Topology Optimization: Theory, Methods, and Applications*. Springer, 2004.
+   [doi:10.1007/978-3-662-05086-6](https://doi.org/10.1007/978-3-662-05086-6). General introduction to the subject.

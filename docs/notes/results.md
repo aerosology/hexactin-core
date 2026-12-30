@@ -1,6 +1,6 @@
 # Notes: Results
 
-> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For how it works in plain words read [results.md](../architecture/results.md).
+> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For the methods read [results.md](../architecture/results.md).
 
 ## Stress and displacement
 

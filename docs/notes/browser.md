@@ -1,6 +1,6 @@
 # Notes: Browser, memory, threads
 
-> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For how it works in plain words read [how-it-runs.md](../architecture/how-it-runs.md).
+> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For the methods read [how-it-runs.md](../architecture/how-it-runs.md).
 
 ```
  any page                  module/src: worker.js        module/src: core-worker         pool workers

@@ -1,6 +1,6 @@
 # Notes: The solver
 
-> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For how it works in plain words read [solver.md](../architecture/solver.md).
+> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For the methods read [solver.md](../architecture/solver.md).
 
 ## Grids of cubes and free meshes
 

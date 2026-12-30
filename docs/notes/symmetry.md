@@ -1,6 +1,6 @@
 # Notes: Symmetry
 
-> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For how it works in plain words read [symmetry.md](../architecture/symmetry.md).
+> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For the methods read [symmetry.md](../architecture/symmetry.md).
 
 Nothing is looked for or chosen on its own. There are twelve candidates (`turns` in
 `core/topo-geom/src/place/symmetry.rs`, `SYMMETRIES` in `protocol.ts`, in the same order): three mirror planes normal to the axes, six between two
