@@ -4,10 +4,11 @@ mod refined;
 
 use crate::place::Solved;
 use crate::place::{
-    Acts, Effect, FaceCondition, Placed, Sampling, coarser, images, place, place_on_mesh, symmetry, symmetry_of_box,
+    Acts, Effect, FaceCondition, Placed, Sampling, coarser, half_alone, images, place, place_on_mesh, symmetry,
+    symmetry_of_box,
 };
 use crate::scan::bad;
-use crate::vector::Vec3;
+use crate::vector::{Vec3, bounds};
 use crate::{Surface, Volume};
 use std::borrow::Cow;
 use topo_core::accelerator::Accelerator;
@@ -16,7 +17,10 @@ use topo_core::job::{Context, Job, JobError, Status, try_vec};
 use topo_core::mesh::Folded;
 use topo_core::opt::{Optimization, Solid, State};
 use topo_core::problem::{Material, Parameters, Problem};
-use topo_core::symmetry::{Symmetry, Turn};
+use topo_core::symmetry::{Loads, Symmetry, Turn};
+
+/// So far, in cells, the middle of a grid may be from that of the part it halves.
+const OFF_MIDDLE: f64 = 1e-3;
 
 /// What [`place`] takes, or with a mesh [`place_on_mesh`].
 pub struct PartInGrid {
@@ -29,6 +33,9 @@ pub struct PartInGrid {
     /// Several loads, each of the forces with these numbers, counted from 0. Empty: one of all forces.
     pub together: Vec<Vec<usize>>,
     pub chosen: Vec<Turn>,
+    /// Only the half with the smaller coordinates along these axes, for itself: see [`Symmetry::moving`]. Not with a mesh
+    /// or a `chosen` symmetry.
+    pub half: [Option<Loads>; 3],
 }
 
 pub struct Start {
@@ -77,7 +84,7 @@ enum View {
 
 impl View {
     fn of(grid: &Grid, symmetry: &Symmetry) -> Self {
-        if symmetry.is_halved() {
+        if symmetry.is_halved() && !symmetry.is_share_alone() {
             Self::Unfolded(*grid, symmetry.clone())
         } else {
             Self::Nodes
@@ -207,7 +214,12 @@ impl Stage {
                     conditions,
                     together,
                     chosen,
+                    half,
                 } = part;
+                let is_half = half.iter().any(Option::is_some);
+                if is_half && (volume.is_some() || !chosen.is_empty()) {
+                    return bad("half of a part cannot be placed on a mesh or with a symmetry");
+                }
                 if let Some(volume) = volume {
                     let folded = if chosen.is_empty() {
                         None
@@ -228,7 +240,19 @@ impl Stage {
                     };
                     return Ok(Self::PlacedOnMesh(Box::new(on_mesh), start));
                 }
-                let symmetry = symmetry(&surface, &conditions, &together, &chosen, cx)?;
+                let symmetry = if is_half {
+                    let (low, high) = bounds(&surface.points);
+                    let is_off = |d: usize| {
+                        let ends = 2.0 * grid.origin[d] + grid.cells[d] as f64 * grid.size[d];
+                        (ends - low[d] - high[d]).abs() > OFF_MIDDLE * grid.size[d]
+                    };
+                    if (0..3).any(|d| half[d].is_some() && is_off(d)) {
+                        return bad("the middle of the grid is not that of the part");
+                    }
+                    half_alone(&surface, &conditions, &together, half, cx)?
+                } else {
+                    symmetry(&surface, &conditions, &together, &chosen, cx)?
+                };
                 let placed = place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?.split(&together)?;
                 Ok(Self::Placed(grid, placed, symmetry, start))
             }

@@ -58,6 +58,7 @@ fn effects(
             conditions,
             together,
             chosen: vec![],
+            half: [None; 3],
         };
         let parameters = Parameters {
             volume_fraction: 1.0,

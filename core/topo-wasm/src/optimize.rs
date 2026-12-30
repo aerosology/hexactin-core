@@ -408,7 +408,7 @@ impl OptimizationJob {
         })
     }
 
-    /// As `Optimization::place_density`, on a grid that is computed as a whole
+    /// As `Optimization::place_density`
     pub fn place_density(&mut self, density: &js_sys::Float32Array, level: f64) -> Result<PlacedPart, Failure> {
         let cx = context(self.id);
         let density = doubled(density)?;
