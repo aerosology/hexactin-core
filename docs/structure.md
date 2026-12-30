@@ -151,14 +151,14 @@ Parts, their files and conditions.
 | `place/bolt.rs` | `holes` for bolts, and where head and nut push. |
 | `place/bolts.rs` | `bolts`: the springs of heads and walls, and the pockets of heads inside of their holes. |
 | `place/acts.rs` | `Acts`, `Effect`: what each condition does to the finished part. |
-| `place/symmetry.rs` | `symmetries`: which ones a part and its loads have; `turns`; `half_alone` for one half. |
+| `place/symmetry.rs` | `symmetries`: which ones a part and its loads have; `turns`; `mirrored_loads`; `half_alone` for one half. |
 | `place/thin.rs` | `thin`: walls with fewer than three cells. |
 | `place/groups.rs` | `Groups`: which cells hang together. |
 | `place/cubes.rs` | `cubes`: the cells of a part as a mesh. |
 | `place/sampling.rs` | `Sampling`: the density of a mesh read off on a grid. |
 | `place/shape.rs` | `Shape`: the surface as the computations need it. |
 | `place/tree.rs` | `Tree`: boxes around triangles, for searching. |
-| `fitted/mod.rs` | `body_fitted`, `flat_fitted`, `closely_fitted`: hexahedra along the surface. |
+| `fitted/mod.rs` | `body_fitted`, `flat_fitted`, `closely_fitted`: hexahedra along the surface; `is_nearly_mirrored` for a result. |
 | `fitted/tube.rs` | `Tube`: walls of round tubes. |
 | `fitted/blocks.rs` | Flat faces and cylinders along three directions. |
 | `fitted/overlay.rs` | Any other part: cubes inside, a layer around them. |

@@ -21,8 +21,8 @@ pub struct Folded {
     /// For each node of the whole the computed one, and which of `images` lays that onto it. [`NONE`] without a cell.
     nodes: Vec<(u32, u8)>,
     images: Vec<Image>,
-    /// For each cell of the whole the computed one.
-    cells: Vec<u32>,
+    /// For each cell of the whole the computed one, and which of `images` lays that onto it.
+    cells: Vec<(u32, u8)>,
     /// The number in the whole of each computed cell.
     kept: Vec<u32>,
     /// For each computed cell the first one that must have the same density; empty if no two of them must.
@@ -223,7 +223,7 @@ impl Folded {
         let images = Image::all(&folding.iter().map(|f| f.0).collect::<Vec<_>>());
         let normals: Vec<[f64; 3]> = images.iter().filter_map(|i| normal(i.turn)).collect();
 
-        let mut cells = try_vec(NONE, mesh.kinds.len())?;
+        let mut cells = try_vec((NONE, 0), mesh.kinds.len())?;
         let (mut kept, mut nodes, mut own) = (vec![], try_vec((NONE, 0), mesh.points.len())?, Mesh::default());
         let mut rest = &mesh.nodes[..];
         for (cell, kind) in mesh.kinds.iter().enumerate() {
@@ -235,7 +235,7 @@ impl Folded {
                 (0..3).for_each(|d| center[d] += p[d]);
             }
             if normals.iter().all(|n| dot(*n, center) < 0.0) {
-                cells[cell] = kept.len() as u32;
+                cells[cell].0 = kept.len() as u32;
                 kept.push(cell as u32);
                 own.kinds.push(*kind);
                 own.nodes.extend(corners);
@@ -248,6 +248,10 @@ impl Folded {
         }
         own.nodes.iter_mut().for_each(|n| *n = nodes[*n as usize].0);
 
+        let after = |image: u8, by: Image| {
+            let image = images[image as usize].then(by);
+            images.iter().position(|i| i.turn == image.turn).unwrap_or(0) as u8
+        };
         // From the computed share on, image after image
         let mut found: Vec<u32> = (0..nodes.len() as u32)
             .filter(|n| nodes[*n as usize].0 != NONE)
@@ -259,9 +263,7 @@ impl Folded {
             for (by, moved) in &folding {
                 let to = moved.nodes[from] as usize;
                 if nodes[to].0 == NONE {
-                    let image = images[image as usize].then(*by);
-                    let image = images.iter().position(|i| i.turn == image.turn).unwrap_or(0);
-                    nodes[to] = (number, image as u8);
+                    nodes[to] = (number, after(image, *by));
                     found.push(to as u32);
                 }
             }
@@ -271,16 +273,17 @@ impl Folded {
         let mut next = 0;
         while next < found.len() {
             let from = found[next] as usize;
-            for (_, moved) in &folding {
+            let (number, image) = cells[from];
+            for (by, moved) in &folding {
                 let to = moved.cells[from] as usize;
-                if cells[to] == NONE {
-                    cells[to] = cells[from];
+                if cells[to].0 == NONE {
+                    cells[to] = (number, after(image, *by));
                     found.push(to as u32);
                 }
             }
             next += 1;
         }
-        if cells.contains(&NONE) || cells.len() != kept.len() * images.len() {
+        if cells.iter().any(|c| c.0 == NONE) || cells.len() != kept.len() * images.len() {
             return bad("the mesh does not consist of equal shares on both sides of its planes");
         }
 
@@ -301,7 +304,7 @@ impl Folded {
         let mut orbits: Vec<u32> = (0..kept.len() as u32).collect();
         for moved in &moved {
             for (cell, to) in moved.cells.iter().enumerate() {
-                join(&mut orbits, cells[cell], cells[*to as usize]);
+                join(&mut orbits, cells[cell].0, cells[*to as usize].0);
             }
         }
         for cell in 0..orbits.len() {
@@ -329,7 +332,7 @@ impl Folded {
     /// A zone counts for all its images, solid before void.
     pub fn join_zones(&self, zones: &mut [Zone]) -> Result<(), JobError> {
         let joined = self.joined(zones)?;
-        for (cell, zone) in self.cells.iter().zip(zones) {
+        for ((cell, _), zone) in self.cells.iter().zip(zones) {
             *zone = joined[*cell as usize];
         }
         Ok(())
@@ -339,7 +342,7 @@ impl Folded {
     fn joined(&self, zones: &[Zone]) -> Result<Vec<Zone>, JobError> {
         let first = |cell: u32| *self.orbits.get(cell as usize).unwrap_or(&cell) as usize;
         let mut joined = try_vec(Zone::Free, self.kept.len())?;
-        for (cell, zone) in self.cells.iter().zip(zones) {
+        for ((cell, _), zone) in self.cells.iter().zip(zones) {
             let all = &mut joined[first(*cell)];
             if *all != Zone::Solid && *zone != Zone::Free {
                 *all = *zone;
@@ -395,7 +398,7 @@ impl Folded {
             turning.spread = spread;
         }
         let keep = |spring: &mut FaceSpring| {
-            let own = self.cells[spring.cell];
+            let (own, _) = self.cells[spring.cell];
             let kept = self.kept[own as usize] as usize == spring.cell;
             spring.cell = own as usize;
             kept
@@ -407,8 +410,26 @@ impl Folded {
 
     /// The computed cell that stands for this one of the whole, and whether it is that itself.
     pub fn computed_cell(&self, cell: usize) -> (usize, bool) {
-        let own = self.cells[cell] as usize;
+        let own = self.cells[cell].0 as usize;
         (own, self.kept[own] as usize == cell)
+    }
+
+    /// The cells of the whole that are not computed, each with the one whose image it is and how that is turned.
+    pub fn beyond(&self) -> impl Iterator<Item = (usize, usize, Turn)> {
+        let all = self.cells.iter().enumerate();
+        all.map(|(cell, (own, image))| {
+            (
+                cell,
+                self.kept[*own as usize] as usize,
+                self.images[*image as usize].turn,
+            )
+        })
+        .filter(|(cell, own, _)| cell != own)
+    }
+
+    /// The computed node that stands for this one of the whole.
+    pub fn computed_node(&self, node: u32) -> u32 {
+        self.nodes[node as usize].0
     }
 
     pub fn density_at(&self, density: &[f64], node: usize) -> f64 {
