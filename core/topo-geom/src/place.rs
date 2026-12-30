@@ -129,8 +129,9 @@ impl Placed {
     }
 }
 
-/// The solver needs about 850 bytes for each (measured), and a browser gives a page at most 4 GiB.
-const MOST_CELLS: f64 = 5e6;
+/// The solver needs about 850 bytes for each that it computes and 100 for each other one (measured), and a browser gives a
+/// page at most 4 GiB: enough for this many with three mirror planes.
+const MOST_CELLS: f64 = 2e7;
 
 /// How far the part may reach beyond the grid, in cells, for the single precision of files.
 const BEYOND: f64 = 1e-3;
@@ -196,7 +197,7 @@ fn cubes_along(extent: Vec3, cell: f64) -> [f64; 3] {
 fn lay(surface: &Surface, shape: &Shape, count: [f64; 3], size: Vec3, cx: &Context<'_>) -> Result<Plan, JobError> {
     let total: f64 = count.iter().product();
     if total > MOST_CELLS {
-        return bad("the grid would have more than 5 million cells: choose larger cells");
+        return bad("the grid would have more than 20 million cells: choose larger cells");
     }
     let grid = Grid {
         cells: count.map(|n| n as usize),
@@ -243,7 +244,7 @@ fn volume(shares: &[f32; 8]) -> f64 {
 fn shape_in(surface: &Surface, grid: &Grid, cx: &Context<'_>) -> Result<Shape, JobError> {
     grid.check()?;
     if grid.cells.iter().map(|c| *c as f64).product::<f64>() > MOST_CELLS {
-        return bad("the grid has more than 5 million cells");
+        return bad("the grid has more than 20 million cells");
     }
     let shape = Shape::new(surface, cx)?;
     for d in 0..3 {

@@ -28,8 +28,9 @@ const APART: usize = 5;
 const MORE: usize = 2;
 /// Sizes to try for one mesh.
 const TRIES: usize = 9;
-/// So many computed ones take about a minute, refused meshes as well.
-const MOST_CELLS: f64 = 1.5e5;
+/// Computed ones, in the volume of the result. The mesh has up to a quarter more and takes about 4.5 kB for each
+/// (measured), of the 4 GB that a browser gives a page. So many take about a minute, refused meshes as well.
+const MOST_CELLS: f64 = 6e5;
 /// How far the result may be from the faces of the part it was cut with, as a share of the part.
 const ON_FACE: f64 = 1e-4;
 /// The cosine of the angle between a triangle and the face of the part it lies on.
@@ -561,11 +562,9 @@ impl Recalculation {
         let moved = moved_at_nodes.as_chunks::<3>().0;
         let nodes = volume.node_of_point.iter().map(|n| *n as usize);
         let stress = nodes.clone().map(|n| stress_at_nodes[n]).collect();
-        let larger = match self.done.take() {
-            Some(before) => {
-                let there = read_off(&before.surface, &before.stress, &surface.points, cx)?;
-                Some((there, before.values))
-            }
+        drop(job); // the arrays below may be as large
+        let at_larger = match &self.done {
+            Some(before) => Some(read_off(&before.surface, &before.stress, &surface.points, cx)?),
             None => None,
         };
         let displacement = nodes.map(|n| moved[n]).collect();
@@ -575,6 +574,7 @@ impl Recalculation {
         let sampling = Sampling::new(&surface, volume.clone(), &self.grid, cx)?;
         sampling.read(stress_at_nodes.as_chunks::<1>().0, in_grid.as_chunks_mut::<1>().0);
         sampling.read(moved, &mut moved_in_grid);
+        let larger = at_larger.zip(self.done.take().map(|before| before.values));
         self.done = Some(Recalculated {
             displacement,
             surface,
@@ -593,13 +593,10 @@ impl Recalculation {
         });
         Ok(())
     }
-}
 
-impl Job for Recalculation {
     /// Tries one size of cells, or solves on a mesh.
-    fn step(&mut self, cx: &Context<'_>) -> Result<Status, JobError> {
-        cx.check_cancelled()?;
-        self.stage = match std::mem::replace(&mut self.stage, Stage::Done) {
+    fn next(&mut self, cx: &Context<'_>) -> Result<Stage, JobError> {
+        Ok(match std::mem::replace(&mut self.stage, Stage::Done) {
             Stage::Fit(number) => {
                 let size = self.size_of(number);
                 let planes = self.mirrors.each_ref().map(|m| Some(m.as_ref()?.at));
@@ -608,10 +605,7 @@ impl Job for Recalculation {
                     too_many_cells()
                 } else {
                     match closely_fitted(&self.result, size, planes, cx) {
-                        Ok(fitted) if self.is_new(&fitted) => {
-                            self.stage = Stage::Place(number, Box::new(fitted));
-                            return Ok(Status::Running);
-                        }
+                        Ok(fitted) if self.is_new(&fitted) => return Ok(Stage::Place(number, Box::new(fitted))),
                         Ok(_) => JobError::BadInput("the mesh is as before".into()),
                         Err(refused @ JobError::BadInput(_)) => refused,
                         Err(other) => return Err(other),
@@ -650,6 +644,17 @@ impl Job for Recalculation {
                 }
             }
             Stage::Done => Stage::Done,
+        })
+    }
+}
+
+impl Job for Recalculation {
+    fn step(&mut self, cx: &Context<'_>) -> Result<Status, JobError> {
+        cx.check_cancelled()?;
+        self.stage = match self.next(cx) {
+            // The values of the first mesh are worth more than none.
+            Err(JobError::OutOfMemory { .. }) if self.done.is_some() => Stage::Done,
+            next => next?,
         };
         Ok(match self.stage {
             Stage::Done => Status::Done,
