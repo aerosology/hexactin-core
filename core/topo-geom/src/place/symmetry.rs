@@ -31,8 +31,21 @@ pub enum Allowed {
     No,
     /// The part falls onto itself, but its loads or supports do not.
     ByPart,
-    /// Its supports do as well, and its loads do or are reversed. Zones do not count: the solver mirrors them.
+    /// Its loads and supports do as well. Zones do not count: the solver mirrors them.
     ByAll,
+    /// Its supports do, and its loads are reversed.
+    Reversing,
+}
+
+impl Allowed {
+    /// Of a part that falls onto itself, by what becomes of its loads
+    fn of(loads: Option<Kind>) -> Self {
+        match loads {
+            None => Self::ByPart,
+            Some(Kind::Kept) => Self::ByAll,
+            Some(Kind::Reversed) => Self::Reversing,
+        }
+    }
 }
 
 /// Two places closer than this share of the diagonal of the part are the same. The flats that stand for a round face
@@ -64,11 +77,7 @@ pub fn symmetries(
     let mut all = [Allowed::No; 12];
     for (turn, allowed) in turns().into_iter().zip(&mut all) {
         if part.falls_onto(&part, turn, cx)? {
-            *allowed = if loads.after(turn, cx)?.is_some() {
-                Allowed::ByAll
-            } else {
-                Allowed::ByPart
-            };
+            *allowed = Allowed::of(loads.after(turn, cx)?);
         }
     }
     Ok(all)
@@ -108,6 +117,34 @@ pub fn images(
     chosen.iter().map(image).collect()
 }
 
+/// For each condition the number of the one that is its image
+type Images = Vec<usize>;
+/// The same as pairs of a condition and its image, in any order
+type Pairs = Vec<[usize; 2]>;
+
+/// For the planes normal to x, y and z through the middle of the part: what mirroring makes of the loads if the part and
+/// its supports fall onto themselves.
+pub(crate) fn mirrored_loads(
+    surface: &Surface,
+    conditions: &[FaceCondition],
+    cx: &Context<'_>,
+) -> Result<[Option<(Kind, Images)>; 3], JobError> {
+    let shape = Shape::new(surface, cx)?;
+    let loads = Loads::new(surface, &shape, conditions, &[], cx)?;
+    let part = Pieces::new(&shape, None, cx)?;
+    let mut all = [None, None, None];
+    for (axis, own) in all.iter_mut().enumerate() {
+        if part.falls_onto(&part, Turn::mirror(axis), cx)? {
+            *own = loads.images(Turn::mirror(axis), cx)?.map(|(kind, pairs)| {
+                let mut images: Images = (0..conditions.len()).collect();
+                pairs.into_iter().for_each(|[one, image]| images[one] = image);
+                (kind, images)
+            });
+        }
+    }
+    Ok(all)
+}
+
 /// What the solver may make of the chosen turns: mirrorings that keep or reverse the loads halve the grid.
 pub fn symmetry(
     surface: &Surface,
@@ -121,6 +158,30 @@ pub fn symmetry(
     Ok(halved(chosen, [0, 1, 2].map(|axis| of(axis)?.loads)))
 }
 
+/// The half along the axes given for itself, whose forces go on beyond the plane like this. The part, its loads and its
+/// supports have to share the planes.
+pub fn half_alone(
+    surface: &Surface,
+    conditions: &[FaceCondition],
+    together: &[Vec<usize>],
+    half: [Option<Kind>; 3],
+    cx: &Context<'_>,
+) -> Result<Symmetry, JobError> {
+    let is_bolt = |c: &FaceCondition| match c {
+        FaceCondition::Within { condition, .. } => matches!(**condition, FaceCondition::Bolt { .. }),
+        _ => matches!(c, FaceCondition::Bolt { .. }),
+    };
+    if conditions.iter().any(is_bolt) {
+        return bad("what a bolt touches is only known for the whole part");
+    }
+    let chosen: Vec<_> = (0..3).filter(|d| half[*d].is_some()).map(Turn::mirror).collect();
+    let symmetry = symmetry(surface, conditions, together, &chosen, cx)?;
+    if symmetry.copies() < 1 << chosen.len() {
+        return bad("the loads or supports are not the same on both sides of the part");
+    }
+    Ok(symmetry.moving(half.map(|like| like.unwrap_or(Kind::Kept))))
+}
+
 fn halved(chosen: &[Turn], image: [Option<Kind>; 3]) -> Symmetry {
     Symmetry::new(chosen, image.map(|loads| loads.is_some()))
         .with_reversed(image.map(|loads| loads == Some(Kind::Reversed)))
@@ -132,10 +193,8 @@ pub fn symmetries_of_box(grid: &Grid, problem: &Problem) -> [Allowed; 12] {
         let lies_in_cells = (0..3).any(|d| turn == Turn::mirror(d) && !grid.cells[d].is_multiple_of(2));
         if lies_in_cells || !turn.keeps_grid(grid) {
             Allowed::No
-        } else if turn.loads(grid, problem).is_some() {
-            Allowed::ByAll
         } else {
-            Allowed::ByPart
+            Allowed::of(turn.loads(grid, problem))
         }
     })
 }
@@ -152,9 +211,10 @@ pub fn symmetry_of_box(grid: &Grid, problem: &Problem, chosen: &[Turn]) -> Resul
     if chosen.iter().any(|turn| of(*turn) == Allowed::No) {
         return bad("the grid does not have the symmetry that was chosen for its design");
     }
-    let image = |d| {
-        let mirror = Turn::mirror(d);
-        (of(mirror) == Allowed::ByAll).then(|| mirror.loads(grid, problem))?
+    let image = |d| match of(Turn::mirror(d)) {
+        Allowed::ByAll => Some(Kind::Kept),
+        Allowed::Reversing => Some(Kind::Reversed),
+        Allowed::ByPart | Allowed::No => None,
     };
     Ok(halved(chosen, [0, 1, 2].map(image)))
 }
@@ -264,6 +324,8 @@ fn normal([a, b, c]: [Vec3; 3], slim: f64) -> Option<Vec3> {
 }
 
 struct Load<'a> {
+    /// Of the condition
+    number: usize,
     condition: FaceCondition,
     /// All of its faces, also around a spot.
     pieces: Pieces<'a>,
@@ -304,6 +366,7 @@ impl<'a> Loads<'a> {
                 _ => vec![],
             };
             loads.push(Load {
+                number: n,
                 condition: condition.clone(),
                 pieces: Pieces::new(shape, Some(&triangles), cx)?,
                 spot: spot.map(|(spot, _)| spot),
@@ -316,16 +379,22 @@ impl<'a> Loads<'a> {
 
     /// What the turn makes of them; `None` if they and the supports do not fall onto themselves.
     fn after(&self, turn: Turn, cx: &Context<'_>) -> Result<Option<Kind>, JobError> {
+        Ok(self.images(turn, cx)?.map(|(kind, _)| kind))
+    }
+
+    /// The same with the numbers of each condition and its image.
+    fn images(&self, turn: Turn, cx: &Context<'_>) -> Result<Option<(Kind, Pairs)>, JobError> {
         for kind in [Kind::Kept, Kind::Reversed] {
-            if self.fall_onto_themselves(turn, kind, cx)? {
-                return Ok(Some(kind));
+            if let Some(pairs) = self.pairs(turn, kind, cx)? {
+                return Ok(Some((kind, pairs)));
             }
         }
         Ok(None)
     }
 
-    /// Whether the image of each is another of them. Two that are the same count twice.
-    fn fall_onto_themselves(&self, turn: Turn, kind: Kind, cx: &Context<'_>) -> Result<bool, JobError> {
+    /// `None` if the image of one is no other of them. Two that are the same count twice.
+    fn pairs(&self, turn: Turn, kind: Kind, cx: &Context<'_>) -> Result<Option<Pairs>, JobError> {
+        let mut pairs = vec![];
         let mut left: Vec<_> = self.0.iter().collect();
         for one in &self.0 {
             let mut image = None;
@@ -340,11 +409,11 @@ impl<'a> Loads<'a> {
                 }
             }
             let Some(image) = image else {
-                return Ok(false);
+                return Ok(None);
             };
-            left.swap_remove(image);
+            pairs.push([one.number, left.swap_remove(image).number]);
         }
-        Ok(true)
+        Ok(Some(pairs))
     }
 }
 

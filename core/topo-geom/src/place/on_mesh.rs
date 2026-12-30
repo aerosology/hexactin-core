@@ -186,6 +186,9 @@ pub fn place_on_mesh(
         all_acts.add_new_springs(n, &problem, before, |cell| own.corners(cell))?;
     }
     check_held(&own, &shape, &conditions, &problem, cx)?;
+    if let Some(folded) = folded {
+        all_acts = all_acts.unfolded(folded, |cell| own.corners(cell))?;
+    }
     Ok((problem, all_acts))
 }
 

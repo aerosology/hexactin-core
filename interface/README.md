@@ -13,7 +13,7 @@ between them: no shared memory, no functions. Neither side has to know how the o
 A core is a folder of static files with a module script `worker.js` in it, served from the address of the page:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/0.18.2/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/0.19.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -53,6 +53,8 @@ page                                     core
   under any forces at its nodes, also under those of its conditions, which `place-density` returns with the solid share of each cell.
   With a `tolerance` it stops early and also returns the forces `left`, which are missing for an exact displacement: several times faster for a
   method that improves on it.
+  A part that is the same on both sides of a plane, loads and supports too, may be placed by `half`: once for forces whose image acts beyond the plane
+  and once for those that are reversed there. Each half takes about half of the time and memory, and two cores can compute them side by side.
   The core keeps the last `analyze-part` or the last optimization, not both.
 - **Kinds of jobs** are the keys of `Jobs` in `protocol.ts`, with what each takes, reports and returns. A core that lacks one answers `bad-input`.
 

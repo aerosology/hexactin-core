@@ -96,8 +96,8 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     solid() { this.use(); }
     void() { this.use(); }
     keep_symmetric(chosen: Uint8Array) { this.use(); given.push(['symmetric', chosen]); }
-    /** Mirrored in x without its loads, in y with them. */
-    symmetries() { this.use(); return Uint8Array.of(1, 2, ...Array<number>(10).fill(0)); }
+    /** Mirrored in x without its loads, in y with them, in z with them reversed. */
+    symmetries() { this.use(); return Uint8Array.of(1, 2, 3, ...Array<number>(9).fill(0)); }
   }
 
   class PartProblem extends Tracked {
@@ -134,6 +134,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     act_together(...a: unknown[]) { this.add('together', ...a); }
     on_mesh(...a: unknown[]) { this.add('mesh', ...a); this.withMesh = true; }
     keep_symmetric(...a: unknown[]) { this.add('symmetric', ...a); }
+    half(...a: unknown[]) { this.add('half', ...a); }
     /** Mirrored in x also with its loads, in y without them. */
     symmetries(id: number) { this.use(); compute(id); return Uint8Array.of(2, 1, ...Array<number>(10).fill(0)); }
     mesh_symmetries(id: number, chosen: Uint8Array) { this.use(); compute(id); return chosen.map((n) => 2 - n); }

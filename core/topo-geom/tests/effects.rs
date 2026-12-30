@@ -101,6 +101,7 @@ impl Case {
             conditions,
             together: vec![],
             chosen: self.chosen.clone(),
+            half: [None; 3],
         };
         let parameters = Parameters {
             volume_fraction: self.volume_fraction,

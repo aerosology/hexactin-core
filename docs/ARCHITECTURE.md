@@ -212,6 +212,11 @@ of the displacement is missing, and returns the forces that are left over as wel
 those left over, to rounding, so nothing in it is wrong, it only belongs to other forces. These can be larger than the ones asked for: neighbors that
 push against each other hardly move the part. Whether something holds the part cannot be seen from a rough displacement; an exact one says it.
 
+Of a part that shares a mirror plane with its loads and supports, half can be placed for itself (`PartInGrid::half`, `Symmetry::moving`). Any force is the sum of
+one that is mirrored at the plane and one that is mirrored and reversed. The first keeps the plane where it is, the second moves it only along its normal,
+so each has a half with supports of its own. The loads of the half stay its share of those of the whole: they only say which bodies belong to the part and are what
+`Optimization::load` returns. Not with a bolt: what it touches is decided by the load, which acts on one of the two halves only.
+
 **Stress and displacement** are those of the saved part, not of the design with its partly filled cells. When a run ends or is stopped,
 `Optimization::solid` solves once more: solid where the density exceeds the level at which the surface is drawn and saved, void elsewhere.
 Each quadrature point gets the share of its piece of the cell that lies above that level, from the density there and how much it varies
@@ -239,7 +244,7 @@ over them, weighted as the load is spread; a support, spring or bolt holds the p
   forces and moments balance the loads within the tolerance of the solver.
 - Where two conditions fix the same node in the same direction, each takes an equal share.
 - With symmetry they are those of the whole part, also where the loads are reversed. Both halves of a surface are rarely triangulated alike; the
-  computed one counts for both, as in the solution (`Acts::mirrored`).
+  computed one counts for both, as in the solution (`Acts::mirrored`, on a mesh `Acts::unfolded`).
 
 ## The graphics card (a trial)
 
@@ -283,6 +288,7 @@ axes, three quarter turns, all through the middle of the bounding box.
 - **Reversed loads.** Where a mirroring turns all loads into their opposite and keeps the supports, all displacements become their opposite as well, and the
   energy stays: the design is as symmetric as with loads that stay (`Loads` in `symmetry.rs`). So a cantilever with a load across it has one plane more. Not
   with a bolt, which only pushes. Of a mechanism, force and output both have to stay or both be reversed.
+  `find-symmetry` marks such a plane as `reversed`.
 - **A chosen symmetry is one of the design.** Where a mirroring normal to an axis keeps the supports and keeps or reverses the loads, `Optimization::on_symmetric_grid` computes
   half of the grid for each such plane, and the result is that of the whole grid up to the tolerance of the solver. In every other case the grid stays
   whole and the derivatives are averaged over the images before each update, which makes the design symmetric and nothing faster.
@@ -445,9 +451,16 @@ a solid part:
    Each mesh is solved once, by `Optimization::solid`; for bolts the job before it only searches what they push on.
 3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
    The second mesh comes with the result, as `mesh`, with both values at all its nodes; `save-mesh` makes a file of it.
+   Where the part, its supports and its loads are symmetric across a plane normal to x, y or z, kept or reversed, and the result is too, only a
+   share of each mesh is computed: `closely_fitted` ends its cells at the known planes, `Folded` takes the share, and all values come back for the
+   whole. A result is not mirrored exactly: its triangles differ from side to side, and slivers point anywhere. So `is_nearly_mirrored` asks only that it
+   lies within 0.1 cells of its image, but for one in a thousand points up to 0.5 cells. The middle is that of the part: a result that lost one side
+   may be symmetric about a plane of its own, where the loads are not. On the finished mesh each condition must then have exactly the sides of cells
+   that its image has beyond the plane (`is_mirrored`); otherwise the plane does not count. A face may end roughly, or on one side only, and forces
+   that act on one set of sides and are held on another would not balance. The largest number of cells counts the computed ones.
 4. For a look inside, stress and displacement are also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
 
 At a spherical hollow the highest stress is 12 % too low with 3 cells over the radius and 6 % with 4. Eight results of four parts, smoothed before the
 cut, all got two meshes; between these the median change where stress is highest was below 1 %. At sharp inner corners and at the border of a support
-the exact stress is infinite, so there it grows with each smaller cell. No second mesh gets more than about 150,000 cells: a large thin part may have
+the exact stress is infinite, so there it grows with each smaller cell. No mesh gets more than about 150,000 computed cells: a large thin part may have
 one only, and then nothing tells how exact it is.

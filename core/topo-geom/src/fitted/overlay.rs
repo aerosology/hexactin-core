@@ -2,7 +2,7 @@
 //! stairs. Holes get two rows.
 
 use super::ledges::{Ledge, ledges};
-use super::mirror;
+use super::mirror::{self, Plane};
 use super::shapes::{Cylinder, Shapes, across};
 use super::skin::{Question, Skin};
 use super::smooth::{side_middle, side_normal, smooth};
@@ -23,7 +23,7 @@ const XYZ: [Vec3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 /// `narrow` are the faces that the mesh leaves out. With `rows` walls get straight rows over their whole height, also those
 /// with a slight draft or a ledge. Holes get two around them, unless the mesh has to be `close` to the part. With `mirrored`
 /// the cubes end at the mirror planes of the part, and the mesh falls onto itself; a part without one is refused, or with
-/// `close` gets a mesh in one piece.
+/// `close` gets a mesh in one piece. `known` are planes normal to x, y and z that count as mirror planes in any case.
 #[allow(clippy::too_many_arguments)]
 pub fn mesh(
     surface: &Surface,
@@ -33,11 +33,12 @@ pub fn mesh(
     rows: bool,
     close: bool,
     mirrored: bool,
+    known: [Option<f64>; 3],
     size: f64,
     cx: &Context<'_>,
 ) -> Result<(Cells, Sides), JobError> {
     let no = |why: String| JobError::BadInput(format!("no mesh along the surface of this part: {why}"));
-    let axes = frame(surface, shapes, size, cx)?;
+    let axes = along(frame(surface, shapes, size, cx)?, known);
     let turn = |p: Vec3| axes.map(|a| dot(a, p));
     let surface = &Surface {
         points: surface.points.iter().map(|p| turn(*p)).collect(),
@@ -48,6 +49,16 @@ pub fn mesh(
     } else {
         [None; 3]
     };
+    for (d, at) in known.into_iter().enumerate() {
+        if let (true, Some(at)) = (mirrored, at)
+            && let Some(own) = axes.iter().position(|a| a[d].abs() > 0.5)
+        {
+            mirrors[own] = Some(Plane {
+                normal: XYZ[own],
+                at: at * axes[own][d],
+            });
+        }
+    }
     if mirrored && !close && mirrors.iter().all(Option::is_none) {
         return Err(no("it has no mirror plane".into()));
     }
@@ -200,6 +211,25 @@ fn frame(surface: &Surface, shapes: &Shapes, size: f64, cx: &Context<'_>) -> Res
     };
     let second = tidy(normalized(sub(second, scale(first, dot(second, first)))));
     Ok([second, cross(first, second), first])
+}
+
+/// The same directions with those of the `known` planes among them. Free surfaces turn a frame by a trace, and what is
+/// left of a face could turn it by any angle.
+fn along(frame: [Vec3; 3], known: [Option<f64>; 3]) -> [Vec3; 3] {
+    const NEARLY: f64 = 0.99;
+    let mut axes = frame;
+    for d in (0..3).filter(|d| known[*d].is_some()) {
+        let Some(own) = (0..3).find(|i| axes[*i][d].abs() > NEARLY) else {
+            return XYZ;
+        };
+        let way = axes[own][d].signum();
+        axes[own] = scale(XYZ[d], way);
+        let [next, last] = [(own + 1) % 3, (own + 2) % 3];
+        let across = sub(axes[next], scale(axes[own], dot(axes[next], axes[own])));
+        axes[next] = tidy(normalized(across));
+        axes[last] = cross(axes[own], axes[next]);
+    }
+    axes
 }
 
 /// The cylinder with its ends along the axis, if it is a hole all around and not an outside or a rounded edge.

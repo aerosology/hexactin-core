@@ -267,7 +267,7 @@ describe('a box of cubes', () => {
   it('is searched for its symmetries and keeps those that are chosen', async () => {
     await start({ shared: false });
     const { grid, conditions } = beam(1);
-    expect(resultOf('find-symmetry', await run(1, { kind: 'find-symmetry', grid, conditions })).found).toEqual([{ symmetry: 'x', loaded: false }, { symmetry: 'y', loaded: true }]);
+    expect(resultOf('find-symmetry', await run(1, { kind: 'find-symmetry', grid, conditions })).found).toEqual([{ symmetry: 'x', loaded: false }, { symmetry: 'y', loaded: true }, { symmetry: 'z', loaded: true, reversed: true }]);
     expect(standIn.alive()).toEqual([]);
     resultOf('optimize', await run(2, { ...beam(1), symmetry: ['y', 'turn-x'] }));
     expect(standIn.given).toEqual([['symmetric', Uint8Array.of(1, 9)]]);
@@ -337,6 +337,17 @@ describe('a part for an optimizer outside', () => {
     // The design from before is no longer what the engine has.
     expect(await run(5, { kind: 'deform' })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
     expect(await run(6, { kind: 'displace', forces })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
+  });
+
+  it('takes half of a finished part, but no design for it', async () => {
+    await start({ shared: false });
+    resultOf('analyze-part', await run(1, { ...placed(), half: [null, 'reversed', 'kept'] }));
+    expect(standIn.given.at(-1)).toEqual(['half', Uint8Array.of(0, 2, 1)]);
+    resultOf('place-density', await run(2, { kind: 'place-density', density: new Float32Array(NODES).fill(1), level: 0.4 }));
+    resultOf('displace', await run(3, { kind: 'displace', forces: [Float32Array.of(0, 1, 2)] }));
+    expect(await run(4, { kind: 'evaluate', design, beta: 1 })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
+    resultOf('analyze-part', await run(5, { ...placed(), half: [null, null, null] }));
+    resultOf('evaluate', await run(6, { kind: 'evaluate', design, beta: 1 }));
   });
 
   it('makes room for an optimization, and the other way round', async () => {
