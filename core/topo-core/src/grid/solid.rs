@@ -4,6 +4,7 @@ use super::elasticity::{FAR, NEAR, stored_row};
 use super::{Cubes, corners, nodes};
 use crate::discretization::{Volumes, number, place, range_of, share_above};
 use crate::job::{JobError, try_vec};
+use crate::symmetry::Loads;
 
 /// Trees of nodes, each named by its root.
 struct Bodies(Vec<u32>);
@@ -24,19 +25,28 @@ impl Bodies {
     }
 }
 
-/// Nodes at a support or spring. A component that is fixed all over, as in a plane problem, supports nothing.
+/// Nodes at a support or spring. A component that is fixed all over, as in a plane problem, supports nothing, nor does a
+/// plane at which the grid is mirrored. What a real support has on it alone is not counted either.
 fn held(cubes: &Cubes) -> Result<Vec<bool>, JobError> {
-    let mut at_place = try_vec(false, cubes.layout.len)?;
+    // A bit for each component with a support, and one for springs
+    let mut at_place = try_vec(0u8, cubes.layout.len)?;
     let mut all = try_vec(false, cubes.shares.len())?;
-    for (fixed, springs) in cubes.held.fixed.iter().zip(&cubes.held.springs) {
+    for (c, fixed) in cubes.held.fixed.iter().enumerate() {
         // Nodes beside the part are among them.
         if fixed.len() < all.len() {
-            fixed.iter().for_each(|place| at_place[*place as usize] = true);
+            fixed.iter().for_each(|place| at_place[*place as usize] |= 1 << c);
         }
-        springs.iter().for_each(|(place, _)| at_place[*place as usize] = true);
     }
-    for (node, place) in nodes(&cubes.layout) {
-        all[node] = at_place[place];
+    for (place, _) in cubes.held.springs.iter().flatten() {
+        at_place[*place as usize] |= 1 << 3;
+    }
+    let count = cubes.layout.cells.map(|cells| cells + 1);
+    for (node, at) in nodes(&cubes.layout) {
+        let on_plane = |d: usize| place(count, node)[d] + 1 == count[d];
+        let by_plane = |c: usize| {
+            (0..3).any(|d| cubes.mirrored[d].is_some_and(|like| (c == d) == (like == Loads::Kept)) && on_plane(d))
+        };
+        all[node] = at_place[at] >> 3 == 1 || (0..3).any(|c| at_place[at] >> c & 1 == 1 && !by_plane(c));
     }
     for face in &cubes.held.faces {
         for node in corners(cubes.layout.cells, number(cubes.layout.cells, face.cell)) {

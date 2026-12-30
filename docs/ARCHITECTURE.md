@@ -202,6 +202,11 @@ of the displacement is missing, and returns the forces that are left over as wel
 those left over, to rounding, so nothing in it is wrong, it only belongs to other forces. These can be larger than the ones asked for: neighbors that
 push against each other hardly move the part. Whether something holds the part cannot be seen from a rough displacement; an exact one says it.
 
+Of a part that shares a mirror plane with its loads and supports, half can be placed for itself (`PartInGrid::half`, `Symmetry::moving`). Any force is the sum of
+one that is mirrored at the plane and one that is mirrored and reversed. The first keeps the plane where it is, the second moves it only along its normal,
+so each has a half with supports of its own. The loads of the half stay its share of those of the whole: they only say which bodies belong to the part and are what
+`Optimization::load` returns. Not with a bolt: what it touches is decided by the load, which acts on one of the two halves only.
+
 **Stress and displacement** are those of the saved part, not of the design with its partly filled cells. When a run ends or is stopped,
 `Optimization::solid` solves once more: solid where the density exceeds the level at which the surface is drawn and saved, void elsewhere.
 Each quadrature point gets the share of its piece of the cell that lies above that level, from the density there and how much it varies
@@ -273,6 +278,7 @@ axes, three quarter turns, all through the middle of the bounding box.
 - **Reversed loads.** Where a mirroring turns all loads into their opposite and keeps the supports, all displacements become their opposite as well, and the
   energy stays: the design is as symmetric as with loads that stay (`Loads` in `symmetry.rs`). So a cantilever with a load across it has one plane more. Not
   with a bolt, which only pushes. Of a mechanism, force and output both have to stay or both be reversed.
+  `find-symmetry` marks such a plane as `reversed`.
 - **A chosen symmetry is one of the design.** Where a mirroring normal to an axis keeps the supports and keeps or reverses the loads, `Optimization::on_symmetric_grid` computes
   half of the grid for each such plane, and the result is that of the whole grid up to the tolerance of the solver. In every other case the grid stays
   whole and the derivatives are averaged over the images before each update, which makes the design symmetric and nothing faster.

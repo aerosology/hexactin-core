@@ -94,6 +94,7 @@ fn measured(planes: usize, fitted: bool) -> (f64, f64, f64) {
         conditions,
         together: vec![],
         chosen,
+        half: [None; 3],
     };
     let parameters = Parameters {
         volume_fraction: 0.4,

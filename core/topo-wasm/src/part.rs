@@ -6,7 +6,7 @@ use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::try_vec;
 use topo_core::mesh::{Match, turns_of};
 use topo_core::problem::{Aim, Material, Zone};
-use topo_core::symmetry::Turn;
+use topo_core::symmetry::{Loads, Turn};
 use topo_geom::place::{
     Allowed, Body, FaceCondition, Hole, Per, Plan, Spot, cubes, holes, plan, plan_layer, symmetries, turns,
 };
@@ -202,6 +202,7 @@ pub(crate) fn symmetry_numbers(found: [Allowed; 12]) -> Vec<u8> {
         Allowed::No => 0,
         Allowed::ByPart => 1,
         Allowed::ByAll => 2,
+        Allowed::Reversing => 3,
     };
     found.map(number).to_vec()
 }
@@ -235,6 +236,7 @@ impl PartProblem {
             conditions: Vec::new(),
             together: Vec::new(),
             chosen: Vec::new(),
+            half: [None; 3],
         })))
     }
 
@@ -288,8 +290,23 @@ impl PartProblem {
         Ok(())
     }
 
+    /// Places only the half with the smaller coordinates along x, y and z for itself, whose forces go on beyond the plane
+    /// kept (1) or reversed (2); 0 is the whole.
+    pub fn half(&mut self, along: &[u8]) -> Result<(), Failure> {
+        let like = |n: &u8| match n {
+            0 => Some(None),
+            1 => Some(Some(Loads::Kept)),
+            2 => Some(Some(Loads::Reversed)),
+            _ => None,
+        };
+        let half: Option<Vec<_>> = along.iter().map(like).collect();
+        let half = half.and_then(|all| all.try_into().ok());
+        self.0.as_mut().ok_or_else(taken)?.half = half.ok_or_else(|| bad("a half needs three numbers from 0 to 2"))?;
+        Ok(())
+    }
+
     /// For each of `topo_geom::place::turns`: 0 if the part does not have this symmetry, 1 if its loads and supports do
-    /// not share it, 2 if they do. One step that the job `id` can cancel. The grid does not matter.
+    /// not share it, 2 if they do, 3 if the supports do and the loads are reversed. One step that the job `id` can cancel. The grid does not matter.
     pub fn symmetries(&self, id: u32) -> Result<Vec<u8>, Failure> {
         let PartInGrid {
             surface,

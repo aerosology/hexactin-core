@@ -537,3 +537,39 @@ test('a finished part moves under forces at its nodes', async ({ page }) => {
     }
   }
 });
+
+test('both halves of a finished part move as the whole does', async ({ page }) => {
+  const off = await page.evaluate(async () => {
+    const engine = topo.client();
+    const grid = { cells: [16, 8, 4], size: [2.5, 2.5, 2.5], origin: [0, 0, 0] } as const;
+    // A box: corner n lies at the far end along x, y and z where its bits 1, 2 and 4 are set.
+    const surface = {
+      points: Float64Array.from({ length: 24 }, (_, i) => ((Math.floor(i / 3) >> (i % 3)) & 1 ? ([40, 20, 10][i % 3] ?? NaN) : 0)),
+      triangles: Uint32Array.from([0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6]),
+    };
+    const conditions = [{ type: 'fixed' as const, triangles: Uint32Array.of(0, 1), components: [true, true, true] as const }, { type: 'force' as const, triangles: Uint32Array.of(2, 3), force: [0, 0, 1] as const, per: 'total' as const }];
+    const [nx, ny, nz] = [17, 9, 5] as const;
+    const middle = (ny - 1) / 2;
+    /** Pulls the corner with the smallest y at the end up and aside; the half also has it alone. */
+    const movedBy = async (side: 'kept' | 'reversed' | null) => {
+      const rows = side ? middle + 1 : ny;
+      await engine.run({ kind: 'analyze-part', surface, grid, conditions, half: [null, side, null], material: { young: 1000, poisson: 0.3 }, parameters: { penalty: 3, epsilon: 1e-6, filterRadius: 4 } });
+      await engine.run({ kind: 'place-density', density: new Float32Array(nx * rows * nz).fill(1), level: 0.5 });
+      const force = new Float32Array(3 * nx * rows * nz);
+      force.set(side ? [0, 0.5, 0.5] : [0, 1, 1], 3 * (nx - 1));
+      const { displacements: [u] } = (await engine.run({ kind: 'displace', forces: [force] })).result;
+      return (node: readonly [number, number, number], c: number) => (typeof u === 'object' ? (u[3 * (node[0] + nx * (node[1] + rows * node[2])) + c] ?? NaN) : NaN);
+    };
+    const [whole, kept, reversed] = [await movedBy(null), await movedBy('kept'), await movedBy('reversed')];
+    let [most, apart] = [0, 0];
+    for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) for (let c = 0; c < 3; c++) {
+      const beyond = j > middle;
+      const from = [i, beyond ? ny - 1 - j : j, k] as const;
+      const mirrored = beyond && c === 1 ? -1 : 1;
+      const sum = mirrored * (kept(from, c) + (beyond ? -1 : 1) * reversed(from, c));
+      [most, apart] = [Math.max(most, Math.abs(whole([i, j, k], c))), Math.max(apart, Math.abs(sum - whole([i, j, k], c)))];
+    }
+    return apart / most;
+  });
+  expect(off).toBeLessThan(1e-4);
+});
