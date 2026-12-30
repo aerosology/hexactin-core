@@ -139,7 +139,11 @@ pub fn half_alone(
     half: [Option<Kind>; 3],
     cx: &Context<'_>,
 ) -> Result<Symmetry, JobError> {
-    if conditions.iter().any(|c| matches!(c, FaceCondition::Bolt { .. })) {
+    let is_bolt = |c: &FaceCondition| match c {
+        FaceCondition::Within { condition, .. } => matches!(**condition, FaceCondition::Bolt { .. }),
+        _ => matches!(c, FaceCondition::Bolt { .. }),
+    };
+    if conditions.iter().any(is_bolt) {
         return bad("what a bolt touches is only known for the whole part");
     }
     let chosen: Vec<_> = (0..3).filter(|d| half[*d].is_some()).map(Turn::mirror).collect();

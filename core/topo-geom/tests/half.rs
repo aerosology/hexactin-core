@@ -32,6 +32,8 @@ struct Beam {
     force: [f64; 3],
     more: Vec<FaceCondition>,
     chosen: Vec<Turn>,
+    /// Of the grid, along y
+    shift: f64,
 }
 
 impl Beam {
@@ -42,6 +44,7 @@ impl Beam {
             force: [0.0, 0.0, -100.0],
             more: vec![],
             chosen: vec![],
+            shift: 0.0,
         }
     }
 
@@ -63,7 +66,8 @@ impl Beam {
         ];
         conditions.extend(self.more.iter().cloned());
         with(2, |cx| {
-            let grid = plan(&surface, self.cell * self.unit, &[], false, cx)?.grid;
+            let mut grid = plan(&surface, self.cell * self.unit, &[], false, cx)?.grid;
+            grid.origin[1] += self.shift;
             let part = PartInGrid {
                 surface,
                 volume: None,
@@ -240,4 +244,38 @@ fn a_half_needs_loads_and_supports_on_both_sides() {
         ..beam()
     };
     assert!(chosen.refusal(half).contains("with a symmetry"));
+    let beside = Beam { shift: 0.4, ..beam() };
+    assert!(beside.refusal(half).contains("middle of the grid"));
+}
+
+/// The end of the beam hangs on nothing, although it lies on the plane. The rest is loaded on its top.
+#[test]
+fn the_plane_supports_nothing() {
+    let surface = open("", &text(&cuboid([0.0; 3], [12.0, 4.0, 6.0], 2))).unwrap().surface;
+    let on_top = FaceCondition::Force {
+        triangles: where_all(&surface, |p| (p[2] - 6.0).abs() < 1e-6),
+        force: [0.0, 0.0, -100.0],
+        per: Per::Total,
+        aim: None,
+    };
+    let volume = |half, more: &[FaceCondition]| {
+        let beam = Beam {
+            more: more.to_vec(),
+            ..Beam::new(1.0, 1.0)
+        };
+        let (grid, mut run) = beam.start(half).unwrap();
+        let count = grid.cells.map(|c| c + 1);
+        let density = (0..grid.node_count()).map(|node| f64::from(!(5..=7).contains(&place(count, node)[0])));
+        let density: Vec<f64> = density.collect();
+        let density = lower(&grid, half, &density).1;
+        let placed = with(2, |cx| run.job_mut().place_density(cx, density, LEVEL));
+        placed.map(|found| found.of_nodes.iter().sum::<f64>())
+    };
+    let whole = volume(WHOLE, std::slice::from_ref(&on_top)).unwrap();
+    for like in [Kept, Reversed] {
+        let half = [None, Some(like), None];
+        let found = volume(half, std::slice::from_ref(&on_top)).unwrap();
+        assert!((2.0 * found / whole - 1.0).abs() < 1e-9, "{like:?}: {found} of {whole}");
+        assert!(volume(half, &[]).unwrap_err().to_string().contains("does not join"));
+    }
 }

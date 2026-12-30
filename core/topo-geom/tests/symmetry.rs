@@ -12,7 +12,7 @@ use topo_core::symmetry::{Loads, Symmetry, Turn};
 use topo_geom::Surface;
 use topo_geom::place::Allowed::{self, ByAll, ByPart, No, Reversing};
 use topo_geom::place::{
-    FaceCondition, Per, half_alone, place, plan, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns,
+    FaceCondition, Per, Spot, half_alone, place, plan, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns,
 };
 use topo_geom::run::Stage;
 
@@ -355,6 +355,16 @@ fn a_half_for_itself_is_not_one_of_a_bolt() {
         ends: [true; 2],
     };
     assert_eq!(found(&surface, &conditions)[1], ByAll);
+    assert!(half(&conditions).unwrap_err().to_string().contains("bolt"));
+    // Over a share of its depth
+    let bolt = Box::new(conditions[0].clone());
+    conditions[0] = FaceCondition::Within {
+        spot: Spot::Stretch {
+            from: [0.0, 0.0, -100.0],
+            to: [0.0, 0.0, 100.0],
+        },
+        condition: bolt,
+    };
     assert!(half(&conditions).unwrap_err().to_string().contains("bolt"));
 }
 

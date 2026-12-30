@@ -396,7 +396,8 @@ export interface AnalyzePartSpec extends Omit<OptimizePartSpec, 'kind' | 'contin
   /**
    * Places only the half with the smaller coordinates along x, y and z, for `place-density` and `displace`, whose grid is then that half:
    * every value per node or cell is one of it, and on the plane a node has its share of volume and loads in this half only. For parts
-   * whose loads and supports `find-symmetry` calls `loaded`; `bad-input` for others, with an uneven number of cells there, a bolt, a `mesh` or a `symmetry`.
+   * whose loads and supports `find-symmetry` calls `loaded`; `bad-input` for others, with an uneven number of cells there, a grid whose
+   * middle is not that of the part, a bolt, a `mesh` or a `symmetry`.
    */
   readonly half?: HalfPart;
   readonly parameters: Pick<OptimizeParameters, 'penalty' | 'epsilon' | 'filterRadius' | 'conservatism' | 'bendingModes'>;
@@ -463,7 +464,8 @@ export interface PlaceDensityResult {
   readonly filled: Float32Array;
   /**
    * In the order of `loads`: the forces of the conditions, x, y, z of each node, for `displace`. The nodes on which they act may lie in
-   * the void, where they find no hold.
+   * the void, where they find no hold. With `half` they are its share, for the half that goes on as the loads do: `reversed` where
+   * `find-symmetry` says so, otherwise `kept`. In the other one they have no share.
    */
   readonly loads: readonly Float32Array[];
 }

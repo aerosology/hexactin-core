@@ -8,7 +8,7 @@ use crate::place::{
     symmetry_of_box,
 };
 use crate::scan::bad;
-use crate::vector::Vec3;
+use crate::vector::{Vec3, bounds};
 use crate::{Surface, Volume};
 use std::borrow::Cow;
 use topo_core::accelerator::Accelerator;
@@ -18,6 +18,9 @@ use topo_core::mesh::Folded;
 use topo_core::opt::{Optimization, Solid, State};
 use topo_core::problem::{Material, Parameters, Problem};
 use topo_core::symmetry::{Loads, Symmetry, Turn};
+
+/// So far, in cells, the middle of a grid may be from that of the part it halves.
+const OFF_MIDDLE: f64 = 1e-3;
 
 /// What [`place`] takes, or with a mesh [`place_on_mesh`].
 pub struct PartInGrid {
@@ -238,6 +241,14 @@ impl Stage {
                     return Ok(Self::PlacedOnMesh(Box::new(on_mesh), start));
                 }
                 let symmetry = if is_half {
+                    let (low, high) = bounds(&surface.points);
+                    let is_off = |d: usize| {
+                        let ends = 2.0 * grid.origin[d] + grid.cells[d] as f64 * grid.size[d];
+                        (ends - low[d] - high[d]).abs() > OFF_MIDDLE * grid.size[d]
+                    };
+                    if (0..3).any(|d| half[d].is_some() && is_off(d)) {
+                        return bad("the middle of the grid is not that of the part");
+                    }
                     half_alone(&surface, &conditions, &together, half, cx)?
                 } else {
                     symmetry(&surface, &conditions, &together, &chosen, cx)?
