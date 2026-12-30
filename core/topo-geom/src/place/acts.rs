@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use topo_core::discretization::{Grid, LOOSE, number, place};
 use topo_core::faces::pull_on_solid;
 use topo_core::job::{JobError, try_vec};
+use topo_core::mesh::Folded;
 use topo_core::problem::{FaceSpring, PAIRS, Problem};
 use topo_core::symmetry::{Symmetry, Turn};
 
@@ -212,6 +213,48 @@ impl Acts {
         Ok(self)
     }
 
+    /// The same for a mesh of which a share is computed. Where a spring hardly gives, the wrong triangles would answer with
+    /// large forces. `cell` as in [`Acts::add_new_springs`].
+    pub(super) fn unfolded(
+        mut self,
+        folded: &Folded,
+        cell: impl Fn(usize) -> ([u32; 8], [Vec3; 8], f64),
+    ) -> Result<Self, JobError> {
+        let mut own: BTreeMap<usize, Vec<Spring>> = BTreeMap::new();
+        let mut there: BTreeMap<usize, Vec<Spring>> = BTreeMap::new();
+        let mut all = room_for(self.springs.len())?;
+        for spring in self.springs {
+            let number = spring.spring.cell;
+            if folded.computed_cell(number).1 {
+                own.entry(number).or_default().push(spring.clone());
+                all.push(spring);
+            } else {
+                there.entry(number).or_default().push(spring);
+            }
+        }
+        let known: Vec<_> = there.values().map(|all| (all[0].places[0], all[0].condition)).collect();
+        for (number, from, turn) in folded.beyond() {
+            let Some(own) = own.get(&from) else {
+                continue;
+            };
+            let there = there.entry(number).or_default();
+            make_room(&mut all, own.len())?;
+            for spring in own {
+                let mut image = spring.unfolded(folded, turn, number, cell(number));
+                image.condition = if there.is_empty() {
+                    let off = |place: &Vec3| length(sub(*place, image.places[0]));
+                    let nearest = known.iter().min_by(|a, b| off(&a.0).total_cmp(&off(&b.0)));
+                    nearest.map_or(image.condition, |(_, condition)| *condition)
+                } else {
+                    there.swap_remove(image.most_alike(there)).condition
+                };
+                all.push(image);
+            }
+        }
+        self.springs = all;
+        Ok(self)
+    }
+
     /// `level` as in [`Optimization::solid`](topo_core::opt::Optimization::solid); `contact` says which of the computed
     /// contacts hold. Forces that do not belong to this `load` are 0.
     pub(crate) fn effects(
@@ -354,6 +397,35 @@ impl Spring {
                 ..self.spring
             },
             push: self.push.map(|push| Turn::mirror(axis).vector(push)),
+            nodes,
+            places,
+            edge,
+        }
+    }
+
+    /// In the cell with this number, whose corners may come in another order.
+    fn unfolded(
+        &self,
+        folded: &Folded,
+        turn: Turn,
+        number: usize,
+        (nodes, places, edge): ([u32; 8], [Vec3; 8], f64),
+    ) -> Self {
+        // Nodes that stand for missing corners come last, and their part of the matrix is 0.
+        let mut left: Vec<usize> = (0..8).collect();
+        let from = nodes.map(|node| {
+            let is_image = |i: &usize| folded.computed_node(self.nodes[*i]) == folded.computed_node(node);
+            left.remove(left.iter().position(is_image).unwrap_or(0))
+        });
+        let matrix = self.spring.matrix();
+        Self {
+            condition: self.condition,
+            spring: FaceSpring {
+                cell: number,
+                shape: PAIRS.map(|(i, j)| matrix[from[i]][from[j]]),
+                stiffness: turn.along_axes(self.spring.stiffness),
+            },
+            push: self.push.map(|push| turn.vector(push)),
             nodes,
             places,
             edge,
