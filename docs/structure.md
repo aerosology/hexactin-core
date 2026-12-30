@@ -1,6 +1,7 @@
 # Where things are
 
-One line for each source file: its task and the names to search for. How it works and why is in [ARCHITECTURE.md](ARCHITECTURE.md).
+One line for each source file: its task and the names to search for. How it works is in [ARCHITECTURE.md](ARCHITECTURE.md), the details are in
+the [notes](notes/).
 
 `module/test/structure.test.ts` fails when a file is missing here or gone, and when a name in its line is no longer in it. Whether the words are
 still right is for whoever changes the file and for the review.

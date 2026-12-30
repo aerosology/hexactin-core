@@ -39,13 +39,13 @@ bit for bit on every number of threads, and the same design as in the browser.
 - `symmetry` may be left out. It keeps the design symmetric: `x`, `y`, `z`, `x=y`, `x=-y`, `y=z`, `y=-z`, `z=x`, `z=-x`, `turn-x`, `turn-y`, `turn-z`.
   A mesh file has to fall onto itself.
 - `"continuation": { "coarseIterations": 60 }` may be left out. So many iterations are then computed with cubes twice as large, which is faster and
-  changes the result a little; see "Mesh continuation" in [ARCHITECTURE.md](ARCHITECTURE.md).
+  changes the result a little; see [Starting with large cubes](architecture/cells.md#starting-with-large-cubes).
 - `"mostDisplacement": 0.5` among the parameters makes the part as light as possible, while nothing in it moves farther than this length. `volumeFraction`
-  then has to be 1. See "As light as possible" in [ARCHITECTURE.md](ARCHITECTURE.md).
+  then has to be 1. See "As light as possible" in [the notes](notes/optimization.md#goals).
 - Every other parameter is needed, except `mostCompliance` for a mechanism and `conservatism` for forces of uncertain direction, which are needed there and
   only there. What they mean is in `OptimizeParameters` in [interface/protocol.ts](../interface/protocol.ts).
-- `"bendingModes": true` among the parameters is for mesh files only and may be left out. Thin walls then need fewer hexahedra; see "Bending modes" in
-  [ARCHITECTURE.md](ARCHITECTURE.md).
+- `"bendingModes": true` among the parameters is for mesh files only and may be left out. Thin walls then need fewer hexahedra; see
+  ["Bending modes"](notes/cells.md#bending-modes).
 - A misspelled name is refused.
 
 | Condition | Fields beside `faces` |
@@ -71,8 +71,8 @@ computes stress and deformation, and calculates a result once more on a mesh alo
 
 ## `hexactine mesh <file> <size> <result.msh|result.vtu>`
 
-Writes hexahedra of about this size that follow the faces of a part, for Gmsh (2.2) or ParaView as the ending of the result says, and prints how well they fit. Parts it cannot mesh are refused with the reason, see "Hexahedra along the surface" in
-[ARCHITECTURE.md](ARCHITECTURE.md). `--layer` makes a single layer of cells
+Writes hexahedra of about this size that follow the faces of a part, for Gmsh (2.2) or ParaView as the ending of the result says, and prints how well they fit. Parts it cannot mesh are refused with the reason, see
+["Hexahedra along the surface"](notes/cells.md#hexahedra-along-the-surface). `--layer` makes a single layer of cells
 in a flat part, for a plane problem. `--angle` is that between faces, 30 if left out. Use `hexactine faces` on the result for the numbers of its faces, and
 `"bendingModes": true` in the job for thin walls.
 

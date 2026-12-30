@@ -35,4 +35,11 @@ For how it works see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), for what is i
 `package.json`, `core/Cargo.toml` and the tag `v<version>` have the same number. The module says it in its first message, together with the address of this
 source code.
 
-License: GPL-3.0-or-later; the folder `interface/` MIT. See [NOTICE.md](NOTICE.md). To contribute see [CONTRIBUTING.md](CONTRIBUTING.md).
+## AI usage
+
+Code, texts and documentation of Hexactine Core were largely developed with Claude (Anthropic), an AI model. Concept, decisions and responsibility
+lie with the author. Automatic tests check the code.
+
+## License
+
+GPL-3.0-or-later; the folder `interface/` MIT. See [NOTICE.md](NOTICE.md). To contribute see [CONTRIBUTING.md](CONTRIBUTING.md).
