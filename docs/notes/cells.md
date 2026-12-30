@@ -1,6 +1,6 @@
 # Notes: Meshes
 
-> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For how it works in plain words read [cells.md](../architecture/cells.md).
+> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For the methods read [cells.md](../architecture/cells.md).
 
 ## Hexahedra along the surface
 
@@ -41,6 +41,7 @@ refused where a single layer is asked for, and otherwise get the next one.
 1. `voxels.rs`: cubes along the largest flat faces, with lines through them; those at least half inside stay. Cubes that touch only in an edge or a corner are
    joined or parted. Around a hole cubes come out, as far as nothing breaks. A wall with a slight draft keeps the same cubes over its whole height.
 2. Each outer side gets the face of the part it lies on. Faces where the cubes make stairs get a layer of cells, holes two rows.
+   The floor of a blind hole gets its rows together with the wall: rows on the wall alone would lie on the floor with a gap in between.
    Over a ledge up to a few cells wide (`ledges.rs`) there are no cubes at all, but rows from the wall below it to the wall beyond.
 3. `smooth.rs`: the points are moved until the sides lie on their faces and the cells are close to cubes. Cells turned inside out are turned back. Where a
    cell stays bad, its points may leave the face a little. Of a mirrored part only one side is moved; the other becomes its image.

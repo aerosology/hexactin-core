@@ -327,6 +327,9 @@ fn any_other_part_gets_a_layer_along_its_surface() {
         ("cantilever", cantilever(), 1.0, 0.6),
         ("cone", cone(), 1.5, 0.3),
         ("ring", ring(), 1.0, 0.3),
+        ("bracket", bracket(), 1.5, 0.2),
+        ("bracket", bracket(), 2.0, 0.25),
+        ("bracket", bracket(), 2.1, 0.2),
     ] {
         let fitted = fit(&part, size);
         println!("{name}: volume {}, worst {}", fitted.volume, fitted.worst);
@@ -464,6 +467,7 @@ fn each_side_knows_the_triangle_it_lies_on() {
         (tube(), 1.0),
         (cantilever(), 1.0),
         (cone(), 1.5),
+        (bracket(), 2.0),
     ] {
         let fitted = fit(&part, size);
         let (sides, whole) = (triangles(&fitted.part), triangles(&part));
@@ -544,6 +548,8 @@ fn place_unit_and_order_change_nothing() {
         (plate, 2.0, 0.01),
         (tube(), 0.8, 0.01),
         (cantilever(), 1.3, 0.05),
+        // Evening out the layer carries the last digits of the points on.
+        (bracket(), 3.0, 0.1),
     ] {
         let own = triangles(&part);
         let one = outline(&fit(&part, size));

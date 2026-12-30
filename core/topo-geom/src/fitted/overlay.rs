@@ -115,7 +115,8 @@ pub fn mesh(
             extrude(&mut made, &mut sides, |face| face == ledge.outer, [0.0; 2], wall);
         }
     }
-    let round: BTreeSet<u32> = holes.iter().map(|(c, _)| c.face).collect();
+    let mut round: BTreeSet<u32> = holes.iter().map(|(c, _)| c.face).collect();
+    floors(&mut made.points, &sides, &mut round, 0.3 * size);
     extrude(
         &mut made,
         &mut sides,
@@ -440,6 +441,46 @@ fn layered(
         if on == before {
             return on;
         }
+    }
+}
+
+/// Adds the faces that the `round` ones run into at an inner edge, like the floor of a blind hole. Rows on the wall alone
+/// would only lie on the floor there, with a gap in between. The cubes were not taken out below these faces, so their sides
+/// go down by `deep` to make room.
+fn floors(points: &mut [Vec3], sides: &Sides, round: &mut BTreeSet<u32>, deep: f64) {
+    let walls = round.clone();
+    let mut met: BTreeMap<[u32; 2], [usize; 2]> = BTreeMap::new();
+    for Edge { sides: [s, t], .. } in edges(&sides.corners) {
+        let [a, b] = [s, t].map(|s| sides.faces[s as usize]);
+        if a != b {
+            let [this, other] = [s, t].map(|s| sides.corners[s as usize]);
+            let bend = dot(
+                sub(side_middle(points, &other), side_middle(points, &this)),
+                side_normal(points, &this),
+            );
+            met.entry([a.min(b), a.max(b)]).or_default()[usize::from(bend > 0.0)] += 1;
+        }
+    }
+    loop {
+        let before = round.len();
+        for ([a, b], [outer, inner]) in &met {
+            if inner > outer && (round.contains(a) || round.contains(b)) {
+                round.extend([a, b]);
+            }
+        }
+        if round.len() == before {
+            break;
+        }
+    }
+    let mut below = BTreeMap::new();
+    for (side, face) in sides.corners.iter().zip(&sides.faces) {
+        if round.contains(face) && !walls.contains(face) {
+            let normal = side_normal(points, side);
+            below.extend(side.map(|p| (p, sub(points[p as usize], scale(normal, deep)))));
+        }
+    }
+    for (p, place) in below {
+        points[p as usize] = place;
     }
 }
 
