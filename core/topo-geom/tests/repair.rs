@@ -129,16 +129,16 @@ fn doubled_triangles_go_in_every_unit() {
 #[test]
 fn a_part_with_collapsed_triangles_is_closed_again() {
     let part = open("", &fixture("geometry/bracket.stl")).unwrap();
-    let corner = |p: u32| part.surface.points[p as usize].map(|x| (x / 2.0).round() * 2.0);
+    let corner = |p: u32| part.surface.points[p as usize].map(|x| (x / 2.5).round() * 2.5);
     let rounded: Vec<Triangle> = part.surface.triangles.iter().map(|t| t.map(corner)).collect();
     let before = open("", &binary(&rounded)).unwrap().report;
     assert_eq!(
         (before.dropped, before.crowded_edges.len(), before.volume),
-        (2942, 2, None)
+        (10_392, 2, None)
     );
     let (part, _) = mend(&rounded);
     // The sum over the rounded triangles, which the defects do not change.
-    whole(&part, 65_080.0, 1);
+    whole(&part, 226_942.708_333, 1);
 }
 
 #[test]

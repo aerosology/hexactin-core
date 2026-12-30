@@ -368,7 +368,7 @@ fn a_half_for_itself_is_not_one_of_a_bolt() {
     assert!(half(&conditions).unwrap_err().to_string().contains("bolt"));
 }
 
-/// The bracket is the same on both sides of y = 25; so are its holes and its boss.
+/// The bracket is the same on both sides of y = 25; so are its holes.
 #[test]
 fn the_parts_of_the_fixtures_have_the_symmetry_they_show() {
     let of = |path: &str| {

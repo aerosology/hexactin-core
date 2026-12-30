@@ -42,9 +42,9 @@ fn the_bracket_has_the_faces_of_its_cad_model() {
     let part = open("bracket.stl", &fixture("geometry/bracket.stl")).unwrap();
     sound(&part, 1);
     assert_eq!((part.format, part.report.unit), (Format::Stl, Unit::Millimeter));
-    assert_eq!((count(&part, 30.0), count(&part, 60.0)), (13, 13));
-    // From the dimensions in reference/bracket.py.
-    close(part.report.volume.unwrap(), 64_905.75, 1e-4);
+    assert_eq!((count(&part, 30.0), count(&part, 60.0)), (10, 10));
+    // From the dimensions in reference/bracket.py. The holes are polygons, so a little smaller than round ones.
+    close(part.report.volume.unwrap(), 227_496.46, 3e-4);
     close(part.report.max[0], 80.0, 1e-6);
 }
 

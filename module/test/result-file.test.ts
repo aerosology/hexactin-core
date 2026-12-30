@@ -109,7 +109,7 @@ function cylinders(file: Uint8Array | ArrayBuffer): string[] {
 }
 
 describe('the bracket', () => {
-  /** Everything up to a wavy border behind the two holes in the base. */
+  /** Everything up to a wavy border behind the two holes for screws. */
   const wavy = ([x, y, z]: Vec3) => soft(60 + 3 * Math.sin(y / 4) + 2 * Math.sin(z / 3) - x);
 
   it.each([2, 4])('keeps its holes as true cylinders in a STEP file, with cells of %d mm', async (size) => {
@@ -120,15 +120,15 @@ describe('the bracket', () => {
     expectClosed(mesh);
     expect(volume(mesh) / stl.volume).toBeCloseTo(1, 5);
     // Not all of it, and nothing beyond the part.
-    expect(stl.volume).toBeGreaterThan(45_000);
-    expect(stl.volume).toBeLessThan(64_905 - 3000);
+    expect(stl.volume).toBeGreaterThan(165_000);
+    expect(stl.volume).toBeLessThan(227_496 - 50_000);
 
     const step = await save({ ...spec, format: 'step', bytes: fixture('geometry/bracket.step') });
     const solid = kernel.importStep(new TextDecoder().decode(step.bytes));
     expect([kernel.isValid(solid), kernel.subShapeCount(solid, 'solid')]).toEqual([true, 1]);
     expect(Math.abs(kernel.getVolume(solid) / stl.volume - 1)).toBeLessThan(1e-3);
     const original = cylinders(fixture('geometry/bracket.step'));
-    expect(original).toHaveLength(4);
+    expect(original).toHaveLength(3);
     expect(cylinders(step.bytes)).toEqual(original);
   });
 
@@ -161,7 +161,7 @@ describe('the bracket', () => {
     const solid = kernel.importStep(new TextDecoder().decode(step.bytes));
     expect([kernel.isValid(solid), kernel.subShapeCount(solid, 'solid')]).toEqual([true, 1]);
     expect(kernel.getVolume(solid) / step.volume).toBeCloseTo(1, 6);
-    // What lies in one plane is one face: the back of the wall and its hole.
+    // What lies in one plane is one face: the sides of the block.
     expect(kernel.subShapeCount(solid, 'face')).toBeLessThan(step.faces.ofResult + step.faces.ofPart / 2);
     expect(cylinders(step.bytes)).toEqual([]);
   });
@@ -171,7 +171,7 @@ describe('the bracket', () => {
     const spec = { format: 'stl', surface: bracket, grid, density: densityOf(grid, wavy) } as const;
     const [exact, coarse] = [await save(spec), await save({ ...spec, deviation: 0.1 })];
     expect(coarse.faces.ofResult).toBeLessThan(0.7 * exact.faces.ofResult);
-    expect(Math.abs(coarse.volume - exact.volume)).toBeLessThan(0.1 * 1500);
+    expect(Math.abs(coarse.volume - exact.volume)).toBeLessThan(0.1 * 3000);
   });
 });
 

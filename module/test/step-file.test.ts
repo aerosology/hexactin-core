@@ -35,9 +35,9 @@ const written = (shape: Parameters<OcctKernel['exportStep']>[0], unit: 'mm' | 'i
 describe('the test parts', () => {
   it('have the faces of their CAD model, with the seams of cylinders and cones joined', () => {
     const bracket = readStep(kernel, fixture('geometry/bracket.step'));
-    expect(faceCount(bracket)).toBe(13);
+    expect(faceCount(bracket)).toBe(10);
     // From the dimensions in reference/bracket.py.
-    expect(volumeOf(bracket) / 64_905.75).toBeCloseTo(1, 4);
+    expect(volumeOf(bracket) / 227_496.46).toBeCloseTo(1, 4);
   });
 
   it('have holes that are round to 0.04 %', () => {
@@ -135,7 +135,7 @@ describe('a file', () => {
       }
       expect(error).toMatchObject({ name: 'bad-input' });
     }
-    expect(faceCount(readStep(kernel, fixture('geometry/bracket.step')))).toBe(13);
+    expect(faceCount(readStep(kernel, fixture('geometry/bracket.step')))).toBe(10);
   });
 
   it('says when a body of it is missing', () => {

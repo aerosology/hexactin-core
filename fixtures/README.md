@@ -6,8 +6,8 @@ Reference values and test geometry. They are never changed to make a test pass.
 |---|---|
 | `system-check.json` | Result of the system check, the same bit for bit natively and in every browser |
 | `reference/` | Problems and results of the Python version, written by `reference/export.py`. `solid_*.json`: solid parts, by `reference/body_fitted.py` |
-| `geometry/` | Our own test part, an angle bracket with a boss and three holes: `bracket.step` (13 CAD faces) and `bracket.stl` (binary, 6,700 triangles, mm). Made by `reference/bracket.py`. `tube.stl`, `plate_with_holes.stl` and `round_cantilever.stl` belong to `reference/solid_*.json` |
-| `jobs/` | Jobs for the command line on the bracket, which the browser tests compute as well; format in [docs/command-line.md](../docs/command-line.md) |
+| `geometry/` | Our own test part, a bracket as a full block, 80 × 50 × 60 mm, with a blind hole for a pin and two through holes for screws: `bracket.step` (10 CAD faces) and `bracket.stl` (binary, 14,800 triangles, mm). Made by `reference/bracket.py`. `tube.stl`, `plate_with_holes.stl` and `round_cantilever.stl` belong to `reference/solid_*.json` |
+| `jobs/` | Jobs for the command line on the bracket and the tube, which the browser tests compute as well; format in [docs/command-line.md](../docs/command-line.md) |
 | `examples/` | The example setups of the Python version, unchanged |
 
 ## Reference cases

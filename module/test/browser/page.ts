@@ -1,4 +1,5 @@
 import bracketUrl from '../../../fixtures/geometry/bracket.stl?url';
+import tubeUrl from '../../../fixtures/geometry/tube.stl?url';
 import meshUrl from '../../../core/topo-geom/tests/files/bracket.msh?url';
 import { EngineClient, type EngineError, type EngineOptions } from '../../../interface/client';
 import type { FromEngine, JobSpec } from '../../../interface/protocol';
@@ -50,6 +51,7 @@ const tools = {
   bracket: async (format: 'stl' | 'msh' = 'stl'): Promise<JobSpec<'open-file'>> => ({
     kind: 'open-file', name: `bracket.${format}`, bytes: await (await fetch(format === 'stl' ? bracketUrl : meshUrl)).arrayBuffer(), angle: 30,
   }),
+  tube: async (): Promise<JobSpec<'open-file'>> => ({ kind: 'open-file', name: 'tube.stl', bytes: await (await fetch(tubeUrl)).arrayBuffer(), angle: 30 }),
   /** The code of the error a job ends with, or `done`. */
   ending: (run: Promise<unknown>): Promise<string> => run.then(() => 'done', (e: unknown) => (e as EngineError).code),
   wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),

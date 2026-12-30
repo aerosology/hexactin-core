@@ -519,7 +519,7 @@ fn an_oblique_plane_gives_the_values_of_the_whole() {
 
 /// Its design is solid beside some of the held faces only, and its two sides are not triangulated alike.
 #[test]
-fn the_holes_of_a_bracket_hold_what_pulls_its_boss() {
+fn the_holes_of_a_bracket_hold_what_pulls_its_pin() {
     for chosen in [vec![], vec![Turn::mirror(1)]] {
         let case = Case {
             volume_fraction: 0.4,
@@ -535,7 +535,7 @@ fn the_holes_of_a_bracket_hold_what_pulls_its_boss() {
                 .map(|(t, _)| t as u32)
                 .collect::<Vec<_>>()
         };
-        let (held, pulled) = (on(&[9, 10]), on(&[11]));
+        let (held, pulled) = (on(&[8, 9]), on(&[0]));
         let effects = case.effects_on(part, |_| {
             vec![fixed(held.clone()), force(pulled.clone(), [100.0, 0.0, 20.0])]
         });

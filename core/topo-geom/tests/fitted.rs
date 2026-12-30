@@ -33,21 +33,22 @@ fn refusal(part: &Part, size: f64) -> String {
     try_fit(part, size).err().expect("this should be refused").to_string()
 }
 
+/// Once around a square, -1 to 1 in both directions, from the middle of the right side on.
+fn border(a: f64) -> [f64; 2] {
+    let a = (a * 8.0).rem_euclid(8.0);
+    match a {
+        a if a < 1.0 => [1.0, a],
+        a if a < 3.0 => [2.0 - a, 1.0],
+        a if a < 5.0 => [-1.0, 4.0 - a],
+        a if a < 7.0 => [a - 6.0, -1.0],
+        a => [1.0, a - 8.0],
+    }
+}
+
 /// A tube along y with a hole of radius `r` through one wall, halfway. Inside and outside are rings from the hole to the
 /// border of the unrolled wall.
 fn drilled([inner, outer]: [f64; 2], long: f64, r: f64) -> Vec<Triangle> {
     const AROUND: usize = 240;
-    // Once around the unrolled wall, -1 to 1 in both directions, from the middle of the right side on
-    let border = |a: f64| {
-        let a = (a * 8.0).rem_euclid(8.0);
-        match a {
-            a if a < 1.0 => [1.0, a],
-            a if a < 3.0 => [2.0 - a, 1.0],
-            a if a < 5.0 => [-1.0, 4.0 - a],
-            a if a < 7.0 => [a - 6.0, -1.0],
-            a => [1.0, a - 8.0],
-        }
-    };
     let rolled = |radius: f64, angle: f64, y: f64| [radius * angle.sin(), y, radius * angle.cos()];
     let rim = |radius: f64, a: f64| {
         let t = 2.0 * PI * a;
@@ -94,6 +95,75 @@ fn turned(wall: &[[f64; 2]]) -> Vec<Triangle> {
         })
     });
     sides.collect()
+}
+
+/// Two walls of 10 at a right angle.
+fn angle() -> Part {
+    let outline = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [80.0, 0.0],
+        [80.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 60.0],
+        [0.0, 60.0],
+        [0.0, 10.0],
+    ];
+    let mut all: Vec<Triangle> = vec![];
+    for (i, [x, z]) in outline.into_iter().enumerate() {
+        let [to_x, to_z] = outline[(i + 1) % outline.len()];
+        all.extend(patch(1, 1, |a, k| {
+            [x + (to_x - x) * a, 50.0 * (1.0 - k), z + (to_z - z) * a]
+        }));
+    }
+    for ([x, z], [long, high]) in [
+        ([0.0, 0.0], [10.0, 10.0]),
+        ([10.0, 0.0], [70.0, 10.0]),
+        ([0.0, 10.0], [10.0, 50.0]),
+    ] {
+        all.extend(patch(1, 1, |a, k| [x + long * a, 0.0, z + high * k]));
+        all.extend(patch(1, 1, |a, k| [x + long * (1.0 - a), 50.0, z + high * k]));
+    }
+    open("angle.stl", &binary(&all)).unwrap()
+}
+
+/// 24 × 48 × 10 with two holes of radius 5 side by side.
+fn two_holes() -> Part {
+    const AROUND: usize = 96;
+    let mut all = vec![];
+    for middle in [-12.0, 12.0] {
+        let at = |a: f64, out: f64, z: f64| {
+            let (s, c) = (2.0 * PI * a).sin_cos();
+            let [x, y] = border(a);
+            [
+                5.0 * c + (12.0 * x - 5.0 * c) * out,
+                middle + 5.0 * s + (12.0 * y - 5.0 * s) * out,
+                z,
+            ]
+        };
+        all.extend(patch(AROUND, 4, |a, k| at(a, 1.0 - k, 10.0)));
+        all.extend(patch(AROUND, 4, |a, k| at(a, k, 0.0)));
+        all.extend(patch(AROUND, 1, |a, k| at(a, 0.0, 10.0 * (1.0 - k))));
+        // Without the side where the two halves meet
+        let shared = if middle < 0.0 { 0.25 } else { 0.75 };
+        for i in (0..4).map(|i| f64::from(i) / 4.0).filter(|i| *i != shared) {
+            all.extend(patch(AROUND / 4, 1, |a, k| at(i - 0.125 + a / 4.0, 1.0, 10.0 * k)));
+        }
+    }
+    open("holes.stl", &binary(&all)).unwrap()
+}
+
+/// A round plate with a boss and a hole through both.
+fn flange() -> Part {
+    let wall = [
+        [8.0, 0.0],
+        [16.0, 0.0],
+        [16.0, 6.0],
+        [12.0, 6.0],
+        [12.0, 14.0],
+        [8.0, 14.0],
+    ];
+    open("flange.stl", &text(&turned(&wall))).unwrap()
 }
 
 /// A cone with a hole along its axis.
@@ -212,11 +282,17 @@ fn tube() -> Part {
 
 #[test]
 fn the_mesh_fills_the_part_and_keeps_its_faces() {
-    let fixtures = ["bracket", "plate_with_holes", "tube"].map(|name| {
+    let fixtures = ["plate_with_holes", "tube"].map(|name| {
         let part = open(name, &fixture(&format!("geometry/{name}.stl"))).unwrap();
         (name, part, if name == "tube" { 1.0 } else { 2.0 })
     });
-    for (name, part, size) in fixtures.into_iter().chain([("drilled tube", tube(), 1.0)]) {
+    let shapes = [
+        ("drilled tube", tube(), 1.0),
+        ("angle", angle(), 2.0),
+        ("two holes", two_holes(), 2.0),
+        ("flange", flange(), 1.0),
+    ];
+    for (name, part, size) in fixtures.into_iter().chain(shapes) {
         let fitted = fit(&part, size);
         let mesh = &fitted.part.volume.as_ref().unwrap().mesh;
         let cells = mesh.kinds.len() as f64 * size.powi(3) / part.report.volume.unwrap();
@@ -381,7 +457,14 @@ fn threads_change_nothing() {
 
 #[test]
 fn each_side_knows_the_triangle_it_lies_on() {
-    for (part, size) in [(bracket(), 2.0), (tube(), 1.0), (cantilever(), 1.0), (cone(), 1.5)] {
+    for (part, size) in [
+        (angle(), 2.0),
+        (two_holes(), 2.0),
+        (flange(), 1.0),
+        (tube(), 1.0),
+        (cantilever(), 1.0),
+        (cone(), 1.5),
+    ] {
         let fitted = fit(&part, size);
         let (sides, whole) = (triangles(&fitted.part), triangles(&part));
         assert_eq!(fitted.lies_on.len(), sides.len());
@@ -455,7 +538,9 @@ fn place_unit_and_order_change_nothing() {
     // The wall of the tube is 2.5 cells thick, where a last digit could decide.
     let plate = open("plate.stl", &fixture("geometry/plate_with_holes.stl")).unwrap();
     for (part, size, close) in [
-        (bracket(), 2.5, 0.01),
+        (angle(), 2.5, 0.01),
+        (two_holes(), 2.5, 0.01),
+        (flange(), 1.2, 0.01),
         (plate, 2.0, 0.01),
         (tube(), 0.8, 0.01),
         (cantilever(), 1.3, 0.05),
@@ -613,7 +698,7 @@ fn a_symmetric_part_gets_a_symmetric_mesh() {
         (cone(), [0.0, 0.0, 6.0], vec![0, 1], 1.5, 0.05),
         (bracket(), [40.0, 25.0, 30.0], vec![1], 2.0, 1e-3),
         // The blocks around the two holes are closer to each other than a cell.
-        (bracket(), [40.0, 25.0, 30.0], vec![1], 4.0, 1e-3),
+        (two_holes(), [0.0, 0.0, 5.0], vec![0, 1], 4.0, 1e-3),
         (tube(), [0.0, 20.0, 0.0], vec![0, 1], 1.5, 1e-3),
     ] {
         let fitted = fit(&part, size);

@@ -23,8 +23,8 @@ bit for bit on every number of threads, and the same design as in the browser.
   "material": { "young": 2000, "poisson": 0.3 },
   "symmetry": ["y"],
   "conditions": [
-    { "type": "fixed", "faces": [9, 10], "components": [true, true, true] },
-    { "type": "force", "faces": [11], "force": [100, 0, 20], "per": "total" }
+    { "type": "fixed", "faces": [8, 9], "components": [true, true, true] },
+    { "type": "force", "faces": [0], "force": [100, 0, 20], "per": "total" }
   ],
   "parameters": {
     "volumeFraction": 0.4, "penalty": 3, "epsilon": 1e-6, "filterRadius": 3.75, "moveLimit": 0.05,
@@ -39,7 +39,7 @@ bit for bit on every number of threads, and the same design as in the browser.
 - `symmetry` may be left out. It keeps the design symmetric: `x`, `y`, `z`, `x=y`, `x=-y`, `y=z`, `y=-z`, `z=x`, `z=-x`, `turn-x`, `turn-y`, `turn-z`.
   A mesh file has to fall onto itself.
 - `"continuation": { "coarseIterations": 60 }` may be left out. So many iterations are then computed with cubes twice as large, which is faster and
-  changes the result a little; see [Starting with large cubes](architecture/cells.md#starting-with-large-cubes).
+  changes the result a little; see [Mesh continuation](architecture/cells.md#mesh-continuation).
 - `"mostDisplacement": 0.5` among the parameters makes the part as light as possible, while nothing in it moves farther than this length. `volumeFraction`
   then has to be 1. See "As light as possible" in [the notes](notes/optimization.md#goals).
 - Every other parameter is needed, except `mostCompliance` for a mechanism and `conservatism` for forces of uncertain direction, which are needed there and
@@ -64,7 +64,7 @@ All take `"within": { "from": [50, 13, 0], "to": [50, 13, 10] }`, then only what
 them, counts: in a hole, some of its depth. For a `bolt` the line has to run along the hole. Where the stretch ends inside of it, head or nut sit
 there, and the room for them up to the end of the hole stays empty.
 
-[fixtures/jobs/](../fixtures/jobs) has five complete jobs.
+[fixtures/jobs/](../fixtures/jobs) has six complete jobs.
 
 **What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold),
 computes stress and deformation, and calculates a result once more on a mesh along its surface. The surface from the command line may reach up to one cell beyond the part where material lies at its sides.

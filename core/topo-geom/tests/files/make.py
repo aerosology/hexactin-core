@@ -40,10 +40,10 @@ o.extrude([(2,1),(2,2)],0,0,1,numElements=[2],recombine=True); o.synchronize(); 
 gmsh.model.mesh.setTransfiniteSurface(1); 
 for c in gmsh.model.getBoundary([(2,1)], oriented=False): gmsh.model.mesh.setTransfiniteCurve(c[1], 3)
 gmsh.model.mesh.setRecombine(2,1); gmsh.model.mesh.generate(3); save("hex-prism")
-# the bracket of the fixtures, coarse, with 20 pieces around a full circle
+# the bracket of the fixtures, coarse
 gmsh.model.add("bracket"); o.importShapes(f"{sys.path[0]}/../../../../fixtures/geometry/bracket.step"); o.synchronize()
 gmsh.model.addPhysicalGroup(3, [e[1] for e in gmsh.model.getEntities(3)])
-for name, value in (("MeshSizeMin", 3), ("MeshSizeMax", 6), ("MeshSizeFromCurvature", 20), ("MshFileVersion", 4.1), ("Binary", 1)):
+for name, value in (("MeshSizeMin", 2), ("MeshSizeMax", 10), ("MeshSizeFromCurvature", 20), ("MshFileVersion", 4.1), ("Binary", 1)):
     gmsh.option.setNumber(f"Mesh.{name}", value)
 gmsh.model.mesh.generate(3); gmsh.write(f"{out}/bracket.msh")
 gmsh.finalize()

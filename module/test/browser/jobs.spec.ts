@@ -158,7 +158,7 @@ test.describe('the core itself', () => {
       return { faces, iterations: (await check).result.iterations };
     });
     expect(seen.iterations).toBeGreaterThan(0);
-    expect(seen.faces).toBe(13);
+    expect(seen.faces).toBe(10);
   });
 
   test('stops, goes on and cancels an optimization', async ({ page }) => {

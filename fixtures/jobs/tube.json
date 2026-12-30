@@ -1,0 +1,11 @@
+{
+  "file": "../geometry/tube.stl",
+  "angle": 30,
+  "cell": 0.5,
+  "material": {"young": 2000, "poisson": 0.3},
+  "conditions": [
+    {"type": "fixed", "faces": [0], "components": [true, true, true]},
+    {"type": "force", "faces": [1], "force": [10, 0, 20], "per": "total"}
+  ],
+  "parameters": {"volumeFraction": 0.4, "penalty": 3, "epsilon": 1e-06, "filterRadius": 0.75, "moveLimit": 0.05, "betaInterval": 10, "betaMax": 128, "maxIterations": 15, "tolerance": 1e-05}
+}

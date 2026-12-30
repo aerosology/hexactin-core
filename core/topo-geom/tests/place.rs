@@ -1210,21 +1210,21 @@ fn thin_walls_are_found() {
     assert!(planned(&surface(&cylinder(4.5, 9.0, 48)), 1.0).thin.is_empty());
     let pair = [cuboid([0.0; 3], [5.0; 3], 1), cuboid([0.0, 0.0, 6.0], [5.0; 3], 1)].concat();
     assert!(planned(&surface(&pair), 1.0).thin.is_empty());
-    // The wall of the boss is three cells thick, its flat triangles make it a little thinner or thicker from place to place.
+    // The wall of this tube is three cells thick, its flat triangles make it a little thinner or thicker from place to place.
     // In any unit.
     for unit in [1.0, 1e-3] {
-        let mut bracket = part("geometry/bracket.stl");
-        bracket.points.iter_mut().flatten().for_each(|x| *x *= unit);
-        let marked = planned(&bracket, 2.0 * unit).thin;
-        let on_boss = |p: &u32| {
-            let [_, y, z] = bracket.points[*p as usize].map(|x| x / unit);
-            ((y - 25.0).hypot(z - 42.0) - 13.0).abs() < 0.01
+        let mut tube = surface(&tube(48));
+        tube.points.iter_mut().flatten().for_each(|x| *x *= unit);
+        let marked = planned(&tube, 2.0 / 3.0 * unit).thin;
+        let outside = |p: &u32| {
+            let [x, _, z] = tube.points[*p as usize].map(|x| x / unit);
+            ((x - 5.0).hypot(z - 5.0) - 4.5).abs() < 0.01
         };
-        let boss: Vec<u32> = (0..bracket.triangles.len() as u32)
-            .filter(|t| bracket.triangles[*t as usize].iter().all(on_boss))
+        let outside: Vec<u32> = (0..tube.triangles.len() as u32)
+            .filter(|t| tube.triangles[*t as usize].iter().all(outside))
             .collect();
-        let missing = boss.iter().filter(|t| !marked.contains(t)).count();
-        assert!(boss.len() > 100 && missing == 0, "{missing} of {}", boss.len());
+        let missing = outside.iter().filter(|t| !marked.contains(t)).count();
+        assert!(outside.len() > 100 && missing == 0, "{missing} of {}", outside.len());
     }
     // The line from the middle of the upper triangle meets the point where the three lower ones join.
     let (a, b, c) = ([0.0, 0.0], [3.0, 0.0], [0.0, 3.0]);

@@ -499,7 +499,7 @@ mod tests {
     #[test]
     fn the_faces_of_the_bracket_are_listed() {
         let text = with(2, |cx| faces(&fixture("geometry/bracket.stl"), 30.0, cx)).unwrap();
-        assert_eq!(text.lines().count(), 14, "{text}");
+        assert_eq!(text.lines().count(), 11, "{text}");
     }
 
     /// The browser tests compare the same jobs with the browser.
@@ -525,7 +525,7 @@ mod tests {
         });
         let volume = part.report.volume.expect("a closed surface");
         // 40 % of the bracket, at most a cell more around it
-        assert!(volume > 0.3 * 64_905.75 && volume < 0.7 * 64_905.75, "{volume}");
+        assert!(volume > 0.3 * 227_496.46 && volume < 0.7 * 227_496.46, "{volume}");
         assert_eq!(run(1), (checksum, file, iterations));
     }
 

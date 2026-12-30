@@ -42,7 +42,7 @@ const beam = (across: number, maxIterations: number): JobSpec<'optimize'> => ({
   },
 });
 
-/** The angle bracket of the fixtures with every kind of condition, as the tests compute it, in a grid around it. */
+/** The bracket of the fixtures with every kind of condition, as the tests compute it, in a grid around it. */
 async function bracket(engine: EngineClient, cellSize: number, maxIterations: number): Promise<JobSpec<'optimize-part'>> {
   const bytes = await (await fetch(bracketUrl)).arrayBuffer();
   const opened = (await engine.run({ kind: 'open-file', name: 'bracket.stl', bytes, angle: 30 })).result;
