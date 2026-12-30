@@ -376,6 +376,12 @@ export interface OptimizePartSpec {
 }
 
 /**
+ * Along x, y and z: null for the whole, otherwise what forces and displacements are beyond the plane in the middle, their mirror image `kept` or
+ * `reversed`. Any force on the whole is the sum of a kept and a reversed one, so both halves together say what it does.
+ */
+export type HalfPart = readonly ['kept' | 'reversed' | null, 'kept' | 'reversed' | null, 'kept' | 'reversed' | null];
+
+/**
  * Places a part for an optimizer that is not in the core: `evaluate` then says what a design does under each of the loads. The engine
  * keeps it until the next one or the next optimization, a cancel, an error or a crash. What the fields mean is as in `optimize-part`.
  */
@@ -387,6 +393,12 @@ export interface AnalyzePartSpec extends Omit<OptimizePartSpec, 'kind' | 'contin
    * several loads an `aim`.
    */
   readonly loads?: readonly (readonly number[])[];
+  /**
+   * Places only the half with the smaller coordinates along x, y and z, for `place-density` and `displace`, whose grid is then that half:
+   * every value per node or cell is one of it, and on the plane a node has its share of volume and loads in this half only. For parts
+   * whose loads and supports `find-symmetry` calls `loaded`; `bad-input` for others, with an uneven number of cells there, a bolt, a `mesh` or a `symmetry`.
+   */
+  readonly half?: HalfPart;
   readonly parameters: Pick<OptimizeParameters, 'penalty' | 'epsilon' | 'filterRadius' | 'conservatism' | 'bendingModes'>;
 }
 
@@ -754,6 +766,8 @@ export type FindSymmetrySpec =
 export interface FoundSymmetry {
   readonly symmetry: Symmetry;
   readonly loaded: boolean;
+  /** `loaded`, but the loads are reversed by it. */
+  readonly reversed?: true;
   /**
    * With `mesh`. `divided`: a mirror plane with borders between cells on it, so with `loaded` a share of the cells is enough.
    * `crossed`: the mesh falls onto itself, but the plane goes through cells, or it is a turn. `other`: the mesh does not fall onto

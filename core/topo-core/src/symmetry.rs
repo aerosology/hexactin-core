@@ -228,6 +228,8 @@ pub struct Symmetry {
     halved: [bool; 3],
     /// Those of them whose mirroring reverses the loads
     reversed: [bool; 3],
+    /// See [`Symmetry::moving`].
+    moving: Option<[Loads; 3]>,
 }
 
 impl Symmetry {
@@ -249,6 +251,7 @@ impl Symmetry {
             turns,
             halved,
             reversed: [false; 3],
+            moving: None,
         }
     }
 
@@ -257,14 +260,28 @@ impl Symmetry {
         Self { reversed, ..self }
     }
 
+    /// The computed share for itself, for forces other than the loads: beyond each halved axis their image acts, kept or
+    /// reversed as given here, whatever the loads do. Every force is the sum of such ones.
+    pub fn moving(self, like: [Loads; 3]) -> Self {
+        Self {
+            moving: Some(like),
+            ..self
+        }
+    }
+
+    /// Whether nothing is known of the whole, as with [`Symmetry::moving`].
+    pub fn is_share_alone(&self) -> bool {
+        self.moving.is_some()
+    }
+
     /// How often the whole has what is computed.
-    pub(crate) fn copies(&self) -> usize {
+    pub fn copies(&self) -> usize {
         1 << self.halved.iter().filter(|h| **h).count()
     }
 
     /// What lies beyond the end of the computed grid along each axis: nothing, or its image with these loads.
     pub(crate) fn mirrored(&self) -> [Option<Loads>; 3] {
-        std::array::from_fn(|d| self.halved[d].then(|| self.loads(d)))
+        std::array::from_fn(|d| self.halved[d].then(|| self.movement(d)))
     }
 
     fn loads(&self, axis: usize) -> Loads {
@@ -275,9 +292,13 @@ impl Symmetry {
         }
     }
 
+    fn movement(&self, axis: usize) -> Loads {
+        self.moving.map_or_else(|| self.loads(axis), |like| like[axis])
+    }
+
     /// The displacement on the other side of a halved axis, as [`Symmetry::unfold`] needs it
     pub fn displacement(&self, u: [f64; 3], axis: usize) -> [f64; 3] {
-        self.loads(axis).of(Turn::mirror(axis).vector(u))
+        self.movement(axis).of(Turn::mirror(axis).vector(u))
     }
 
     pub fn is_halved(&self) -> bool {
@@ -331,7 +352,7 @@ impl Symmetry {
             ));
         }
         for axis in (0..3).filter(|d| self.halved[*d]) {
-            half = halve(&half, axis, self.loads(axis), inside, problem)?;
+            half = halve(&half, axis, self.loads(axis), self.movement(axis), inside, problem)?;
         }
         Ok(half)
     }
@@ -419,11 +440,12 @@ pub(crate) fn average(orbits: &[u32], values: &mut [f64]) -> Result<(), JobError
 }
 
 /// Leaves the half with the smaller coordinates along `axis`. On the plane between both, a node carries half of its load
-/// and cannot leave the plane; with reversed loads it cannot move within the plane.
+/// and cannot leave the plane; where the `movement` is reversed it cannot move within the plane.
 fn halve(
     grid: &Grid,
     axis: usize,
     loads: Loads,
+    movement: Loads,
     inside: &mut Vec<[f32; 8]>,
     problem: &mut Problem,
 ) -> Result<Grid, JobError> {
@@ -475,7 +497,7 @@ fn halve(
         let own = number(all, at);
         *fixed = problem.fixed.as_chunks::<3>().0[own];
         for (c, fixed) in fixed.iter_mut().enumerate() {
-            *fixed |= on_plane && (c == axis) == (loads == Loads::Kept);
+            *fixed |= on_plane && (c == axis) == (movement == Loads::Kept);
         }
         if let Some(spring) = springs.get_mut(node) {
             let share = if on_plane { 0.5 } else { 1.0 };

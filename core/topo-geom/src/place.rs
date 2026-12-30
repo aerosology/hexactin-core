@@ -37,7 +37,7 @@ pub use spot::Spot;
 use spread::{Cell, Spread};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub(crate) use symmetry::is_mirrored;
-pub use symmetry::{Allowed, images, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns};
+pub use symmetry::{Allowed, half_alone, images, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns};
 use topo_core::discretization::{Grid, number, place as place_of};
 use topo_core::job::{Context, JobError, try_vec};
 use topo_core::pool::Parts;

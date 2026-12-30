@@ -106,6 +106,7 @@ impl Case {
             conditions,
             together: vec![],
             chosen: self.chosen,
+            half: [None; 3],
         };
         let start = Start {
             parameters: Parameters {
@@ -444,6 +445,7 @@ fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<On
                 conditions,
                 together: vec![],
                 chosen: chosen.to_vec(),
+                half: [None; 3],
             },
             Start {
                 parameters: Parameters {

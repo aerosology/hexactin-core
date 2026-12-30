@@ -418,6 +418,7 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         conditions,
         together: vec![],
         chosen,
+        half: [None; 3],
     };
     let mut stage = Stage::Part(part, start);
     let mut run = loop {

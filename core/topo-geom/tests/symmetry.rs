@@ -8,11 +8,11 @@ use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::opt::{Iteration, Optimization};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Block, Condition, Material, Parameters, Problem, Zone};
-use topo_core::symmetry::{Symmetry, Turn};
+use topo_core::symmetry::{Loads, Symmetry, Turn};
 use topo_geom::Surface;
-use topo_geom::place::Allowed::{self, ByAll, ByPart, No};
+use topo_geom::place::Allowed::{self, ByAll, ByPart, No, Reversing};
 use topo_geom::place::{
-    FaceCondition, Per, place, plan, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns,
+    FaceCondition, Per, half_alone, place, plan, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns,
 };
 use topo_geom::run::Stage;
 
@@ -93,7 +93,7 @@ fn a_part_is_compared_with_its_image_and_then_its_loads() {
     }
     assert_eq!(found(&surface, &uncertain), mirrors(ByPart, ByPart, ByPart));
     // Along the normal of a plane, its image is reversed.
-    assert_eq!(with_force([0.0, 0.0, 1.0]), mirrors(ByPart, ByAll, ByAll));
+    assert_eq!(with_force([0.0, 0.0, 1.0]), mirrors(ByPart, ByAll, Reversing));
     assert_eq!(with_force([0.0, 1.0, 0.5]), mirrors(ByPart, ByPart, ByPart));
 
     // A hole a little off on one side
@@ -127,7 +127,7 @@ fn two_forces_can_be_the_images_of_each_other() {
     let shared = |conditions: Vec<FaceCondition>| {
         let all = found(&part, &[vec![base.clone()], conditions].concat());
         assert!(!all.contains(&No) || all[5..11].contains(&No));
-        [0, 1, 3, 4, 11].map(|n| all[n] == ByAll) // x, y, both diagonals between them, turned about z
+        [0, 1, 3, 4, 11].map(|n| matches!(all[n], ByAll | Reversing)) // x, y, both diagonals between them, turned about z
     };
     let (out, back) = (pull(0, 4.0, [1.0, 0.0, 0.0]), pull(0, 0.0, [-1.0, 0.0, 0.0]));
     assert_eq!(
@@ -196,7 +196,7 @@ fn springs_bolts_and_zones_are_compared_as_well() {
     };
     let along = |direction| found(&surface, &[output(direction)]);
     assert_eq!(along([1.0, 0.0, 0.0]), mirrors(ByPart, ByAll, ByAll));
-    assert_eq!(along([0.0, 1.0, 0.0]), mirrors(ByPart, ByAll, ByAll));
+    assert_eq!(along([0.0, 1.0, 0.0]), mirrors(ByPart, Reversing, ByAll));
     // A reversed force would lift the part off a bolt.
     let force = FaceCondition::Force {
         triangles: triangles.clone(),
@@ -206,7 +206,7 @@ fn springs_bolts_and_zones_are_compared_as_well() {
     };
     assert_eq!(
         found(&surface, std::slice::from_ref(&force)),
-        mirrors(ByPart, ByAll, ByAll)
+        mirrors(ByPart, Reversing, ByAll)
     );
     assert_eq!(
         found(&surface, &[force, bolt([true, true], None)]),
@@ -338,6 +338,26 @@ fn only_what_the_loads_share_is_halved_and_what_the_part_lacks_is_refused() {
     assert!(refused.contains("does not have the symmetry"), "{refused}");
 }
 
+#[test]
+fn a_half_for_itself_is_not_one_of_a_bolt() {
+    let (surface, mut conditions) = plate();
+    let half = |conditions: &[FaceCondition]| {
+        let kept = [None, Some(Loads::Kept), None];
+        with(|cx| half_alone(&surface, conditions, &[], kept, cx))
+    };
+    assert!(half(&conditions).unwrap().is_share_alone());
+    let FaceCondition::Fixed { triangles, .. } = conditions[0].clone() else {
+        panic!("the plate is held in a hole")
+    };
+    conditions[0] = FaceCondition::Bolt {
+        triangles,
+        head: None,
+        ends: [true; 2],
+    };
+    assert_eq!(found(&surface, &conditions)[1], ByAll);
+    assert!(half(&conditions).unwrap_err().to_string().contains("bolt"));
+}
+
 /// The bracket is the same on both sides of y = 25; so are its holes and its boss.
 #[test]
 fn the_parts_of_the_fixtures_have_the_symmetry_they_show() {
@@ -391,14 +411,15 @@ fn a_box_is_compared_with_its_image_and_then_its_loads() {
         let (grid, problem) = cantilever(n, unit, traction, &[]);
         symmetries_of_box(&grid, &problem)
     };
-    // The load is reversed across z.
-    let mut down = mirrors(ByPart, ByAll, ByAll);
+    let mut down = mirrors(ByPart, ByAll, Reversing);
     // The ends are square, but the load is not as wide as high.
     (down[5], down[6], down[9]) = (ByPart, ByPart, ByPart);
     for (n, unit) in [(1, 1.0), (3, 1.0), (1, 1e-3), (2, 1000.0)] {
         assert_eq!(found(n, unit, [0.0, 0.0, -0.7]), down, "{n} {unit}");
     }
-    assert_eq!(found(2, 1.0, [0.7, 0.0, 0.0]), down);
+    let mut along = down;
+    along[2] = ByAll;
+    assert_eq!(found(2, 1.0, [0.7, 0.0, 0.0]), along);
     let mut slanting = down;
     (slanting[1], slanting[2]) = (ByPart, ByPart);
     assert_eq!(found(2, 1.0, [0.0, 0.1, -0.7]), slanting);

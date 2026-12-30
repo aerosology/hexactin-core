@@ -31,8 +31,21 @@ pub enum Allowed {
     No,
     /// The part falls onto itself, but its loads or supports do not.
     ByPart,
-    /// Its supports do as well, and its loads do or are reversed. Zones do not count: the solver mirrors them.
+    /// Its loads and supports do as well. Zones do not count: the solver mirrors them.
     ByAll,
+    /// Its supports do, and its loads are reversed.
+    Reversing,
+}
+
+impl Allowed {
+    /// Of a part that falls onto itself, by what becomes of its loads
+    fn of(loads: Option<Kind>) -> Self {
+        match loads {
+            None => Self::ByPart,
+            Some(Kind::Kept) => Self::ByAll,
+            Some(Kind::Reversed) => Self::Reversing,
+        }
+    }
 }
 
 /// Two places closer than this share of the diagonal of the part are the same. The flats that stand for a round face
@@ -64,11 +77,7 @@ pub fn symmetries(
     let mut all = [Allowed::No; 12];
     for (turn, allowed) in turns().into_iter().zip(&mut all) {
         if part.falls_onto(&part, turn, cx)? {
-            *allowed = if loads.after(turn, cx)?.is_some() {
-                Allowed::ByAll
-            } else {
-                Allowed::ByPart
-            };
+            *allowed = Allowed::of(loads.after(turn, cx)?);
         }
     }
     Ok(all)
@@ -121,6 +130,26 @@ pub fn symmetry(
     Ok(halved(chosen, [0, 1, 2].map(|axis| of(axis)?.loads)))
 }
 
+/// The half along the axes given for itself, whose forces go on beyond the plane like this. The part, its loads and its
+/// supports have to share the planes.
+pub fn half_alone(
+    surface: &Surface,
+    conditions: &[FaceCondition],
+    together: &[Vec<usize>],
+    half: [Option<Kind>; 3],
+    cx: &Context<'_>,
+) -> Result<Symmetry, JobError> {
+    if conditions.iter().any(|c| matches!(c, FaceCondition::Bolt { .. })) {
+        return bad("what a bolt touches is only known for the whole part");
+    }
+    let chosen: Vec<_> = (0..3).filter(|d| half[*d].is_some()).map(Turn::mirror).collect();
+    let symmetry = symmetry(surface, conditions, together, &chosen, cx)?;
+    if symmetry.copies() < 1 << chosen.len() {
+        return bad("the loads or supports are not the same on both sides of the part");
+    }
+    Ok(symmetry.moving(half.map(|like| like.unwrap_or(Kind::Kept))))
+}
+
 fn halved(chosen: &[Turn], image: [Option<Kind>; 3]) -> Symmetry {
     Symmetry::new(chosen, image.map(|loads| loads.is_some()))
         .with_reversed(image.map(|loads| loads == Some(Kind::Reversed)))
@@ -132,10 +161,8 @@ pub fn symmetries_of_box(grid: &Grid, problem: &Problem) -> [Allowed; 12] {
         let lies_in_cells = (0..3).any(|d| turn == Turn::mirror(d) && !grid.cells[d].is_multiple_of(2));
         if lies_in_cells || !turn.keeps_grid(grid) {
             Allowed::No
-        } else if turn.loads(grid, problem).is_some() {
-            Allowed::ByAll
         } else {
-            Allowed::ByPart
+            Allowed::of(turn.loads(grid, problem))
         }
     })
 }
@@ -152,9 +179,10 @@ pub fn symmetry_of_box(grid: &Grid, problem: &Problem, chosen: &[Turn]) -> Resul
     if chosen.iter().any(|turn| of(*turn) == Allowed::No) {
         return bad("the grid does not have the symmetry that was chosen for its design");
     }
-    let image = |d| {
-        let mirror = Turn::mirror(d);
-        (of(mirror) == Allowed::ByAll).then(|| mirror.loads(grid, problem))?
+    let image = |d| match of(Turn::mirror(d)) {
+        Allowed::ByAll => Some(Kind::Kept),
+        Allowed::Reversing => Some(Kind::Reversed),
+        Allowed::ByPart | Allowed::No => None,
     };
     Ok(halved(chosen, [0, 1, 2].map(image)))
 }
