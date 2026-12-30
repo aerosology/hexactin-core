@@ -11,7 +11,7 @@ use topo_geom::place::{
     Allowed, Body, FaceCondition, Hole, Per, Plan, Spot, cubes, holes, plan, plan_layer, symmetries, turns,
 };
 use topo_geom::run::PartInGrid;
-use topo_geom::{Surface, Volume, iso_surface, msh, vtu};
+use topo_geom::{AtNodes, Surface, Volume, iso_surface, msh, vtu};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -320,38 +320,48 @@ impl PartProblem {
         Ok(fits.into_iter().map(number).collect())
     }
 
-    /// Its mesh, or without one the cells of the grid that lie in the part, as a file: `.msh`, or `.vtu` with a `density`
-    /// for each node of the mesh or the grid. One step that the job `id` can cancel.
+    /// Its mesh, or without one the cells of the grid that lie in the part, as a file: `.msh`, or `.vtu` with what
+    /// is given for each node of the mesh or the grid, the `displacement` as x, y, z. One step that the job `id` can cancel.
     pub fn mesh_file(
         &self,
         id: u32,
         as_vtu: bool,
         density: Option<js_sys::Float32Array>,
+        stress: Option<js_sys::Float32Array>,
+        displacement: Option<js_sys::Float32Array>,
     ) -> Result<Uint8Array, Failure> {
         let cx = context(id);
         let part = self.0.as_ref().ok_or_else(taken)?;
-        let mut shown = density.map(|d| copied(&d)).transpose()?;
+        let own = |values: Option<js_sys::Float32Array>| values.map(|v| copied(&v)).transpose();
+        let mut shown = [own(density)?, own(stress)?, own(displacement)?];
         let taken_out;
         let mesh = if let Some(volume) = &part.volume {
             &volume.mesh
         } else {
             let (mesh, nodes) = cubes(&part.surface, &part.grid, &cx)?;
-            if let Some(shown) = &mut shown {
-                if shown.len() != part.grid.node_count() {
-                    return Err(bad("the grid needs a density for each of its nodes"));
+            for (values, each) in shown.iter_mut().zip([1, 1, 3]) {
+                let Some(values) = values else { continue };
+                if values.len() != each * part.grid.node_count() {
+                    return Err(bad("the grid needs a value for each of its nodes"));
                 }
                 // Both are in the order of the grid, so none is read after it was written.
-                nodes
-                    .iter()
-                    .enumerate()
-                    .for_each(|(to, n)| shown[to] = shown[*n as usize]);
-                shown.truncate(nodes.len());
+                for (to, n) in nodes.iter().enumerate() {
+                    let from = each * *n as usize;
+                    values.copy_within(from..from + each, each * to);
+                }
+                values.truncate(each * nodes.len());
             }
             taken_out = mesh;
             &taken_out
         };
         uint8(&if as_vtu {
-            vtu(mesh, shown.as_deref(), &cx)?
+            let [density, stress, displacement] = shown.each_ref().map(Option::as_deref);
+            let at_nodes = AtNodes {
+                density,
+                stress,
+                displacement,
+            };
+            vtu(mesh, at_nodes, &cx)?
         } else {
             msh(mesh, &cx)?
         })

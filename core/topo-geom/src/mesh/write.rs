@@ -69,12 +69,33 @@ pub fn msh(mesh: &Mesh, cx: &Context<'_>) -> Result<Vec<u8>, JobError> {
     Ok(out)
 }
 
-/// VTK in XML, its arrays appended as they are in memory. `density` has a value per node and is written for these, and for
-/// each cell as the mean of its nodes.
-pub fn vtu(mesh: &Mesh, density: Option<&[f32]>, cx: &Context<'_>) -> Result<Vec<u8>, JobError> {
+/// What is known at the nodes of a mesh.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AtNodes<'a> {
+    pub density: Option<&'a [f32]>,
+    /// Von Mises
+    pub stress: Option<&'a [f32]>,
+    /// x, y, z of each node
+    pub displacement: Option<&'a [f32]>,
+}
+
+/// VTK in XML, its arrays appended as they are in memory. The density is written for each cell as well, as the mean of its
+/// nodes.
+pub fn vtu(mesh: &Mesh, at_nodes: AtNodes<'_>, cx: &Context<'_>) -> Result<Vec<u8>, JobError> {
     let (points, count) = (mesh.points.len(), mesh.kinds.len());
-    if density.is_some_and(|d| d.len() != points) {
-        return bad("the mesh needs a density for each of its nodes");
+    let AtNodes {
+        density,
+        stress,
+        displacement,
+    } = at_nodes;
+    for (what, values, each) in [
+        ("density", density, 1),
+        ("stress", stress, 1),
+        ("displacement", displacement, 3),
+    ] {
+        if values.is_some_and(|v| v.len() != each * points) {
+            return bad(format!("the mesh needs a {what} for each of its nodes"));
+        }
     }
     // The length of an array comes before it.
     const LENGTH: usize = 8;
@@ -84,14 +105,34 @@ pub fn vtu(mesh: &Mesh, density: Option<&[f32]>, cx: &Context<'_>) -> Result<Vec
         offset += LENGTH + bytes;
         tag
     };
-    let shown = density.map_or(String::new(), |_| {
-        let name = "type=\"Float32\" Name=\"density\"";
-        format!(
-            "<PointData Scalars=\"density\">\n{}</PointData>\n<CellData Scalars=\"density\">\n{}</CellData>\n",
-            array(name, 4 * points),
-            array(name, 4 * count),
-        )
-    });
+    const DENSITY: &str = "type=\"Float32\" Name=\"density\"";
+    let of_nodes: String = [
+        (density, DENSITY),
+        (stress, "type=\"Float32\" Name=\"von Mises stress\""),
+        (
+            displacement,
+            "type=\"Float32\" Name=\"displacement\" NumberOfComponents=\"3\"",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(values, name)| Some(array(name, size_of_val(values?))))
+    .collect();
+    // What a viewer shows first
+    let first = match (density, stress) {
+        (Some(_), _) => " Scalars=\"density\"",
+        (None, Some(_)) => " Scalars=\"von Mises stress\"",
+        (None, None) => "",
+    };
+    let mut shown = String::new();
+    if !of_nodes.is_empty() {
+        shown = format!("<PointData{first}>\n{of_nodes}</PointData>\n");
+    }
+    if density.is_some() {
+        shown += &format!(
+            "<CellData Scalars=\"density\">\n{}</CellData>\n",
+            array(DENSITY, 4 * count)
+        );
+    }
     let head = format!(
         "<?xml version=\"1.0\"?>\n<VTKFile type=\"UnstructuredGrid\" version=\"1.0\" byte_order=\"LittleEndian\" header_type=\"UInt64\">\n\
          <UnstructuredGrid>\n<Piece NumberOfPoints=\"{points}\" NumberOfCells=\"{count}\">\n{shown}<Points>\n{}</Points>\n<Cells>\n{}{}{}</Cells>\n\
@@ -106,9 +147,11 @@ pub fn vtu(mesh: &Mesh, density: Option<&[f32]>, cx: &Context<'_>) -> Result<Vec
     let mut out = head.into_bytes();
     make_room(&mut out, offset + END.len())?;
     let begin = |out: &mut Vec<u8>, bytes: usize| append(out, &(bytes as u64).to_le_bytes());
+    for values in [density, stress, displacement].into_iter().flatten() {
+        begin(&mut out, size_of_val(values))?;
+        each(&mut out, values.iter(), cx, |out, x| out.write_all(&x.to_le_bytes()))?;
+    }
     if let Some(density) = density {
-        begin(&mut out, 4 * points)?;
-        each(&mut out, density.iter(), cx, |out, x| out.write_all(&x.to_le_bytes()))?;
         begin(&mut out, 4 * count)?;
         each(&mut out, cells(mesh)?, cx, |out, (_, nodes)| {
             let sum: f64 = nodes.iter().map(|n| f64::from(density[*n as usize])).sum();

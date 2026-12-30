@@ -415,7 +415,7 @@ loaded when they are needed, and nothing keeps them, because their memory cannot
 
 **Saving a mesh** (`mesh/write.rs`, job `save-mesh`): that of a free mesh, or the cells of a grid that lie in the part as whole hexahedra (`cubes`), as
 Gmsh 2.2 or VTK. `open-file` reads both again, coordinates bit for bit. A VTK file can hold the densities. They belong to the nodes, so a cell
-gets the mean of its nodes. The densities at the nodes of a free mesh are `meshDensity` in the result of an optimization; `density` is what the grid
+gets the mean of its nodes. It can also hold stress and displacement at the nodes, as `recalculate` gives them out with its mesh. The densities at the nodes of a free mesh are `meshDensity` in the result of an optimization; `density` is what the grid
 that shows it reads off.
 
 **Calculating a result once more** (`recalculate.rs`, job `recalculate`). In cubes the surface of a result makes stairs, and stress is read off across
@@ -434,6 +434,7 @@ a solid part:
    next size is tried as well.
    Each mesh is solved once, by `Optimization::solid`; for bolts the job before it only searches what they push on.
 3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
+   The second mesh comes with the result, as `mesh`, with both values at all its nodes; `save-mesh` makes a file of it.
 4. For a look inside, stress and displacement are also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
 
 At a spherical hollow the highest stress is 12 % too low with 3 cells over the radius and 6 % with 4. Eight results of four parts, smoothed before the

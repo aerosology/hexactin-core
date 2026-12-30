@@ -139,7 +139,7 @@ Parts, their files and conditions.
 | `mesh/vtu.rs` | Reads VTK in XML. |
 | `mesh/inp.rs` | Reads Abaqus and CalculiX. |
 | `mesh/bdf.rs` | Reads Nastran. |
-| `mesh/write.rs` | Writes `msh` and `vtu`. |
+| `mesh/write.rs` | Writes `msh` and `vtu`, the latter with values at the nodes, `AtNodes`. |
 | `place.rs` | `plan` a grid around a part, `place` the part and its conditions in it; `FaceCondition`, `Placed`. |
 | `place/on_mesh.rs` | `place_on_mesh`: the same on a mesh. |
 | `place/shares.rs` | How much of each cell lies in the part. |

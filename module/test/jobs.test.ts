@@ -492,10 +492,11 @@ describe('a file', () => {
   it('gets its mesh or its cells of a grid as a file', async () => {
     const [mesh, surface, density] = [{ points: new Float64Array(12), cellSizes: Uint32Array.of(4), nodes: Uint32Array.of(0, 1, 2, 3), nodeOfPoint: new Uint32Array(), cellOfTriangle: new Uint32Array() }, { points: new Float64Array(9), triangles: new Uint32Array(3) }, new Float32Array(4)];
     expect(await run(1, { kind: 'save-mesh', format: 'msh', mesh })).toMatchObject({ result: { kind: 'save-mesh', bytes: Uint8Array.of(1, 2, 3) } });
-    expect(standIn.given.slice(-2)).toEqual([['mesh', ...Object.values(mesh)], ['file', false, undefined]]);
+    expect(standIn.given.slice(-2)).toEqual([['mesh', ...Object.values(mesh)], ['file', false, undefined, undefined, undefined]]);
     const grid = { cells: [4, 3, 2], size: [1, 1, 1], origin: [0, 0, 0] } as const;
-    resultOf('save-mesh', await run(2, { kind: 'save-mesh', format: 'vtu', surface, grid, density }));
-    expect(standIn.given.slice(-2)).toEqual([['part', surface.points, surface.triangles, Uint32Array.of(4, 3, 2), Float64Array.of(1, 1, 1), new Float64Array(3), 1, 0], ['file', true, density]]);
+    const [stress, displacement] = [new Float32Array(4).fill(2), new Float32Array(12)];
+    resultOf('save-mesh', await run(2, { kind: 'save-mesh', format: 'vtu', surface, grid, density, stress, displacement }));
+    expect(standIn.given.slice(-2)).toEqual([['part', surface.points, surface.triangles, Uint32Array.of(4, 3, 2), Float64Array.of(1, 1, 1), new Float64Array(3), 1, 0], ['file', true, density, stress, displacement]]);
     engine.send({ type: 'cancel', id: 3 });
     expect(await run(3, { kind: 'save-mesh', format: 'msh', mesh })).toMatchObject({ issue: { code: 'cancelled' } });
     expect(standIn.alive()).toEqual([]);

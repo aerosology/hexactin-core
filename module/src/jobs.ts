@@ -472,10 +472,10 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
 
   function saveMesh(id: JobId, spec: JobSpec<'save-mesh'>): RunningJob {
     let bytes: Uint8Array | undefined;
-    const density = spec.format === 'vtu' ? spec.density : undefined;
+    const { density, stress, displacement } = spec.format === 'vtu' ? spec : {};
     const write = (problem: PartProblem): void => {
       if ('mesh' in spec) onMesh(problem, spec.mesh);
-      bytes = problem.mesh_file(id, spec.format === 'vtu', density);
+      bytes = problem.mesh_file(id, spec.format === 'vtu', density, stress, displacement);
     };
     return {
       step() {

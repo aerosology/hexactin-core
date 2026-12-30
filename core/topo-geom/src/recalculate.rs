@@ -10,7 +10,7 @@ use crate::place::zone::closest;
 use crate::place::{Acts, Effect, FaceCondition, Sampling, Solved, place_on_mesh};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
-use crate::{Format, Part, Surface, surface};
+use crate::{Format, Part, Surface, Volume, surface};
 use bolted::Bolted;
 use std::cell::Cell;
 use topo_core::discretization::Grid;
@@ -52,6 +52,10 @@ pub struct Recalculated {
     /// Von Mises, at its points
     pub stress: Vec<f64>,
     pub displacement: Vec<Vec3>,
+    /// The mesh itself, and both at its nodes
+    pub volume: Volume,
+    pub stress_at_nodes: Vec<f64>,
+    pub moved_at_nodes: Vec<f64>,
     /// The stress at the nodes of the grid of the result, 0 beyond the cells of the grid that the result reaches into
     pub in_grid: Vec<f32>,
     /// The displacement there
@@ -422,13 +426,16 @@ impl Recalculation {
         let cells = volume.mesh.kinds.len();
         let mut in_grid = try_vec(0.0, self.grid.node_count())?;
         let mut moved_in_grid = try_vec([0.0; 3], self.grid.node_count())?;
-        let sampling = Sampling::new(&surface, volume, &self.grid, cx)?;
+        let sampling = Sampling::new(&surface, volume.clone(), &self.grid, cx)?;
         sampling.read(solid.stress.as_chunks::<1>().0, in_grid.as_chunks_mut::<1>().0);
         sampling.read(moved, &mut moved_in_grid);
         self.done = Some(Recalculated {
             displacement,
             surface,
             stress,
+            volume,
+            stress_at_nodes: solid.stress,
+            moved_at_nodes: solid.displacement,
             in_grid,
             moved_in_grid,
             values: Values {
