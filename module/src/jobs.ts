@@ -9,6 +9,7 @@ import { upToPockets } from './pockets';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
 import { isStep, loadKernel, readStep } from './step-file';
+import type { Graphics } from './graphics';
 import { ThreadChoice } from './thread-choice';
 
 export interface RunningJob {
@@ -307,8 +308,13 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   let choice: ThreadChoice | null = null;
   /** The last iteration on large cells. Small ones may want another number. */
   let coarse = 0;
-  // The card takes most of the time, whatever the threads do.
-  const newChoice = () => (mostThreads === undefined || graphics ? null : new ThreadChoice(threads, mostThreads, api.set_threads));
+  const newChoice = () => (mostThreads === undefined ? null : new ThreadChoice(threads, mostThreads, api.set_threads));
+  /** The threads have no part in what the card did. Without its steps, what is left is about the same in each iteration. */
+  const tellChoice = (ms: number, solverIterations: number, waited: ReturnType<Graphics['takeWaited']> = { set: 0, solve: 0, givenUp: 0 }) => {
+    const own = ms - waited.set - waited.solve;
+    // The wait can hold steps before this one, such as those that search for contacts.
+    if (own > 0) choice?.took(own, waited.solve > 0 && waited.givenUp === 0 ? BESIDES_SOLVER : solverIterations + BESIDES_SOLVER);
+  };
 
   function systemCheck(id: JobId, { cells, faultAt }: JobSpec<'system-check'>): RunningJob {
     const job = new api.SystemCheckJob(id, cells, faultAt);
@@ -547,7 +553,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     if (!of) throw badInput('there is no part that was placed for this');
     of.job.go_on_as(id);
     let result: JobResult | undefined;
-    if (choice) api.set_threads(choice.inUse);
+    if (choice) api.set_threads(choice.threads);
     return {
       step() {
         result = use(of);
@@ -568,15 +574,17 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   }
 
   const evaluate = (id: JobId, { design, beta }: JobSpec<'evaluate'>): RunningJob => analyzed(id, (of) => {
-    const start = performance.now();
     const used = choice?.inUse ?? threads;
+    if (choice) api.set_threads(used);
+    const start = performance.now();
     const found = of.job.evaluate(design, beta);
     const { compliances, compliance_changes: changes, volume, volume_change: volumeChange, solver_iterations: solverIterations } = found;
     found.free();
     const density = copy(densityIn(of.job));
     of.level = shownFrom(density);
-    choice?.took(performance.now() - start, solverIterations + BESIDES_SOLVER);
-    return { kind: 'evaluate', loads: changes.map((change, i) => ({ compliance: compliances[i] ?? NaN, change })), volume, volumeChange, density, ...meshDensityOf(of.job), solverIterations, threads: used, ...(graphics && { graphics: graphics.takeWaited() }) };
+    const waited = graphics?.takeWaited();
+    tellChoice(performance.now() - start, solverIterations, waited);
+    return { kind: 'evaluate', loads: changes.map((change, i) => ({ compliance: compliances[i] ?? NaN, change })), volume, volumeChange, density, ...meshDensityOf(of.job), solverIterations, threads: used, ...(waited && { graphics: waited }) };
   });
 
   const deform = (id: JobId): RunningJob => analyzed(id, ({ job, loads, level }) => {
@@ -632,11 +640,12 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         const last = lastIteration(job);
         if (last && last.number !== reported) {
           reported = last.number;
-          fresh.push({ ...last, threads: used, ...(graphics && { graphics: graphics.takeWaited() }) });
+          const waited = graphics?.takeWaited();
+          fresh.push({ ...last, threads: used, ...(waited && { graphics: waited }) });
           if (choice && last.number === coarse) {
             choice = newChoice();
             set_threads(threads);
-          } else choice?.took(ms, last.solverIterations + BESIDES_SOLVER);
+          } else tellChoice(ms, last.solverIterations, waited);
         }
         return done;
       },
@@ -647,6 +656,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return { iterations: takeFresh(), density };
       },
       result(stopped) {
+        if (choice) set_threads(choice.threads);
         const density = copy(show());
         return {
           kind: 'optimize',

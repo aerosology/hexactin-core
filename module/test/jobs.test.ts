@@ -276,7 +276,7 @@ describe('a box of cubes', () => {
 });
 
 it('counts the wait for the graphics card only for the iteration that waited', async () => {
-  await start({ shared: true, card: true });
+  await start({ shared: true, cardMs: 1 });
   const waits = async (id: number, spec: JobSpec) => resultOf('optimize', await run(id, spec)).iterations.map((i) => i.graphics?.solve);
   // Each ends with solving for the deformation.
   expect(await waits(1, beam(1))).toEqual([1]);
@@ -540,14 +540,14 @@ it('tries other numbers of threads during a run, keeps what it found when the ru
   const threads = () => standIn.given.flatMap(([what, n]) => (what === 'threads' ? [n] : []));
   await start({ shared: true, stepMs: 210, mostThreads: 3 });
   readAtOnce(1);
-  const { iterations } = resultOf('optimize', await run(1, beam(9)));
+  const { iterations } = resultOf('optimize', await run(1, beam(11)));
   const rows = [...reports().flatMap((p) => p.iterations), ...iterations];
-  // The first four stay alike; then the present number and the next one take turns.
-  expect(rows.map((i) => i.threads)).toEqual([1, 1, 1, 1, 1, 2, 2, 1, expect.any(Number)]);
+  // The first is not compared, the second is the first look, and four more stay alike; then the present number and the next one take turns.
+  expect(rows.map((i) => i.threads)).toEqual([1, 1, 1, 1, 1, 1, 1, 2, 2, 1, expect.any(Number)]);
   expect(threads().at(-1)).toBe(1);
-  const inUse = threads().at(-2);
+  const inUse = threads().at(-3); // before the deformation, which is not compared
   const before = threads().length;
-  await run(2, { kind: 'resume', maxIterations: 10 });
+  await run(2, { kind: 'resume', maxIterations: 12 });
   expect(threads()[before]).toBe(inUse);
   await run(3, file(1));
   expect(threads().at(-1)).toBe(1);
@@ -560,8 +560,33 @@ it('tries other numbers of threads during a run, keeps what it found when the ru
 it('looks for the number of threads anew when the large cells are done', async () => {
   await start({ shared: true, stepMs: 210, mostThreads: 2 });
   readAtOnce(1);
-  const { iterations } = resultOf('optimize', await run(1, { ...part(11), continuation: { coarseIterations: 6 } }));
+  const { iterations } = resultOf('optimize', await run(1, { ...part(15), continuation: { coarseIterations: 8 } }));
   const rows = [...reports().flatMap((p) => p.iterations), ...iterations];
-  // 2 is being tried in iteration 6; from 7 on the first four are alike again.
-  expect(rows.map((i) => i.threads)).toEqual([1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1]);
+  // 2 is being tried in iteration 8; from 9 on the first seven are alike again.
+  expect(rows.map((i) => i.threads)).toEqual([1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1]);
+});
+
+it('looks for the number of threads with the graphics card too', async () => {
+  await start({ shared: true, cardMs: 1, stepMs: 210, mostThreads: 2 });
+  readAtOnce(1);
+  const { iterations } = resultOf('optimize', await run(1, beam(8)));
+  const rows = [...reports().flatMap((p) => p.iterations), ...iterations];
+  expect(rows.map((i) => i.threads)).toEqual([1, 1, 1, 1, 1, 1, 1, 2]);
+  expect(rows.map((i) => i.graphics?.solve)).toEqual(Array(8).fill(1));
+});
+
+it.each([[180, false], [180, true], [400, false]])('compares only what the processor computed: the card took %i ms, given up: %s', async (cardMs, cardGivesUp) => {
+  await start({ shared: true, cardMs, cardGivesUp, stepMs: 210, mostThreads: 2 });
+  readAtOnce(1);
+  const { iterations } = resultOf('optimize', await run(1, beam(8)));
+  // 30 ms of the processor in each: too little by now to try 2.
+  expect([...reports().flatMap((p) => p.iterations), ...iterations].map((i) => i.threads)).toEqual(Array(8).fill(1));
+});
+
+it('solves for the deformation with the best number of threads, not with the one being tried', async () => {
+  await start({ shared: true, stepMs: 210, mostThreads: 2 });
+  readAtOnce(1);
+  await run(1, beam(8));
+  // 2 is being tried in iteration 8.
+  expect(standIn.given.flatMap(([what, n]) => (what === 'threads' ? [n] : [])).slice(-3)).toEqual([2, 1, 1]);
 });

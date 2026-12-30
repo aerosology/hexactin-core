@@ -43,14 +43,28 @@ describe('the choice of the number of threads', () => {
   it('spends little time on slower numbers', () => {
     const used = run(new ThreadChoice(8, 12, none), 400, upTo(8));
     expect(used.filter((n) => n !== 8).length).toBeLessThan(0.12 * used.length);
-    expect(used.every((n) => n >= 6 && n <= 10)).toBe(true);
+    expect(used.slice(3).every((n) => n >= 6 && n <= 10)).toBe(true);
+  });
+
+  it('looks first whether half as many are as fast, and stays there for four turns', () => {
+    // A processor whose memory is busy with 8 threads: 21 of 32 were a third slower.
+    expect(run(new ThreadChoice(21, 32, none), 9, upTo(8))).toEqual([21, 21, 10, 4, 10, 10, 10, 10, 10]);
+    expect(run(new ThreadChoice(8, 12, none), 7, upTo(8))).toEqual([8, 8, 4, 8, 8, 8, 8]);
+  });
+
+  it('does not compare the first iteration, which also prepares the solver', () => {
+    const choice = new ThreadChoice(8, 12, none);
+    choice.took(100_000, 100);
+    expect(run(choice, 3, upTo(8))).toEqual([8, 4, 8]);
   });
 
   it('collects short iterations until they can be compared', () => {
     const used: number[] = [];
     const choice = new ThreadChoice(2, 4, (n) => used.push(n));
-    run(choice, 50, upTo(4), () => 0.1);
+    run(choice, 25, upTo(4), () => 0.1);
     expect(used).toEqual([]);
+    // The look takes 50 ms, each of the turns after it 200.
+    expect(run(new ThreadChoice(1, 4, none), 30, upTo(4), () => 1)).toEqual([...Array<number>(28).fill(1), 2, 2]);
   });
 
   it('stays within what the computer has', () => {

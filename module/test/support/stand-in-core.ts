@@ -26,12 +26,14 @@ export interface StandInOptions {
   readonly noRoom?: boolean;
   /** Free to choose among so many threads, which change nothing here. */
   readonly mostThreads?: number;
-  /** Solves on a graphics card that takes a millisecond for each system. */
-  readonly card?: boolean;
+  /** Solves on a graphics card that takes so many milliseconds for each system. They count as waited, but the step takes no longer. */
+  readonly cardMs?: number;
+  /** The card leaves each system to the processor. */
+  readonly cardGivesUp?: boolean;
 }
 
 /** `rest` fills in what the stand-in does not replace: a real core, or nothing. */
-export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false, mostThreads, card = false }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
+export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false, mostThreads, cardMs, cardGivesUp = false }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 1000, shared });
   const cancelWord = new Int32Array(memory.buffer, 0, 1);
   let used = 16;
@@ -463,13 +465,13 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       threads: 1,
       ...(mostThreads !== undefined && { mostThreads }),
       cancelWord: shared ? cancelWord : null,
-      ...(card && {
+      ...(cardMs !== undefined && {
         graphics: {
           name: 'stand-in',
           set: () => undefined,
           solve: () => { waited++; return undefined; },
           takeWaited: () => {
-            const taken = { set: 0, solve: waited, givenUp: 0 };
+            const taken = { set: 0, solve: waited * cardMs, givenUp: cardGivesUp ? waited : 0 };
             waited = 0;
             return taken;
           },
