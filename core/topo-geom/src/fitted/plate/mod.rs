@@ -27,6 +27,8 @@ type Point = [f64; 2];
 const SLANT: f64 = 2e-3;
 /// Points of the triangles below the cells: more only take time.
 const MOST_POINTS: f64 = 1e4;
+/// Cells of a layer; the solver could not take more.
+const MOST_IN_LAYER: f64 = 1e6;
 
 /// How many of the wanted cells there have to be, as a share
 const FEWEST: f64 = 0.9;
@@ -213,7 +215,7 @@ impl Plate {
             (self.normal, self.ends)
         };
         let whole = Outline::new(&loops, turn);
-        if whole.area() / (size * size) > super::MOST_CELLS {
+        if whole.area() / (size * size) > MOST_IN_LAYER {
             return bad("the cells are too small for this part");
         }
         let [a, b] = mirrors;

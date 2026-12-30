@@ -445,6 +445,7 @@ a solid part:
    in a thousand points up to 0.9 cells away, such as the tip of an edge: `body_fitted` lets a few folds and lost tips pass, which here would be a
    wrong stress. Then the next size is tried, 7 % smaller, up to nine times. Refused meshes took most of the time, so a mesh that is not close after
    nine of its turns is given up, and one that leaves the surface in the last turns stays as it was before.
+   A result of more than 600,000 computed cells in its volume is refused: solving takes about 3.3 GB then, of the 4 GB that a page has.
    For the search for the hole of a bolt and the seats of its heads, the points of the surface beside them are moved exactly onto them, by less than
    a third of a cell. The mesh itself stays: with its nodes moved, cells at the rim turned inside out. Where that is not enough for the bolt, the
    next size is tried as well.
@@ -462,5 +463,5 @@ a solid part:
 
 At a spherical hollow the highest stress is 12 % too low with 3 cells over the radius and 6 % with 4. Eight results of four parts, smoothed before the
 cut, all got two meshes; between these the median change where stress is highest was below 1 %. At sharp inner corners and at the border of a support
-the exact stress is infinite, so there it grows with each smaller cell. No mesh gets more than about 150,000 computed cells: a large thin part may have
+the exact stress is infinite, so there it grows with each smaller cell. No second mesh is made beyond that limit, or where memory runs out: a large thin part may have
 one only, and then nothing tells how exact it is.

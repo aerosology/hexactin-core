@@ -1,8 +1,8 @@
 //! The density on a mesh, read off at the nodes of a grid: for showing and saving a result, which work with grids.
 
-use super::BEYOND;
 use super::on_mesh::{OwnMesh, nodes_of, starts};
 use super::zone::closest;
+use super::{BEYOND, MOST_CELLS};
 use crate::mesh::{measure, sides};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
@@ -242,8 +242,8 @@ impl Sampling {
     pub fn new(surface: &Surface, volume: Volume, grid: &Grid, cx: &Context<'_>) -> Result<Self, JobError> {
         cx.check_cancelled()?;
         grid.check()?;
-        if grid.node_count() > 2 * MOST_NODES {
-            return bad("the grid for the result has too many nodes");
+        if grid.cell_count() as f64 > MOST_CELLS {
+            return bad("the grid for the result has more than 20 million cells");
         }
         let own = OwnMesh::new(surface, &volume)?;
         let mesh = &volume.mesh;
