@@ -18,6 +18,7 @@ pub trait Lanes:
     fn splat(x: f64) -> Self;
     fn load(from: &[Self::Real]) -> Self;
     fn load_single(from: &[f32]) -> Self;
+    fn store(self, to: &mut [Self::Real]);
     /// # Safety
     /// `N` values can be read at `from`, and nobody writes them meanwhile.
     unsafe fn read(from: *const Self::Real) -> Self;
@@ -47,6 +48,10 @@ macro_rules! lanes {
             #[inline(always)]
             fn load_single(from: &[f32]) -> Self {
                 Simd::<f32, $n>::from_slice(from).cast()
+            }
+            #[inline(always)]
+            fn store(self, to: &mut [$real]) {
+                self.copy_to_slice(to);
             }
             #[inline(always)]
             unsafe fn read(from: *const $real) -> Self {
@@ -177,10 +182,21 @@ impl Layout {
     }
 
     pub fn node_rows(&self, pool: &Pool, task: &(dyn Fn(usize, usize, usize) + Sync)) {
+        self.node_rows_with(pool, 0, &|[w, j, k], _| task(w, j, k));
+    }
+
+    /// With `room` values that the task may use for a row. Neighboring rows share them, because threads wait for each other
+    /// to get memory.
+    pub fn node_rows_with(&self, pool: &Pool, room: usize, task: &(dyn Fn([usize; 3], &mut [f32]) + Sync)) {
         let (rows, across) = (self.rows(), self.cells[1] + 1);
         // A handful of rows is done before another thread wakes up.
         let grain = if self.len < 2500 { rows } else { (rows / 64).max(2) };
-        pool.run(rows, grain, &|w| task(w, w % across, w / across));
+        pool.run(rows.div_ceil(grain), 1, &|item| {
+            let mut own = vec![0.0; room];
+            for w in item * grain..((item + 1) * grain).min(rows) {
+                task([w, w % across, w / across], &mut own);
+            }
+        });
     }
 
     /// From the numbering of the problem, `width` values per node, of which it takes `component`.

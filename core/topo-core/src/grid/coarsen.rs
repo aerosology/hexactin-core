@@ -113,9 +113,8 @@ impl Coarsening {
         } = self;
         let (nx, cx) = (from.cells[0], to.cells[0]);
         let coarse = coarse.map(Parts::new);
-        to.node_rows(pool, &|_, j, k| {
-            // One place before the row and room behind it, both 0.
-            let mut sum = vec![0.0; nx.max(2 * cx) + 3];
+        // One place before the row and room behind it, both 0.
+        to.node_rows_with(pool, nx.max(2 * cx) + 3, &|[_, j, k], sum| {
             for (fine, coarse) in fine.iter().zip(&coarse) {
                 sum.fill(0.0);
                 for (z, wz) in children(k, halved[2], from.cells[2]) {
@@ -149,8 +148,7 @@ impl Coarsening {
         } = self;
         let (nx, cx) = (to.cells[0], from.cells[0]);
         let fine = fine.map(Parts::new);
-        to.node_rows(pool, &|_, j, k| {
-            let mut sum = vec![0.0; cx + 2];
+        to.node_rows_with(pool, cx + 2, &|[_, j, k], sum| {
             let ((ys, wy), (zs, wz)) = (parents(j, halved[1]), parents(k, halved[2]));
             for (coarse, fine) in coarse.iter().zip(&fine) {
                 sum.fill(0.0);
@@ -172,7 +170,7 @@ impl Coarsening {
                         }
                     }
                 } else {
-                    for (x, s) in row.iter_mut().zip(&sum) {
+                    for (x, s) in row.iter_mut().zip(sum.iter()) {
                         *x += s;
                     }
                 }

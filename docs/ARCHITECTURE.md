@@ -52,6 +52,9 @@ processors 21 threads took 1.4 times as long as 10. Then the present number and 
 extra work, because the result does not depend on the number of threads. Threads that are not in use sleep in the pool. The time that the core
 waits for the graphics card is left out.
 
+**No memory is taken in inner loops.** In WebAssembly all threads share one lock for it, so a buffer per row of nodes made the threads wait for each other:
+the density filter was no faster with 4 threads than with 1. `Layout::node_rows_with` gives each block of rows one buffer.
+
 One nightly toolchain is pinned for all builds (`core/rust-toolchain.toml`), because the threaded build needs `build-std` and the kernels
 need `portable_simd`.
 
@@ -104,6 +107,11 @@ at the start.
 
 - A load that hangs on void, because the design has come apart, can take more iterations than with one step (120 and 95 in one case).
 - The graphics card does the same.
+
+**The density filter** (`grid/filter.rs`) solves its equation three times per iteration, with conjugate gradients and a multigrid cycle. Its product goes
+through the grid in planes of nodes, so that neighboring cells share the sums along the axes. Beam 3D by half (82,944 cells), Chromium in the cloud, 4
+threads: 127 ms per iteration before, 51 ms now with that and without the lock described under "Threads"; the whole iteration 356 ms and 252 ms.
+Parts that leave most of their grid empty gain less: measured natively with 4 threads, a hollow box with walls of 3 cells took a fifth less time.
 
 **A single layer of cells** (`grid/plane.rs`, `mesh/sheet.rs`, `fronts.rs`) is what a plane problem is. Both planes of nodes then move alike along x and y and
 opposite along z, so one of them stands for both, with two or three unknowns per node.
