@@ -3,6 +3,7 @@
 use super::on_mesh::{OwnMesh, nodes_of, starts};
 use super::zone::closest;
 use super::{BEYOND, MOST_CELLS};
+use crate::memory::room_for;
 use crate::mesh::{measure, sides};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
@@ -13,8 +14,11 @@ use topo_core::math;
 
 /// Edge of a cell of the grid, as a share of the mean distance between the nodes of the mesh. Measured.
 const FINER: f64 = 0.4;
-/// Each takes 16 bytes here and 9 in the page.
-const MOST_NODES: usize = 2_000_000;
+/// Up to here struts of a cell and a half stay in one piece, from 0.7 on they break.
+const FINE_ENOUGH: f64 = 0.6;
+const MANY_NODES: usize = 2_000_000;
+/// More than [`MANY_NODES`], in each direction, for a thin part in a large box whose cells would not be fine enough.
+const MORE: usize = 2;
 
 pub fn sampling_grid(surface: &Surface, volume: &Volume) -> Result<Grid, JobError> {
     // Two layers at least: the page takes a single one for a plane problem.
@@ -45,10 +49,20 @@ fn grid_for(
     if !(share.is_finite() && share > 0.0) {
         return bad("the mesh has no volume");
     }
-    let mut edges = scale(edges(extent[2], share), FINER);
+    let distance = edges(extent[2], share);
     let count = |edges: Vec3| -> Vec3 { std::array::from_fn(|d| (extent[d] / edges[d] - BEYOND).ceil().max(least)) };
-    while count(edges).iter().map(|n| n + 1.0).product::<f64>() > MOST_NODES as f64 {
+    let nodes = |cells: Vec3| cells.iter().map(|n| n + 1.0).product::<f64>();
+    let mut edges = scale(distance, FINER);
+    while nodes(count(edges)) > MANY_NODES as f64 {
         edges = scale(edges, 1.02);
+        if edges[0] > FINE_ENOUGH * distance[0] {
+            edges = scale(distance, FINE_ENOUGH);
+            let layers = count(edges).iter().filter(|n| **n > 1.0).count() as u32;
+            while nodes(count(edges)) > (MANY_NODES * MORE.pow(layers)) as f64 {
+                edges = scale(edges, 1.02);
+            }
+            break;
+        }
     }
     let cells = count(edges);
     let size = edges.map(|edge| if edge.is_finite() { edge } else { extent[2] });
@@ -79,8 +93,42 @@ const NOWHERE: Place = Place {
     weights: [0.0; 3],
 };
 
+/// A value for each node of the grid. Rows of them in which none differs from `rest` take no memory: most of them, for a
+/// thin part in a large box.
+struct Rows<T> {
+    rows: Vec<Vec<T>>,
+    rest: T,
+}
+
+impl<T: Copy> Rows<T> {
+    const LENGTH: usize = 64;
+
+    fn new(rest: T, count: usize) -> Result<Self, JobError> {
+        let count = count.div_ceil(Self::LENGTH);
+        let mut rows = room_for(count)?;
+        rows.resize_with(count, Vec::new);
+        Ok(Self { rows, rest })
+    }
+
+    fn get(&self, node: usize) -> T {
+        let row = &self.rows[node / Self::LENGTH];
+        row.get(node % Self::LENGTH).copied().unwrap_or(self.rest)
+    }
+
+    fn set(&mut self, node: usize, value: T) -> Result<(), JobError> {
+        let row = &mut self.rows[node / Self::LENGTH];
+        if row.is_empty() {
+            *row = try_vec(self.rest, Self::LENGTH)?;
+        }
+        row[node % Self::LENGTH] = value;
+        Ok(())
+    }
+}
+
 pub struct Sampling {
-    places: Vec<Place>,
+    places: Rows<Place>,
+    /// All nodes of the grid.
+    shown: usize,
     kinds: Vec<CellKind>,
     nodes: Vec<u32>,
     start: Vec<u32>,
@@ -238,7 +286,8 @@ pub fn mesh_size(mesh: &Mesh) -> Result<(usize, f64), JobError> {
 
 impl Sampling {
     /// Nodes of the grid inside of the mesh take the density there. Those outside, but at a cell of the grid that the
-    /// part reaches into, take that of the nearest place on the surface, so the density is right up to the surface.
+    /// part reaches into, take that of the nearest place on the surface, so the density is right up to the surface. In a
+    /// grid of many nodes also a grid with cells up to [`MORE`] times as large can read it off there.
     pub fn new(surface: &Surface, volume: Volume, grid: &Grid, cx: &Context<'_>) -> Result<Self, JobError> {
         cx.check_cancelled()?;
         grid.check()?;
@@ -251,10 +300,13 @@ impl Sampling {
             return bad("the mesh has too many cells");
         }
         let pieces = pieces();
-        let mut places = try_vec(NOWHERE, grid.node_count())?;
+        let shown = grid.node_count();
+        let mut places = Rows::new(NOWHERE, shown)?;
+        let mut full = Ok(());
         for (cell, kind) in mesh.kinds.iter().enumerate() {
             if cell % 1024 == 0 {
                 cx.check_cancelled()?;
+                std::mem::replace(&mut full, Ok(()))?;
             }
             let nodes = own.cell(cell);
             let mut corners = [[0.0; 3]; 8];
@@ -271,14 +323,15 @@ impl Sampling {
                     cx,
                     &|center, half| tetrahedron.may_reach(center, half),
                     &mut |node, p| {
-                        if places[node].from != NOWHERE.from {
+                        if places.get(node).from != NOWHERE.from || full.is_err() {
                             return;
                         }
                         if let Some(weights) = tetrahedron.inside(p) {
-                            places[node] = Place {
+                            let place = Place {
                                 from: (cell as u32) << PIECES | i as u32,
                                 weights: weights.map(|w| w as f32),
                             };
+                            full = places.set(node, place);
                         }
                     },
                 )?;
@@ -286,12 +339,14 @@ impl Sampling {
         }
 
         // From a corner of a cell of the grid to anywhere in it.
-        let reach = length(grid.size) * (1.0 + 1e-6);
-        let mut nearest = try_vec(f64::INFINITY, places.len())?;
+        let far = if shown > MANY_NODES { MORE as f64 + 1.0 } else { 1.0 };
+        let reach = length([0, 1, 2].map(|d| grid.size[d] * if grid.cells[d] > 1 { far } else { 1.0 })) * (1.0 + 1e-6);
+        let mut nearest = Rows::new(f64::INFINITY, shown)?;
         let mut triangles = try_vec([0; 3], surface.triangles.len())?;
         for (t, nodes) in triangles.iter_mut().enumerate() {
             if t % 1024 == 0 {
                 cx.check_cancelled()?;
+                std::mem::replace(&mut full, Ok(()))?;
             }
             *nodes = own.triangle(t);
             let corners = surface.triangles[t].map(|p| surface.points[p as usize]);
@@ -300,26 +355,27 @@ impl Sampling {
                 cx,
                 &|center, half| closest(center, corners).0 <= reach + length(half),
                 &mut |node, p| {
-                    let place = &mut places[node];
-                    if place.from < OUTSIDE {
+                    if places.get(node).from < OUTSIDE || full.is_err() {
                         return;
                     }
                     let (distance, weights) = closest(p, corners);
-                    if distance <= reach && distance < nearest[node] {
-                        nearest[node] = distance;
-                        *place = Place {
+                    if distance <= reach && distance < nearest.get(node) {
+                        let place = Place {
                             from: OUTSIDE | t as u32,
                             weights: weights.map(|w| w as f32),
                         };
+                        full = nearest.set(node, distance).and_then(|()| places.set(node, place));
                     }
                 },
             )?;
         }
+        full?;
         let start = own.start;
         let count = mesh.points.len();
         let Mesh { kinds, nodes, .. } = volume.mesh;
         Ok(Self {
             places,
+            shown,
             kinds,
             nodes,
             start,
@@ -330,32 +386,37 @@ impl Sampling {
     }
 
     pub fn len(&self) -> usize {
-        self.places.len()
+        self.shown
     }
 
     pub fn is_empty(&self) -> bool {
-        self.places.is_empty()
+        self.shown == 0
     }
 
     /// From `N` values per node of the mesh to as many per node of the grid, 0 where the part does not reach.
     pub fn read<const N: usize>(&self, values: &[[f64; N]], to: &mut [[f32; N]]) {
-        assert!(values.len() == self.count && to.len() == self.places.len());
-        for (to, Place { from, weights }) in to.iter_mut().zip(&self.places) {
-            let [u, v, w] = weights.map(f64::from);
-            *to = if *from == NOWHERE.from {
-                [0.0; N]
-            } else if *from >= OUTSIDE {
-                let [a, b, c] = self.triangles[(from - OUTSIDE) as usize].map(|n| values[n as usize]);
-                std::array::from_fn(|i| (u * a[i] + v * b[i] + w * c[i]) as f32)
-            } else {
-                let cell = (from >> PIECES) as usize;
-                let nodes = nodes_of(&self.nodes, &self.start, cell);
-                let at = |c: usize| values[nodes[c] as usize];
-                let middle = mean((0..nodes.len()).map(at));
-                let piece = self.pieces[self.kinds[cell] as usize][(from & ((1 << PIECES) - 1)) as usize];
-                let [a, b, c, d] = ends(piece, middle, at);
-                std::array::from_fn(|i| (a[i] + u * (b[i] - a[i]) + v * (c[i] - a[i]) + w * (d[i] - a[i])) as f32)
-            };
+        assert!(values.len() == self.count && to.len() == self.shown);
+        for (to, row) in to.chunks_mut(Rows::<Place>::LENGTH).zip(&self.places.rows) {
+            to.fill([0.0; N]);
+            for (to, place) in to.iter_mut().zip(row).filter(|(_, place)| place.from != NOWHERE.from) {
+                *to = self.value(place, values);
+            }
+        }
+    }
+
+    fn value<const N: usize>(&self, Place { from, weights }: &Place, values: &[[f64; N]]) -> [f32; N] {
+        let [u, v, w] = weights.map(f64::from);
+        if *from >= OUTSIDE {
+            let [a, b, c] = self.triangles[(from - OUTSIDE) as usize].map(|n| values[n as usize]);
+            std::array::from_fn(|i| (u * a[i] + v * b[i] + w * c[i]) as f32)
+        } else {
+            let cell = (from >> PIECES) as usize;
+            let nodes = nodes_of(&self.nodes, &self.start, cell);
+            let at = |c: usize| values[nodes[c] as usize];
+            let middle = mean((0..nodes.len()).map(at));
+            let piece = self.pieces[self.kinds[cell] as usize][(from & ((1 << PIECES) - 1)) as usize];
+            let [a, b, c, d] = ends(piece, middle, at);
+            std::array::from_fn(|i| (a[i] + u * (b[i] - a[i]) + v * (c[i] - a[i]) + w * (d[i] - a[i])) as f32)
         }
     }
 }

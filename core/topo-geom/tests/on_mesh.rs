@@ -12,7 +12,9 @@ use topo_core::opt::{Optimization, State};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Material, Parameters, Problem, Zone};
 use topo_core::symmetry::Turn;
-use topo_geom::place::{Body, FaceCondition, Per, Sampling, images, mesh_size, place_on_mesh, sampling_grid};
+use topo_geom::place::{
+    Body, FaceCondition, Per, Sampling, images, mesh_size, place_on_mesh, sampling_grid, sampling_layer,
+};
 use topo_geom::{Part, Surface, Volume};
 
 const STEEL: Material = Material {
@@ -727,10 +729,10 @@ fn the_grid_stays_small_in_a_large_box() {
     });
     let part = only(file, |c| c == 0 || c == 4);
     let grid = sampling_grid(&part.surface, volume(&part)).unwrap();
-    assert!((1_800_000..=2_000_000).contains(&grid.node_count()));
+    assert!((14_000_000..=16_000_000).contains(&grid.node_count()));
     let shown = read(&part, &grid, &vec![1.0; volume(&part).mesh.points.len()]);
-    // One wherever a cell of the grid reaches into a cube, which is at most one of its diagonals away.
-    let far = grid.size[0] * 3f64.sqrt() * 1.001;
+    // One up to three diagonals of a cell of the grid away from a cube.
+    let far = 3.0 * grid.size[0] * 3f64.sqrt() * 1.001;
     for ((_, p), value) in nodes_of(&grid).zip(&shown) {
         let to_cube = |corner: [f64; 3]| {
             let beyond = |d: usize| (corner[d] - p[d]).max(p[d] - corner[d] - 1.0).max(0.0);
@@ -738,6 +740,37 @@ fn the_grid_stays_small_in_a_large_box() {
         };
         let away = to_cube([0.0; 3]).min(to_cube([104.0, 100.0, 100.0]));
         assert!(*value == if away <= far { 1.0 } else { 0.0 } || (away - far).abs() < 0.01 * far);
+    }
+}
+
+/// A thin rod across a large box, in space and in a plane: the grid is finer than the mesh in any unit.
+#[test]
+fn a_thin_part_is_shown_as_fine_as_it_is_computed() {
+    for (long, layers) in [(160, 4), (1500, 1)] {
+        let cells = [1e-3, 1.0, 1e3].map(|unit| {
+            let file = bricks([long, 4, layers], Cut::Hexahedra, false, |[x, y, z]| {
+                let (a, b) = ((long as f64 * x) / 2f64.sqrt(), (4.0 * y) / 2f64.sqrt());
+                let up = if layers > 1 { long as f64 * x / 2f64.sqrt() } else { 0.0 };
+                [a - b, a + b, up + layers as f64 * z].map(|p| p * unit)
+            });
+            let part = open("a.vtk", &file).unwrap();
+            let grid = if layers > 1 {
+                sampling_grid(&part.surface, volume(&part)).unwrap()
+            } else {
+                sampling_layer(&part.surface, volume(&part)).unwrap()
+            };
+            let (nodes, size) = mesh_size(&volume(&part).mesh).unwrap();
+            let share = size / nodes as f64;
+            let distance = if layers > 1 {
+                share.cbrt()
+            } else {
+                (2.0 * share / unit).sqrt()
+            };
+            assert!(grid.size[0] < 0.601 * distance, "{} {distance}", grid.size[0]);
+            assert!(grid.node_count() > 2_000_000);
+            grid.cells
+        });
+        assert!(cells.iter().all(|c| *c == cells[1]), "{cells:?}");
     }
 }
 
