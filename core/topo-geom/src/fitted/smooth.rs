@@ -25,6 +25,8 @@ const GOOD_ENOUGH: f64 = 0.12;
 const FIRM: usize = 6;
 /// Turn in which a mesh that has to be close to the part is given up if it is not: later ones rarely get there.
 const LAST_CHANCE: usize = 8;
+/// Cells between a point that has to move and those that stay where they are. With 3 to 12 the meshes are as good.
+const DEPTH: usize = 6;
 /// How much the volume of a cell counts against its shape.
 const VOLUME: f64 = 0.03;
 /// Cells to one part of the work; the sums of the parts are added in order.
@@ -44,7 +46,7 @@ struct Energy<'a> {
     uses: Vec<u32>,
     first_use: Vec<u32>,
     pulls: Vec<Pull>,
-    /// Points on mirror planes, with the direction in which they stay where they are
+    /// Points on mirror planes and at the rim of what moves, with the direction in which they stay where they are
     held: Vec<(u32, usize)>,
     epsilon: f64,
 }
@@ -272,6 +274,80 @@ fn follows(
     Ok(is_close(&own, part, near, &|_| false, cx)? && is_close(part, &own, near, &beyond, cx)?)
 }
 
+/// What takes part in the smoothing: the cells with a point that may move.
+struct Moving {
+    /// Number of each point in the whole mesh
+    points: Vec<u32>,
+    cells: Vec<[u32; 8]>,
+    sides: Sides,
+}
+
+impl Moving {
+    fn new(moves: &[bool], cells: &[[u32; 8]], sides: &Sides) -> Self {
+        let any = |corners: &[u32]| corners.iter().any(|p| moves[*p as usize]);
+        let cells: Vec<[u32; 8]> = cells.iter().filter(|c| any(*c)).copied().collect();
+        let mut points: Vec<u32> = cells.as_flattened().to_vec();
+        points.sort_unstable();
+        points.dedup();
+        let mut number = vec![u32::MAX; moves.len()];
+        (0..).zip(&points).for_each(|(n, p)| number[*p as usize] = n);
+        let (corners, faces) = sides
+            .corners
+            .iter()
+            .zip(&sides.faces)
+            .filter(|(corners, _)| any(*corners))
+            .map(|(corners, face)| (corners.map(|p| number[p as usize]), *face))
+            .unzip();
+        Self {
+            cells: cells.iter().map(|c| c.map(|p| number[p as usize])).collect(),
+            points,
+            sides: Sides { corners, faces },
+        }
+    }
+}
+
+/// The points that may move: those up to [`DEPTH`] cells from one that has to, off its face or at a cell that is not nearly
+/// a cube.
+fn moving(
+    points: &[Vec3],
+    cells: &[[u32; 8]],
+    sides: &Sides,
+    skin: &Skin<'_>,
+    size: f64,
+    cx: &Context<'_>,
+) -> Vec<bool> {
+    /// In cells, and for the corners of a box as a share
+    const NEARLY: f64 = 1e-3;
+    /// The longest edge of a cell to the shortest. A layer on a flat face starts as two rows of 0.6 and 0.4.
+    const EVEN: f64 = 1.2;
+    let is_even = |cell: &[u32; 8]| {
+        let ends = (0..8).flat_map(|i| EDGES[i].map(|j| (cell[i], cell[j])));
+        let (short, long) = ends
+            .map(|(a, b)| length(sub(points[a as usize], points[b as usize])))
+            .fold((f64::INFINITY, 0.0), |(short, long): (f64, f64), x| {
+                (short.min(x), long.max(x))
+            });
+        long <= EVEN * short
+    };
+    let mut moves = vec![false; points.len()];
+    for pull in pulls(points, sides, skin, size, cx) {
+        moves[pull.point as usize] |= (dot(points[pull.point as usize], pull.normal) - pull.at).abs() > NEARLY;
+    }
+    for cell in cells
+        .iter()
+        .filter(|c| upright_quality(points, c) < 1.0 - NEARLY || !is_even(c))
+    {
+        cell.iter().for_each(|p| moves[*p as usize] = true);
+    }
+    for _ in 0..DEPTH {
+        let before = moves.clone();
+        for cell in cells.iter().filter(|c| c.iter().any(|p| before[*p as usize])) {
+            cell.iter().for_each(|p| moves[*p as usize] = true);
+        }
+    }
+    moves
+}
+
 /// `size` is that of the cells that the part should get. Points at the places in `mirrors` along x, y and z stay there.
 /// The mesh has to lie along `close`, if any: bad cells leave their faces in the last turns, so it stays as it was when it
 /// last did.
@@ -284,17 +360,20 @@ pub fn smooth(
     size: f64,
     cx: &Context<'_>,
 ) -> Result<(), JobError> {
-    let count = made.points.len();
-    let mut points: Vec<Vec3> = made.points.iter().map(|p| scale(*p, 1.0 / size)).collect();
+    let all: Vec<Vec3> = made.points.iter().map(|p| scale(*p, 1.0 / size)).collect();
+    let moves = moving(&all, &made.cells, sides, skin, size, cx);
+    let part = Moving::new(&moves, &made.cells, sides);
+    let count = part.points.len();
+    let mut points: Vec<Vec3> = part.points.iter().map(|p| all[*p as usize]).collect();
     let mut first_use = vec![0u32; count + 1];
-    made.cells
+    part.cells
         .as_flattened()
         .iter()
         .for_each(|p| first_use[*p as usize + 1] += 1);
     (0..count).for_each(|p| first_use[p + 1] += first_use[p]);
-    let mut uses = vec![0; made.cells.len() * 8];
+    let mut uses = vec![0; part.cells.len() * 8];
     let mut free = first_use.clone();
-    for (u, p) in made.cells.as_flattened().iter().enumerate() {
+    for (u, p) in part.cells.as_flattened().iter().enumerate() {
         uses[free[*p as usize] as usize] = u as u32;
         free[*p as usize] += 1;
     }
@@ -307,8 +386,13 @@ pub fn smooth(
             }
         }
     }
+    for (n, p) in (0..).zip(&part.points) {
+        if !moves[*p as usize] {
+            held.extend([(n, 0), (n, 1), (n, 2)]);
+        }
+    }
     let mut energy = Energy {
-        cells: &made.cells,
+        cells: &part.cells,
         uses,
         first_use,
         pulls: vec![],
@@ -319,9 +403,17 @@ pub fn smooth(
     let mut weight = 5.0;
     // Meshes without a bad cell, the last one at the end.
     let mut good: Vec<Vec<Vec3>> = vec![];
+    let moved = |points: &[Vec3]| {
+        let mut all = all.clone();
+        part.points
+            .iter()
+            .zip(points)
+            .for_each(|(p, at)| all[*p as usize] = *at);
+        all
+    };
     let last_close = |good: &[Vec<Vec3>], part: &Surface| {
         for (n, points) in good.iter().enumerate().rev() {
-            if follows(points, sides, part, mirrors, size, cx)? {
+            if follows(&moved(points), sides, part, mirrors, size, cx)? {
                 return Ok(Some(n));
             }
         }
@@ -331,18 +423,18 @@ pub fn smooth(
         if turn >= FIRM {
             let mut worst = 1.0f64;
             let mut bad = vec![false; count];
-            for cell in &made.cells {
+            for cell in &part.cells {
                 let q = upright_quality(&points, cell);
                 worst = worst.min(q);
                 if q < BAD {
                     cell.iter().for_each(|p| bad[*p as usize] = true);
                 }
             }
-            if let Some(part) = close {
+            if let Some(surface) = close {
                 if worst > WORST {
                     good.push(points.clone());
                 }
-                if turn == LAST_CHANCE && last_close(&good, part)?.is_none() {
+                if turn == LAST_CHANCE && last_close(&good, surface)?.is_none() {
                     return Err(JobError::BadInput(OFF.into()));
                 }
             }
@@ -351,13 +443,13 @@ pub fn smooth(
             }
             (0..count).filter(|p| bad[*p]).for_each(|p| share[p] *= 0.1);
         }
-        energy.pulls = pulls(&points, sides, skin, size, cx);
+        energy.pulls = pulls(&points, &part.sides, skin, size, cx);
         energy
             .pulls
             .iter_mut()
             .for_each(|p| p.weight = weight * share[p.point as usize]);
         weight = f64::min(2.5 * weight, 5000.0);
-        let least = made.cells.iter().flat_map(|cell| {
+        let least = part.cells.iter().flat_map(|cell| {
             let at = cell.map(|p| points[p as usize]);
             (0..8).map(move |i| {
                 let [a, b, c] = EDGES[i].map(|j| sub(at[j], at[i]));
@@ -368,12 +460,12 @@ pub fn smooth(
         energy.epsilon = (1e-6 + 0.04 * least.min(0.0) * least.min(0.0)).sqrt();
         energy.lower(&mut points, cx)?;
     }
-    if let Some(part) = close
-        && let Some(n) = last_close(&good, part)?
+    if let Some(surface) = close
+        && let Some(n) = last_close(&good, surface)?
     {
         points = good.swap_remove(n);
     }
-    made.points = points.iter().map(|p| scale(*p, size)).collect();
+    made.points = moved(&points).iter().map(|p| scale(*p, size)).collect();
     Ok(())
 }
 
