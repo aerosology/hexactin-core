@@ -3,20 +3,22 @@
 
 mod bolted;
 
-use crate::fitted::{Fitted, closely_fitted};
+use crate::fitted::{Fitted, closely_fitted, is_nearly_mirrored};
 use crate::memory::room_for;
 use crate::place::tree::Tree;
 use crate::place::zone::closest;
-use crate::place::{Acts, Effect, FaceCondition, Sampling, Solved, place_on_mesh};
+use crate::place::{Acts, Effect, FaceCondition, Sampling, Solved, mirrored_loads, place_on_mesh};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use crate::{Format, Part, Surface, Volume, surface};
 use bolted::Bolted;
 use std::cell::Cell;
-use topo_core::discretization::Grid;
+use topo_core::discretization::{Grid, Mesh};
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
+use topo_core::mesh::{Folded, Match, turns_of};
 use topo_core::opt::{Optimization, Solid, State};
 use topo_core::problem::{Material, Parameters};
+use topo_core::symmetry::{Image, Loads, Turn};
 
 /// From one size of cells to the next where the surface of a result needs smaller ones.
 const SMALLER: f64 = 0.93;
@@ -26,7 +28,7 @@ const APART: usize = 5;
 const MORE: usize = 2;
 /// Sizes to try for one mesh.
 const TRIES: usize = 9;
-/// A mesh of that many takes about a minute, refused ones as well.
+/// So many computed ones take about a minute, refused meshes as well.
 const MOST_CELLS: f64 = 1.5e5;
 /// How far the result may be from the faces of the part it was cut with, as a share of the part.
 const ON_FACE: f64 = 1e-4;
@@ -78,6 +80,8 @@ struct Placed {
     /// Of its size
     number: usize,
     fitted: Fitted,
+    /// If a share of the mesh is enough
+    folded: Option<Folded>,
     job: Optimization,
     acts: Acts,
     /// Which conditions act on the result.
@@ -98,9 +102,13 @@ pub struct Recalculation {
     holes: Vec<Vec<Bolted>>,
     /// For each triangle of the result the one of the part it lies on.
     of_part: Vec<Option<u32>>,
+    /// The planes normal to x, y and z that the part, its conditions and the result share, with what mirroring makes of the loads.
+    mirrors: [Option<(f64, Loads)>; 3],
     material: Material,
     size: f64,
     grid: Grid,
+    /// How often a mesh has what is computed of it: what the mirrors promise, then what the mesh before had.
+    copies: usize,
     /// Number of the first size to try for the mesh in work.
     first: usize,
     stage: Stage,
@@ -120,6 +128,7 @@ fn found_on(result: &Surface, part: &Surface, cx: &Context<'_>) -> Result<Vec<Op
     };
     let (min, max) = bounds(&part.points);
     let extent = (0..3).fold(0.0f64, |m, d| m.max(max[d] - min[d]));
+    let near = ON_FACE * extent;
     let mut all = room_for(result.triangles.len())?;
     for t in 0..result.triangles.len() {
         if t % 4096 == 0 {
@@ -127,13 +136,14 @@ fn found_on(result: &Surface, part: &Surface, cx: &Context<'_>) -> Result<Vec<Op
         }
         let own = corners(result, t);
         let middle = scale(own.into_iter().fold([0.0; 3], add), 1.0 / 3.0);
-        let nearest = Cell::new((ON_FACE * extent, None));
+        let nearest = Cell::new((near, None));
         tree.nearest(middle, &|other| {
             let there = corners(part, other as usize);
             let (off, _) = closest(middle, there);
             // Only the nearest one with the same direction counts: beside an edge others are as near.
             if dot(normal(own), normal(there)) < ALONG {
-                return f64::INFINITY;
+                // Ends the search where all else is too far away as well.
+                return off.max(near);
             }
             if off < nearest.get().0 {
                 nearest.set((off, Some(other)));
@@ -166,23 +176,31 @@ fn is_force(condition: &FaceCondition) -> bool {
     }
 }
 
-struct Whole<'a>(&'a Solid);
+/// By the numbers of the whole mesh
+struct Whole<'a> {
+    solid: &'a Solid,
+    folded: Option<&'a Folded>,
+}
 
 impl Solved for Whole<'_> {
     fn density(&self, node: usize) -> f64 {
-        self.0.density[node]
+        let density = &self.solid.density;
+        self.folded
+            .map_or_else(|| density[node], |f| f.density_at(density, node))
     }
 
     fn displacement(&self, node: usize) -> Vec3 {
-        self.0.displacement.as_chunks::<3>().0[node]
+        let u = self.solid.displacement.as_chunks::<3>().0;
+        self.folded.map_or_else(|| u[node], |f| f.displacement_at(u, node))
     }
 
     fn answer(&self, node: usize) -> Vec3 {
-        self.0.answer.as_chunks::<3>().0[node]
+        let answer = self.solid.answer.as_chunks::<3>().0;
+        self.folded.map_or_else(|| answer[node], |f| f.answer_at(answer, node))
     }
 
     fn cell(&self, cell: usize) -> (usize, bool) {
-        (cell, true)
+        self.folded.map_or((cell, true), |f| f.computed_cell(cell))
     }
 }
 
@@ -235,6 +253,16 @@ impl Recalculation {
         for condition in &conditions {
             holes.push(Bolted::find(part, &result, &of_part, condition, cx)?);
         }
+        let (min, max) = bounds(&part.points);
+        let mut mirrors = [None; 3];
+        for (d, loads) in mirrored_loads(part, &conditions, cx)?.into_iter().enumerate() {
+            let at = 0.5 * (min[d] + max[d]);
+            if let Some(loads) = loads
+                && is_nearly_mirrored(&result, d, at, size, cx)?
+            {
+                mirrors[d] = Some((at, loads));
+            }
+        }
         Ok(Self {
             result: Part {
                 format: Format::Stl,
@@ -248,9 +276,11 @@ impl Recalculation {
             conditions,
             holes,
             of_part,
+            mirrors,
             material,
             size,
             grid,
+            copies: 1 << mirrors.iter().flatten().count(),
             first: 0,
             stage: Stage::Fit(0),
             done: None,
@@ -337,6 +367,27 @@ impl Recalculation {
         Ok(surface)
     }
 
+    /// The share of the mesh that is enough, if any.
+    fn folded(&self, mesh: &Mesh, cx: &Context<'_>) -> Result<Option<Folded>, JobError> {
+        let images = (0..3).filter_map(|d| {
+            self.mirrors[d].map(|(_, loads)| Image {
+                turn: Turn::mirror(d),
+                loads: Some(loads),
+            })
+        });
+        let mut images: Vec<Image> = images.collect();
+        if !images.is_empty() {
+            let turns: Vec<Turn> = images.iter().map(|image| image.turn).collect();
+            // Where the mesh could not end at a plane, it is made in one piece.
+            let mut found = turns_of(mesh, &turns, cx)?.into_iter();
+            images.retain(|_| found.next() == Some(Match::Divided));
+        }
+        if images.is_empty() {
+            return Ok(None);
+        }
+        Folded::new(mesh, &images, cx).map(Some)
+    }
+
     fn place(
         &self,
         fitted: Fitted,
@@ -348,7 +399,8 @@ impl Recalculation {
         let Some(volume) = &fitted.part.volume else {
             return bad("the mesh is missing");
         };
-        let (problem, acts) = place_on_mesh(surface, volume, self.material, &on.conditions, None, cx)?;
+        let mut folded = self.folded(&volume.mesh, cx)?;
+        let (problem, acts) = place_on_mesh(surface, volume, self.material, &on.conditions, folded.as_ref(), cx)?;
         let parameters = Parameters {
             volume_fraction: 1.0,
             penalty: 1.0,
@@ -365,20 +417,28 @@ impl Recalculation {
             bending_modes: true,
         };
         let solid = State {
-            design: try_vec(1.0, volume.mesh.kinds.len())?,
+            design: try_vec(1.0, folded.as_ref().map_or(&volume.mesh, |f| &f.mesh).kinds.len())?,
             iterations: 0,
             beta: 1.0,
             contact: vec![],
             asymptotes: vec![],
             finished: 1.0,
         };
-        let mut job = Optimization::on_mesh(&volume.mesh, problem, parameters, Some(solid))?;
+        let mut job = match &mut folded {
+            Some(folded) => {
+                let job = Optimization::on_folded_mesh(&volume.mesh, folded, problem, parameters, Some(solid))?;
+                folded.mesh = Mesh::default(); // the job has its own
+                job
+            }
+            None => Optimization::on_mesh(&volume.mesh, problem, parameters, Some(solid))?,
+        };
         // It only searches what bolts push on: `solid` solves.
         job.set_max_iterations(0);
         Ok(Placed {
             number,
             job,
             fitted,
+            folded,
             acts,
             acting: on.acting,
         })
@@ -389,6 +449,7 @@ impl Recalculation {
         let Placed {
             number,
             fitted,
+            folded,
             mut job,
             acts,
             acting,
@@ -396,9 +457,11 @@ impl Recalculation {
         let Some(solid) = job.solid(cx, LEVEL, 0)? else {
             return bad("the result does not carry the load");
         };
-        let mut of_others = acts
-            .effects(&Whole(&solid), LEVEL, &job.state().contact, 0)?
-            .into_iter();
+        let whole = Whole {
+            solid: &solid,
+            folded: folded.as_ref(),
+        };
+        let mut of_others = acts.effects(&whole, LEVEL, &job.state().contact, 0)?.into_iter();
         let effects = acting.into_iter().map(|acts| {
             let effect = if acts { of_others.next() } else { None };
             effect.unwrap_or(Effect::None)
@@ -412,9 +475,21 @@ impl Recalculation {
         else {
             return bad("the mesh is missing");
         };
-        let moved = solid.displacement.as_chunks::<3>().0;
+        let Solid {
+            mut stress,
+            mut displacement,
+            ..
+        } = solid;
+        self.copies = 1;
+        if let Some(folded) = folded {
+            stress = folded.unfold(stress.as_chunks::<1>().0)?.into_flattened();
+            displacement = folded.unfold(displacement.as_chunks::<3>().0)?.into_flattened();
+            self.copies = folded.copies();
+        }
+        let (stress_at_nodes, moved_at_nodes) = (stress, displacement);
+        let moved = moved_at_nodes.as_chunks::<3>().0;
         let nodes = volume.node_of_point.iter().map(|n| *n as usize);
-        let stress = nodes.clone().map(|n| solid.stress[n]).collect();
+        let stress = nodes.clone().map(|n| stress_at_nodes[n]).collect();
         let larger = match self.done.take() {
             Some(before) => {
                 let there = read_off(&before.surface, &before.stress, &surface.points, cx)?;
@@ -427,15 +502,15 @@ impl Recalculation {
         let mut in_grid = try_vec(0.0, self.grid.node_count())?;
         let mut moved_in_grid = try_vec([0.0; 3], self.grid.node_count())?;
         let sampling = Sampling::new(&surface, volume.clone(), &self.grid, cx)?;
-        sampling.read(solid.stress.as_chunks::<1>().0, in_grid.as_chunks_mut::<1>().0);
+        sampling.read(stress_at_nodes.as_chunks::<1>().0, in_grid.as_chunks_mut::<1>().0);
         sampling.read(moved, &mut moved_in_grid);
         self.done = Some(Recalculated {
             displacement,
             surface,
             stress,
             volume,
-            stress_at_nodes: solid.stress,
-            moved_at_nodes: solid.displacement,
+            stress_at_nodes,
+            moved_at_nodes,
             in_grid,
             moved_in_grid,
             values: Values {
@@ -460,11 +535,12 @@ impl Job for Recalculation {
                     // Of all its cells; those at the surface are smaller than `size`.
                     Some(before.values.cells as f64 * before.values.size.powi(3))
                 });
-                let too_many = volume.unwrap_or(0.0) > MOST_CELLS * size.powi(3);
+                let planes = self.mirrors.map(|m| Some(m?.0));
+                let too_many = volume.unwrap_or(0.0) > MOST_CELLS * self.copies as f64 * size.powi(3);
                 let refused = if too_many {
                     JobError::BadInput("the surface of the result needs more cells than fit here".into())
                 } else {
-                    match closely_fitted(&self.result, size, cx) {
+                    match closely_fitted(&self.result, size, planes, cx) {
                         Ok(fitted) if self.is_new(&fitted) => {
                             self.stage = Stage::Place(number, Box::new(fitted));
                             return Ok(Status::Running);

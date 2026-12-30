@@ -4,7 +4,7 @@
 //! turned back (Garanzha, Kaporin, Kudryavtseva, Protais, Ray, Sokolov: Foldover-free maps in 50 lines of code, 2021).
 
 use super::skin::{Question, Skin};
-use super::{Cells, EDGES, OFF, Sides, WORST, is_close, normalized, upright_quality};
+use super::{CLOSE, Cells, EDGES, OFF, Sides, WORST, is_close, normalized, upright_quality};
 use crate::Surface;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use std::simd::num::SimdFloat;
@@ -268,7 +268,8 @@ fn follows(
             })
         })
     };
-    Ok(is_close(&own, part, size, &|_| false, cx)? && is_close(part, &own, size, &beyond, cx)?)
+    let near = CLOSE.map(|x| x * size);
+    Ok(is_close(&own, part, near, &|_| false, cx)? && is_close(part, &own, near, &beyond, cx)?)
 }
 
 /// `size` is that of the cells that the part should get. Points at the places in `mirrors` along x, y and z stay there.

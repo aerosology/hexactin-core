@@ -108,6 +108,25 @@ pub fn images(
     chosen.iter().map(image).collect()
 }
 
+/// For the planes normal to x, y and z through the middle of the part: what mirroring makes of the loads if the part and
+/// its supports fall onto themselves.
+pub(crate) fn mirrored_loads(
+    surface: &Surface,
+    conditions: &[FaceCondition],
+    cx: &Context<'_>,
+) -> Result<[Option<Kind>; 3], JobError> {
+    let shape = Shape::new(surface, cx)?;
+    let loads = Loads::new(surface, &shape, conditions, &[], cx)?;
+    let part = Pieces::new(&shape, None, cx)?;
+    let mut all = [None; 3];
+    for (axis, own) in all.iter_mut().enumerate() {
+        if part.falls_onto(&part, Turn::mirror(axis), cx)? {
+            *own = loads.after(Turn::mirror(axis), cx)?;
+        }
+    }
+    Ok(all)
+}
+
 /// What the solver may make of the chosen turns: mirrorings that keep or reverse the loads halve the grid.
 pub fn symmetry(
     surface: &Surface,

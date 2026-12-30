@@ -229,7 +229,7 @@ over them, weighted as the load is spread; a support, spring or bolt holds the p
   forces and moments balance the loads within the tolerance of the solver.
 - Where two conditions fix the same node in the same direction, each takes an equal share.
 - With symmetry they are those of the whole part, also where the loads are reversed. Both halves of a surface are rarely triangulated alike; the
-  computed one counts for both, as in the solution (`Acts::mirrored`).
+  computed one counts for both, as in the solution (`Acts::mirrored`, on a mesh `Acts::unfolded`).
 
 ## The graphics card (a trial)
 
@@ -435,9 +435,14 @@ a solid part:
    Each mesh is solved once, by `Optimization::solid`; for bolts the job before it only searches what they push on.
 3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
    The second mesh comes with the result, as `mesh`, with both values at all its nodes; `save-mesh` makes a file of it.
+   Where the part, its supports and its loads are symmetric across a plane normal to x, y or z, kept or reversed, and the result is too, only a
+   share of each mesh is computed: `closely_fitted` ends its cells at the known planes, `Folded` takes the share, and all values come back for the
+   whole. A result is not mirrored exactly: its triangles differ from side to side, and slivers point anywhere. So `is_nearly_mirrored` asks only that it
+   lies within 0.1 cells of its image, but for one in a thousand points up to 0.5 cells. The middle is that of the part: a result that lost one side
+   may be symmetric about a plane of its own, where the loads are not. The largest number of cells counts the computed ones.
 4. For a look inside, stress and displacement are also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
 
 At a spherical hollow the highest stress is 12 % too low with 3 cells over the radius and 6 % with 4. Eight results of four parts, smoothed before the
 cut, all got two meshes; between these the median change where stress is highest was below 1 %. At sharp inner corners and at the border of a support
-the exact stress is infinite, so there it grows with each smaller cell. No second mesh gets more than about 150,000 cells: a large thin part may have
+the exact stress is infinite, so there it grows with each smaller cell. No mesh gets more than about 150,000 computed cells: a large thin part may have
 one only, and then nothing tells how exact it is.
