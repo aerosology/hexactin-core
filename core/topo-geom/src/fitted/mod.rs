@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use topo_core::discretization::CellKind;
 use topo_core::job::{Context, JobError};
+use topo_core::pool::Parts;
 
 /// More cells than the solver could take.
 const MOST_CELLS: f64 = 1e6;
@@ -291,19 +292,20 @@ impl Origin<'_> {
             .flat_map(|s| s.corners.iter().zip(&s.faces))
             .map(|(corners, face)| (sorted(*corners), *face))
             .collect();
-        let mut away = 0;
-        let mut lies_on = vec![];
-        for sides in (0..own.triangles.len())
-            .collect::<Vec<_>>()
-            .chunk_by(|a, b| volumes.side_of_triangle[*a] == volumes.side_of_triangle[*b])
-        {
-            let points = sides
+        let numbers: Vec<usize> = (0..own.triangles.len()).collect();
+        let of_side = |a: &usize, b: &usize| volumes.side_of_triangle[*a] == volumes.side_of_triangle[*b];
+        let groups: Vec<&[usize]> = numbers.chunk_by(of_side).collect();
+        // Distance and number of the triangle under each side
+        let mut under = vec![(f64::INFINITY, 0); groups.len()];
+        let parts = Parts::new(&mut under);
+        cx.pool.run(groups.len(), 32, &|n| {
+            let points = groups[n]
                 .iter()
                 .flat_map(|t| own.triangles[*t])
                 .map(|p| own.points[p as usize]);
-            let middle = scale(points.fold([0.0; 3], add), 1.0 / (3 * sides.len()) as f64);
+            let middle = scale(points.fold([0.0; 3], add), 1.0 / (3 * groups[n].len()) as f64);
             let middle = scale(sub(middle, min), 1.0 / unit);
-            let mut nodes: Vec<u32> = sides
+            let mut nodes: Vec<u32> = groups[n]
                 .iter()
                 .flat_map(|t| own.triangles[*t])
                 .map(|p| volumes.node_of_point[p as usize])
@@ -312,7 +314,7 @@ impl Origin<'_> {
             nodes.dedup();
             let face = <[u32; 4]>::try_from(nodes).ok().and_then(|n| known.get(&n));
             let nearest = Cell::new((f64::INFINITY, 0));
-            let off = tree.nearest(middle, &|i| {
+            tree.nearest(middle, &|i| {
                 let t = kept[i as usize];
                 if face.is_some_and(|f| *f != face_of(t)) {
                     return f64::INFINITY;
@@ -323,9 +325,15 @@ impl Origin<'_> {
                 }
                 off
             });
-            away += usize::from(off > 0.5 * size);
-            lies_on.extend(sides.iter().map(|_| nearest.get().1));
-        }
+            // SAFETY: every item has its own element.
+            unsafe { parts.part(n, 1)[0] = nearest.get() };
+        });
+        let away = under.iter().filter(|u| u.0 > 0.5 * size).count();
+        let lies_on: Vec<u32> = groups
+            .iter()
+            .zip(&under)
+            .flat_map(|(group, u)| group.iter().map(|_| u.1))
+            .collect();
         // A layer may leave its faces in a few places where the part is finer than a cell.
         let most_away = if sides.is_some() {
             AWAY * lies_on.len() as f64 / 2.0

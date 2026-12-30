@@ -7,6 +7,7 @@ use crate::Surface;
 use crate::memory::room_for;
 use crate::scan::bad;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use topo_core::discretization::Grid;
 use topo_core::job::{Context, JobError};
 use topo_core::problem::Problem;
@@ -213,14 +214,11 @@ impl<'a> Pieces<'a> {
         }
         let middle = scale(add(*min, *max), 0.5);
         let corners = |n: u32| others.shape.triangles[others.triangles[n as usize] as usize];
-        for (n, t) in self.triangles.iter().enumerate() {
-            if n.is_multiple_of(256) {
-                cx.check_cancelled()?;
-            }
-            let own = self.shape.triangles[*t as usize];
+        let lies_there = |t: u32| {
+            let own = self.shape.triangles[t as usize];
             let [a, b, c] = own.map(|p| turn.vector(sub(p, middle)));
             let Some(normal) = normal(own, SLIM * diagonal) else {
-                continue;
+                return true;
             };
             let normal = turn.vector(normal);
             let half = |a: Vec3, b: Vec3| scale(add(a, b), 0.5);
@@ -238,11 +236,19 @@ impl<'a> Pieces<'a> {
                     }
                 };
                 if !others.tree.any_within(p, near, &far) {
-                    return Ok(false);
+                    return false;
                 }
             }
-        }
-        Ok(true)
+            true
+        };
+        let all = AtomicBool::new(true);
+        cx.pool.run(self.triangles.len(), 64, &|n| {
+            if all.load(Relaxed) && cx.check_cancelled().is_ok() && !lies_there(self.triangles[n]) {
+                all.store(false, Relaxed);
+            }
+        });
+        cx.check_cancelled()?;
+        Ok(all.into_inner())
     }
 }
 
