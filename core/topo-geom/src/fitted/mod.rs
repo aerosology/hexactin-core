@@ -30,8 +30,9 @@ use topo_core::discretization::CellKind;
 use topo_core::job::{Context, JobError};
 use topo_core::pool::Parts;
 
-/// More cells than the solver could take.
-const MOST_CELLS: f64 = 1e6;
+/// In the volume of the part. The mesher takes about 700 bytes for each (measured), of the 4 GB that a browser gives a
+/// page. The solver needs more, but with a symmetry only for a share of them.
+const MOST_CELLS: f64 = 3e6;
 /// How far the volume may be off, as a share: round faces have flat sides, and narrow faces are left out.
 const VOLUME: f64 = 0.03;
 /// Share of the sides that may be off by more than half a cell.

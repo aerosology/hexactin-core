@@ -26,8 +26,9 @@ const APART: usize = 5;
 const MORE: usize = 2;
 /// Sizes to try for one mesh.
 const TRIES: usize = 9;
-/// A mesh of that many takes about a minute, refused ones as well.
-const MOST_CELLS: f64 = 1.5e5;
+/// In the volume of the result. The mesh has up to a quarter more and takes about 5 kB for each (measured), of the 4 GB that
+/// a browser gives a page. A mesh of that many takes about a minute, refused ones as well.
+const MOST_CELLS: f64 = 5e5;
 /// How far the result may be from the faces of the part it was cut with, as a share of the part.
 const ON_FACE: f64 = 1e-4;
 /// The cosine of the angle between a triangle and the face of the part it lies on.

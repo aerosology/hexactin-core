@@ -8,7 +8,7 @@ use crate::{Faces, Surface};
 use topo_core::job::Context;
 
 /// Cells of the grid around the part, empty ones too
-const MOST_CELLS: f64 = 2e7;
+const MOST_CELLS: f64 = 6e7;
 /// Samples along each edge of a cell
 const FINE: usize = 4;
 /// Around the grid lies an empty layer.
