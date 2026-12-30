@@ -197,6 +197,11 @@ each Gauss point, with which the stiffness is integrated, so that one can comput
 the conditions at the nodes. For forces in balance with themselves the share of the void in the work is not looked at: small ones that act on a few nodes
 move the part so little that it says nothing.
 
+A method that asks for one displacement after the other may do with rough ones (`Optimization::displace_roughly`): the solver stops once about the given share
+of the displacement is missing, and returns the forces that are left over as well. What it found is the displacement under the forces asked for without
+those left over, to rounding, so nothing in it is wrong, it only belongs to other forces. These can be larger than the ones asked for: neighbors that
+push against each other hardly move the part. Whether something holds the part cannot be seen from a rough displacement; an exact one says it.
+
 **Stress and displacement** are those of the saved part, not of the design with its partly filled cells. When a run ends or is stopped,
 `Optimization::solid` solves once more: solid where the density exceeds the level at which the surface is drawn and saved, void elsewhere.
 Each quadrature point gets the share of its piece of the cell that lies above that level, from the density there and how much it varies
@@ -427,6 +432,7 @@ a solid part:
    For the search for the hole of a bolt and the seats of its heads, the points of the surface beside them are moved exactly onto them, by less than
    a third of a cell. The mesh itself stays: with its nodes moved, cells at the rim turned inside out. Where that is not enough for the bolt, the
    next size is tried as well.
+   Each mesh is solved once, by `Optimization::solid`; for bolts the job before it only searches what they push on.
 3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
 4. For a look inside, stress and displacement are also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
 

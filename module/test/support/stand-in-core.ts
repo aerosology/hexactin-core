@@ -67,6 +67,12 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     }
   }
 
+  class RoughlyMoved extends Tracked {
+    constructor(readonly displacement: Float32Array, readonly left: Float32Array) {
+      super();
+    }
+  }
+
   class PlacedPart extends Tracked {
     constructor(readonly volumes: Float32Array, readonly filled: Float32Array) { super(); }
   }
@@ -291,6 +297,12 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       compute(this.id);
       given.push(['displace', load]);
       return force[0] && !inBalance ? undefined : force.map((f) => 3 * f);
+    }
+    displace_roughly(load: number, force: Float32Array, tolerance: number) {
+      this.running();
+      compute(this.id);
+      given.push(['displace', load]);
+      return force[0] ? undefined : new RoughlyMoved(force.map((f) => 3 * f * (1 - tolerance)), force.map((f) => f * tolerance));
     }
     resume(id: number, limit: number) {
       this.running();

@@ -179,6 +179,19 @@ pub trait Discretization {
     /// Loads on fixed components are ignored. Returns the largest number of iterations.
     fn solve(&mut self, cx: &Context<'_>, f: &[f64], u: &mut [f64]) -> Result<usize, JobError>;
 
+    /// Solves K u = f for one load from u = 0, only until the residual is `tolerance` times as large as at the start. `left` is
+    /// f - K u, 0 at fixed components.
+    fn solve_roughly(
+        &mut self,
+        _cx: &Context<'_>,
+        _tolerance: f64,
+        _f: &[f64],
+        _u: &mut [f64],
+        _left: &mut [f64],
+    ) -> Result<(), JobError> {
+        Err(JobError::BadInput("this needs a grid of cubes, not a free mesh".into()))
+    }
+
     /// Returns uᵀ K v of the material and of the springs over faces, without the springs per node, and adds `weight`
     /// times its derivative with respect to the physical nodal densities, at fixed u and v, to `derivative`. For the
     /// derivative of the compliance u = v and the weight is -1; its value is f·u, which includes all springs.

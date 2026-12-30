@@ -465,12 +465,22 @@ export interface DisplaceSpec {
   readonly load?: number;
   /** Each list is in balance with itself, so no support has to hold the part against it: `not-carried` is then only one without a solution. */
   readonly inBalance?: boolean;
+  /**
+   * Between 0 and 1: solves only until about this share of each displacement is missing, for a method that improves on it, in a fraction of the time.
+   * Whether the supports hold the part is not looked at then, as with `inBalance`. Without it the displacement is as exact as in every other job.
+   */
+  readonly tolerance?: number;
 }
 
 export interface DisplaceResult {
   readonly kind: 'displace';
   /** For each list x, y, z of each node; `not-carried`: the supports do not hold the part against it. */
   readonly displacements: readonly (Float32Array | 'not-carried')[];
+  /**
+   * With a `tolerance`: the displacement is exactly that under the forces without these; null for `not-carried`. They can be larger than the
+   * forces themselves where they hardly move the part.
+   */
+  readonly left?: readonly (Float32Array | null)[];
 }
 
 /** The engine keeps it for `resume` until the next one, a cancel, an error or a crash. */

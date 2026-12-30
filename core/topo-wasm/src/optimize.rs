@@ -250,6 +250,15 @@ pub struct PlacedPart {
     pub filled: Float32Array,
 }
 
+/// As `Rough`
+#[wasm_bindgen]
+pub struct RoughlyMoved {
+    #[wasm_bindgen(getter_with_clone)]
+    pub displacement: Float32Array,
+    #[wasm_bindgen(getter_with_clone)]
+    pub left: Float32Array,
+}
+
 /// 0 for a zone, 1 with center, displacement and force, 2 with center, force and moment; the rest is 0.
 pub(crate) fn packed(effect: Effect) -> [f64; 10] {
     let (kind, [a, b, c]) = match effect {
@@ -433,6 +442,29 @@ impl OptimizationJob {
             .job_mut()
             .displace(&cx, number, &force, in_balance)?;
         moved.map(|u| self.read_off(u.as_chunks::<3>().0)).transpose()
+    }
+
+    /// As `Optimization::displace_roughly`
+    pub fn displace_roughly(
+        &mut self,
+        number: usize,
+        force: &js_sys::Float32Array,
+        tolerance: f64,
+    ) -> Result<Option<RoughlyMoved>, Failure> {
+        let cx = context(self.id);
+        let force = doubled(force)?;
+        let rough = self
+            .running_mut()?
+            .job_mut()
+            .displace_roughly(&cx, number, &force, tolerance)?;
+        rough
+            .map(|rough| {
+                Ok(RoughlyMoved {
+                    displacement: self.read_off(rough.displacement.as_chunks::<3>().0)?,
+                    left: self.read_off(rough.left.as_chunks::<3>().0)?,
+                })
+            })
+            .transpose()
     }
 
     pub fn last(&self) -> Option<OptimizationIteration> {
