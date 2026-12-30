@@ -191,6 +191,7 @@ What the module calls.
 | `recalculate.rs` | `RecalculationJob`. |
 | `graphics.rs` | `Graphics`: the card as an `Accelerator`. |
 | `arrays.rs` | Copies of arrays for JavaScript. |
+| `memory.rs` | The allocator: lets the memory grow in large steps. |
 
 ## `core/topo-cli/src`
 

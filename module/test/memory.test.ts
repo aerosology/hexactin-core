@@ -23,11 +23,12 @@ const beam = (): JobSpec<'optimize'> => ({
 });
 
 let memory: WebAssembly.Memory;
+let malloc: (size: number, align: number) => number;
 let engine: Awaited<ReturnType<typeof startEngine>>;
 beforeEach(async () => {
   vi.resetModules();
   const api = await import('../src/wasm/single/topo_wasm');
-  ({ memory } = api.initSync({ module: readFileSync(new URL('../src/wasm/single/topo_wasm_bg.wasm', import.meta.url)) }));
+  ({ memory, __wbindgen_malloc: malloc } = api.initSync({ module: readFileSync(new URL('../src/wasm/single/topo_wasm_bg.wasm', import.meta.url)) }));
   engine = await startEngine({ api, memory, build: 'single', threads: 1, cancelWord: null });
 });
 afterEach(() => {
@@ -68,6 +69,18 @@ describe('the memory of the core', () => {
     const grid = part.mesh?.grid ?? { cells: [16, 10, 12], size: [5, 5, 5], origin: [0, 0, 0] };
     await settles(() => bracketPart(part, grid, 5, 3));
   });
+});
+
+it('grows in large steps, however little is asked for', () => {
+  const sizes = new Set<number>();
+  // 100 MB, which would be 1600 steps of 64 KB.
+  for (let i = 0; i < 10_000; i++) {
+    malloc(10_000, 8);
+    sizes.add(memory.buffer.byteLength);
+  }
+  expect(Math.max(...sizes)).toBeGreaterThan(1e8);
+  // An eighth more each time, from about 1 MB on.
+  expect(sizes.size).toBeLessThan(50);
 });
 
 it('refuses a part that JavaScript has no room for, and keeps the one before', async () => {

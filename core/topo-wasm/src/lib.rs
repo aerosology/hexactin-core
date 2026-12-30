@@ -5,6 +5,8 @@
 mod arrays;
 mod geometry;
 mod graphics;
+#[cfg(target_arch = "wasm32")]
+mod memory;
 mod optimize;
 mod part;
 mod recalculate;

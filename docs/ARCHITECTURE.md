@@ -55,6 +55,11 @@ waits for the graphics card is left out.
 **No memory is taken in inner loops.** In WebAssembly all threads share one lock for it, so a buffer per row of nodes made the threads wait for each other:
 the density filter was no faster with 4 threads than with 1. `Layout::node_rows_with` gives each block of rows one buffer.
 
+**The memory grows in large steps** (`core/topo-wasm/src/memory.rs`), beyond what is asked for by an eighth and at most 64 MB. The allocator of the standard library takes
+64 KB more whenever something small finds no room, and on Windows Chromium takes the longer for that the more memory there is: 0.5 ms at 400 MB, 5 ms at 1.2 GB.
+Beam 2D with 480,000 cells by half did it 10,000 times up to 1.9 GB, and its first iteration took 72 s. Now it is 50 times.
+Near 4 GB a single large array may find up to 64 MB less room for it.
+
 One nightly toolchain is pinned for all builds (`core/rust-toolchain.toml`), because the threaded build needs `build-std` and the kernels
 need `portable_simd`.
 
