@@ -1,4 +1,5 @@
 use crate::arrays::{Float32Array, Float64Array, Uint32Array, float32, float64, uint32};
+use crate::geometry::sizes_of;
 use crate::optimize::packed;
 use crate::part::{PartProblem, surface};
 use crate::{Failure, context, step};
@@ -71,6 +72,34 @@ impl RecalculatedResult {
 
     pub fn displacement(&self) -> Result<Float32Array, Failure> {
         single(self.0.displacement.as_flattened())
+    }
+
+    pub fn mesh_points(&self) -> Result<Float64Array, Failure> {
+        float64(self.0.volume.mesh.points.as_flattened())
+    }
+
+    pub fn mesh_cell_sizes(&self) -> Result<Uint32Array, Failure> {
+        sizes_of(&self.0.volume.mesh)
+    }
+
+    pub fn mesh_nodes(&self) -> Result<Uint32Array, Failure> {
+        uint32(&self.0.volume.mesh.nodes)
+    }
+
+    pub fn node_of_point(&self) -> Result<Uint32Array, Failure> {
+        uint32(&self.0.volume.node_of_point)
+    }
+
+    pub fn cell_of_triangle(&self) -> Result<Uint32Array, Failure> {
+        uint32(&self.0.volume.cell_of_triangle)
+    }
+
+    pub fn stress_at_nodes(&self) -> Result<Float32Array, Failure> {
+        single(&self.0.stress_at_nodes)
+    }
+
+    pub fn moved_at_nodes(&self) -> Result<Float32Array, Failure> {
+        single(&self.0.moved_at_nodes)
     }
 
     pub fn in_grid(&self) -> Result<Float32Array, Failure> {

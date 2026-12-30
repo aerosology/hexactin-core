@@ -634,8 +634,11 @@ export type SaveMeshSpec = {
 } & ({ readonly mesh: FreeMesh } | { readonly surface: Surface; readonly grid: GridSpec }) &
   (
     | { readonly format: 'msh' }
-    /** `density` at the nodes of the mesh or the grid is written for these, and for each cell as the mean of its nodes. */
-    | { readonly format: 'vtu'; readonly density?: Float32Array }
+    /**
+     * At the nodes of the mesh or the grid; `stress` is von Mises, `displacement` x, y, z of each. They are written for these, and the
+     * density also for each cell as the mean of its nodes.
+     */
+    | { readonly format: 'vtu'; readonly density?: Float32Array; readonly stress?: Float32Array; readonly displacement?: Float32Array }
   );
 
 export interface SaveMeshResult {
@@ -677,6 +680,8 @@ export interface RecalculateResult {
   readonly stress: Float32Array;
   /** x, y, z of each point. */
   readonly displacement: Float32Array;
+  /** That mesh, whose outside is `surface`, and both values at its nodes, for `save-mesh`. */
+  readonly mesh: { readonly cells: FreeMesh; readonly stress: Float32Array; readonly displacement: Float32Array };
   /** The stress all through the result, at the nodes of `grid`; 0 beyond the cells of the grid that the result reaches into. */
   readonly inGrid: Float32Array;
   /** The displacement there, x, y, z of each node. */

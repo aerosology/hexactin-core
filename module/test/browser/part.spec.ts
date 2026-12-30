@@ -411,13 +411,26 @@ test('a result calculated once more is the same with one and with several thread
     } as const;
     const fractions: number[] = [];
     const [one, other] = [(await engine.run(spec, { onProgress: ({ fraction }) => fractions.push(fraction) })).result, (await single.run(spec)).result];
+    const { cells, stress, displacement } = one.mesh;
+    const { bytes } = (await single.run({ kind: 'save-mesh', format: 'vtu', mesh: cells, stress, displacement })).result;
+    const header = new TextDecoder('latin1').decode(bytes.subarray(0, 1000));
+    const start = header.indexOf('\n_') + 2 + 8;
+    const written = new Float32Array(bytes.slice(start, start + 4 * stress.length).buffer);
+    const again = (await single.run({ kind: 'open-file', name: 'refined.vtu', bytes: bytes.slice().buffer, angle: 30 })).result;
+    const saved = {
+      cells: cells.cellSizes.length, nodes: stress.length === cells.points.length / 3 && displacement.length === cells.points.length,
+      sameMesh: again.mesh?.cells.points.join() === cells.points.join() && again.mesh.cells.nodes.join() === cells.nodes.join(),
+      sameSurface: one.surface.points.every((x, i) => x === cells.points[3 * (cells.nodeOfPoint[Math.floor(i / 3)] ?? NaN) + (i % 3)]),
+      sameStress: written.join() === stress.join(), names: [...header.matchAll(/Float32" Name="([^"]+)"/g)].map(([, name]) => name),
+    };
     const plain = ({ stress, displacement, values, larger }: typeof one) => ({ stress: [...stress], displacement: [...displacement], values, larger: larger && { ...larger, stress: [...larger.stress] } });
-    return { one: plain(one), other: plain(other), fractions };
+    return { one: plain(one), other: plain(other), fractions, saved };
   });
   expect(seen.one.values.effects.map((e) => e.type)).toEqual(['holds', 'holds', 'moved', 'moved', 'holds', 'holds', 'none', 'none']);
   expect(seen.one.larger).not.toBeNull();
   expect(seen.fractions.length).toBeGreaterThan(2);
   expect(seen.other).toEqual(seen.one);
+  expect(seen.saved).toEqual({ cells: seen.one.values.cells, nodes: true, sameMesh: true, sameSurface: true, sameStress: true, names: ['von Mises stress', 'displacement'] });
 });
 
 test('an optimizer outside gets what the one in the core works with, and each load as if it were alone', async ({ page }) => {

@@ -22,7 +22,7 @@ mod weld;
 
 pub use fitted::{Fitted, body_fitted, flat_fitted};
 pub use iso::iso_surface;
-pub use mesh::write::{msh, vtu};
+pub use mesh::write::{AtNodes, msh, vtu};
 use scan::{bad, find, starts_with};
 use topo_core::discretization::Mesh;
 use topo_core::job::{Context, Job, JobError, Status};

@@ -115,6 +115,25 @@ fn the_stress_at_a_hollow_nears_the_exact_one_with_smaller_cells() {
     close(fine, exact, 0.07);
     close(coarse, exact, 0.14);
     assert!((fine - exact).abs() < 0.8 * (coarse - exact).abs());
+
+    // The mesh fills the part, and its outside is the surface with the same values.
+    let mesh = &made.volume.mesh;
+    assert_eq!(mesh.kinds.len(), made.values.cells);
+    assert_eq!(made.stress_at_nodes.len(), mesh.points.len());
+    close(
+        topo_geom::place::mesh_size(mesh).unwrap().1,
+        512.0 - 4.0 / 3.0 * std::f64::consts::PI,
+        0.01,
+    );
+    let moved = made.moved_at_nodes.as_chunks::<3>().0;
+    assert_eq!(moved.len(), mesh.points.len());
+    for (p, n) in made.volume.node_of_point.iter().map(|n| *n as usize).enumerate() {
+        assert_eq!(made.surface.points[p], mesh.points[n]);
+        assert_eq!(
+            (made.stress[p], made.displacement[p]),
+            (made.stress_at_nodes[n], moved[n])
+        );
+    }
 }
 
 #[test]

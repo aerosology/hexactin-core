@@ -7,7 +7,7 @@ use topo_core::discretization::{Grid, Mesh};
 use topo_core::job::{CancelWord, Context, JobError};
 use topo_core::pool::NativePool;
 use topo_geom::place::{cubes, plan, plan_layer};
-use topo_geom::{Format, Part, Surface, msh, vtu};
+use topo_geom::{AtNodes, Format, Part, Surface, msh, vtu};
 
 fn on<T>(threads: usize, run: impl FnOnce(&Context<'_>) -> T) -> T {
     let (pool, cancel) = (NativePool::new(threads).unwrap(), CancelWord::new());
@@ -16,6 +16,13 @@ fn on<T>(threads: usize, run: impl FnOnce(&Context<'_>) -> T) -> T {
         cancel: &cancel,
         id: 1,
     })
+}
+
+fn dense(density: &[f32]) -> AtNodes<'_> {
+    AtNodes {
+        density: Some(density),
+        ..AtNodes::default()
+    }
 }
 
 fn mesh_of(part: &Part) -> &Mesh {
@@ -54,8 +61,8 @@ fn every_kind_of_cell_comes_back_the_same() {
         let files = on(1, |cx| {
             [
                 (Format::Msh, msh(mesh, cx)),
-                (Format::Vtu, vtu(mesh, None, cx)),
-                (Format::Vtu, vtu(mesh, Some(&density), cx)),
+                (Format::Vtu, vtu(mesh, AtNodes::default(), cx)),
+                (Format::Vtu, vtu(mesh, dense(&density), cx)),
             ]
         });
         for (format, file) in files {
@@ -72,7 +79,7 @@ fn a_cell_has_the_mean_density_of_its_nodes() {
     let part = open("", &bricks([3, 1, 1], Cut::Mixed, false, |p| p)).unwrap();
     let mesh = mesh_of(&part);
     let density: Vec<f32> = mesh.points.iter().map(|p| p[0] as f32).collect();
-    let file = on(1, |cx| vtu(mesh, Some(&density), cx)).unwrap();
+    let file = on(1, |cx| vtu(mesh, dense(&density), cx)).unwrap();
     assert_eq!(singles(&array(&file, 0)), density);
     let mut rest = mesh.nodes.as_slice();
     let of_cells = singles(&array(&file, 1));
@@ -82,6 +89,49 @@ fn a_cell_has_the_mean_density_of_its_nodes() {
         rest = others;
         let sum: f64 = own.iter().map(|n| mesh.points[*n as usize][0]).sum();
         close(f64::from(found), sum / own.len() as f64, 1e-6);
+    }
+}
+
+/// Each alone and all together, behind which the mesh still is what it was.
+#[test]
+fn stress_and_displacement_come_with_their_names() {
+    let part = open("", &bricks([3, 1, 1], Cut::Mixed, false, |p| p)).unwrap();
+    let mesh = mesh_of(&part);
+    let numbered =
+        |each: usize, from: f32| -> Vec<f32> { (0..each * mesh.points.len()).map(|n| from + n as f32).collect() };
+    let [density, stress, displacement] = [numbered(1, 0.5), numbered(1, 1e3), numbered(3, -7.0)];
+    let all = AtNodes {
+        density: Some(&density),
+        stress: Some(&stress),
+        displacement: Some(&displacement),
+    };
+    let computed = AtNodes { density: None, ..all };
+    let moved = AtNodes {
+        stress: None,
+        ..computed
+    };
+    for (at_nodes, first, lists) in [
+        (
+            all,
+            "<PointData Scalars=\"density\">",
+            vec![&density, &stress, &displacement],
+        ),
+        (
+            computed,
+            "<PointData Scalars=\"von Mises stress\">",
+            vec![&stress, &displacement],
+        ),
+        (moved, "<PointData>", vec![&displacement]),
+    ] {
+        let file = on(1, |cx| vtu(mesh, at_nodes, cx)).unwrap();
+        for (number, list) in lists.into_iter().enumerate() {
+            assert_eq!(&singles(&array(&file, number)), list);
+        }
+        let text = String::from_utf8_lossy(&file);
+        assert!(text.contains(first));
+        assert_eq!(text.contains("Name=\"von Mises stress\""), at_nodes.stress.is_some());
+        assert_eq!(text.contains("<CellData"), at_nodes.density.is_some());
+        assert_eq!(mesh_of(&open("", &file).unwrap()), mesh);
     }
 }
 
@@ -129,15 +179,30 @@ fn a_plane_problem_has_one_layer_as_thick_as_the_part() {
 #[test]
 fn what_does_not_fit_is_refused() {
     let part = open("", &bricks([1, 1, 1], Cut::Hexahedra, false, |p| p)).unwrap();
-    let refused = |mesh: &Mesh, density: Option<&[f32]>| {
-        for file in on(1, |cx| [msh(mesh, cx), vtu(mesh, density, cx)])
+    let refused = |mesh: &Mesh, at_nodes: Option<AtNodes<'_>>| {
+        for file in on(1, |cx| [msh(mesh, cx), vtu(mesh, at_nodes.unwrap_or_default(), cx)])
             .into_iter()
-            .skip(density.map_or(0, |_| 1))
+            .skip(at_nodes.map_or(0, |_| 1))
         {
             assert!(matches!(file, Err(JobError::BadInput(_))));
         }
     };
-    refused(mesh_of(&part), Some(&[1.0; 7]));
+    let few = Some(&[1.0; 8][..]);
+    refused(mesh_of(&part), Some(dense(&[1.0; 7])));
+    refused(
+        mesh_of(&part),
+        Some(AtNodes {
+            stress: Some(&[1.0; 9]),
+            ..AtNodes::default()
+        }),
+    );
+    refused(
+        mesh_of(&part),
+        Some(AtNodes {
+            displacement: few,
+            ..AtNodes::default()
+        }),
+    );
     let mut mesh = mesh_of(&part).clone();
     mesh.nodes[3] = 8;
     refused(&mesh, None);

@@ -10,7 +10,7 @@ use topo_core::problem::{Aim, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{Body, FaceCondition, Per, Spot, plan, sampling_grid, turns};
 use topo_geom::run::{PartInGrid, Run, Stage, Start};
-use topo_geom::{Fitted, OpenFile, Part, Surface, body_fitted, flat_fitted, iso_surface, msh, vtu};
+use topo_geom::{AtNodes, Fitted, OpenFile, Part, Surface, body_fitted, flat_fitted, iso_surface, msh, vtu};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -305,7 +305,11 @@ pub fn is_vtu(name: &str) -> Result<bool> {
 
 pub fn mesh_file(as_vtu: bool, fitted: &Fitted, cx: &Context<'_>) -> Result<Vec<u8>> {
     let mesh = &fitted.part.volume.as_ref().ok_or("the part has no mesh")?.mesh;
-    Ok(if as_vtu { vtu(mesh, None, cx)? } else { msh(mesh, cx)? })
+    Ok(if as_vtu {
+        vtu(mesh, AtNodes::default(), cx)?
+    } else {
+        msh(mesh, cx)?
+    })
 }
 
 /// One line per face: its number, area, number of triangles and bounding box.

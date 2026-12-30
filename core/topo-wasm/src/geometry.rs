@@ -4,10 +4,20 @@ use crate::arrays::{Float64Array, Uint32Array, float64, uint32};
 use crate::part::{GridPlan, numbers, surface};
 use crate::{Failure, bad, context, step};
 use js_sys::Uint8Array;
+use topo_core::discretization::Mesh;
 use topo_core::job::try_vec;
 use topo_geom::place::{mesh_size, sampling_grid, sampling_layer};
 use topo_geom::{Faces, Fitted, Format, OpenFile, Part, Repair, Unit, Volume, body_fitted, flat_fitted};
 use wasm_bindgen::prelude::*;
+
+/// The number of nodes of each cell, which says what it is.
+pub fn sizes_of(mesh: &Mesh) -> Result<Uint32Array, Failure> {
+    let mut sizes = try_vec(0, mesh.kinds.len())?;
+    for (size, kind) in sizes.iter_mut().zip(&mesh.kinds) {
+        *size = kind.nodes() as u32;
+    }
+    uint32(&sizes)
+}
 
 #[wasm_bindgen]
 pub struct OpenFileJob {
@@ -177,14 +187,8 @@ impl OpenPart {
         float64(self.own_mesh()?.mesh.points.as_flattened())
     }
 
-    /// The number of nodes of each cell, which says what it is.
     pub fn mesh_cell_sizes(&self) -> Result<Uint32Array, Failure> {
-        let kinds = &self.own_mesh()?.mesh.kinds;
-        let mut sizes = try_vec(0, kinds.len())?;
-        for (size, kind) in sizes.iter_mut().zip(kinds) {
-            *size = kind.nodes() as u32;
-        }
-        uint32(&sizes)
+        sizes_of(&self.own_mesh()?.mesh)
     }
 
     pub fn mesh_nodes(&self) -> Result<Uint32Array, Failure> {

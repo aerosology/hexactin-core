@@ -16,6 +16,11 @@ function resultOf(values: Values): RecalculateResult {
     surface: { points: values.points(), triangles: values.triangles() },
     stress: values.stress(),
     displacement: values.displacement(),
+    mesh: {
+      cells: { points: values.mesh_points(), cellSizes: values.mesh_cell_sizes(), nodes: values.mesh_nodes(), nodeOfPoint: values.node_of_point(), cellOfTriangle: values.cell_of_triangle() },
+      stress: values.stress_at_nodes(),
+      displacement: values.moved_at_nodes(),
+    },
     inGrid: values.in_grid(),
     movedInGrid: values.moved_in_grid(),
     values: { cellSize: values.size(), cells: values.cells(), effects: effectsOf(values.effects()) },
