@@ -229,7 +229,7 @@ over them, weighted as the load is spread; a support, spring or bolt holds the p
   forces and moments balance the loads within the tolerance of the solver.
 - Where two conditions fix the same node in the same direction, each takes an equal share.
 - With symmetry they are those of the whole part, also where the loads are reversed. Both halves of a surface are rarely triangulated alike; the
-  computed one counts for both, as in the solution (`Acts::mirrored`).
+  computed one counts for both, as in the solution (`Acts::mirrored`, on a mesh `Acts::unfolded`).
 
 ## The graphics card (a trial)
 
@@ -429,13 +429,20 @@ a solid part:
    in a thousand points up to 0.9 cells away, such as the tip of an edge: `body_fitted` lets a few folds and lost tips pass, which here would be a
    wrong stress. Then the next size is tried, 7 % smaller, up to nine times. Refused meshes took most of the time, so a mesh that is not close after
    nine of its turns is given up, and one that leaves the surface in the last turns stays as it was before.
-   A result of more than 600,000 cells in its volume is refused: solving takes about 3.3 GB then, of the 4 GB that a page has.
+   A result of more than 600,000 computed cells in its volume is refused: solving takes about 3.3 GB then, of the 4 GB that a page has.
    For the search for the hole of a bolt and the seats of its heads, the points of the surface beside them are moved exactly onto them, by less than
    a third of a cell. The mesh itself stays: with its nodes moved, cells at the rim turned inside out. Where that is not enough for the bolt, the
    next size is tried as well.
    Each mesh is solved once, by `Optimization::solid`; for bolts the job before it only searches what they push on.
 3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is read off at the points of the second.
    The second mesh comes with the result, as `mesh`, with both values at all its nodes; `save-mesh` makes a file of it.
+   Where the part, its supports and its loads are symmetric across a plane normal to x, y or z, kept or reversed, and the result is too, only a
+   share of each mesh is computed: `closely_fitted` ends its cells at the known planes, `Folded` takes the share, and all values come back for the
+   whole. A result is not mirrored exactly: its triangles differ from side to side, and slivers point anywhere. So `is_nearly_mirrored` asks only that it
+   lies within 0.1 cells of its image, but for one in a thousand points up to 0.5 cells. The middle is that of the part: a result that lost one side
+   may be symmetric about a plane of its own, where the loads are not. On the finished mesh each condition must then have exactly the sides of cells
+   that its image has beyond the plane (`is_mirrored`); otherwise the plane does not count. A face may end roughly, or on one side only, and forces
+   that act on one set of sides and are held on another would not balance. The largest number of cells counts the computed ones.
 4. For a look inside, stress and displacement are also read off at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
 
 At a spherical hollow the highest stress is 12 % too low with 3 cells over the radius and 6 % with 4. Eight results of four parts, smoothed before the

@@ -37,10 +37,11 @@ const MOST_CELLS: f64 = 3e6;
 const VOLUME: f64 = 0.03;
 /// Share of the sides that may be off by more than half a cell.
 const AWAY: f64 = 0.01;
-/// How far mesh and part may be from each other, in cells, where the mesh has to be close.
-const CLOSE: f64 = 0.6;
-/// The same for a few points, a share of [`FEW`], such as the tip of a sharp edge. A fold is farther away.
-const CLOSE_FEW: f64 = 0.9;
+/// How far mesh and part may be from each other, in cells, where the mesh has to be close; then the same for a few points,
+/// a share of [`FEW`], such as the tip of a sharp edge. A fold is farther away.
+const CLOSE: [f64; 2] = [0.6, 0.9];
+/// The same for a result and its image.
+const SAME: [f64; 2] = [0.1, 0.5];
 const FEW: f64 = 1e-3;
 /// Between the faces of a result, in degrees. Its free surface is rough, and a smaller angle would cut it into many faces.
 const ANGLE_OF_RESULT: f64 = 60.0;
@@ -87,22 +88,50 @@ enum Kind {
 /// A mesh for the part with cells of about `size`. Where the part is mirrored across one of
 /// the directions of its rows, the mesh is as well, with borders between cells on the plane. `angle` separates its faces, as in [`Part::faces`].
 pub fn body_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
-    fit(part, angle, size, Kind::Any, cx)
+    fit(part, angle, size, Kind::Any, [None; 3], cx)
 }
 
 /// The same with a single layer across the thickness of a flat part, as a plane problem needs it. Its rows follow the outline.
 pub fn flat_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
-    fit(part, angle, size, Kind::Flat, cx)
+    fit(part, angle, size, Kind::Flat, [None; 3], cx)
 }
 
 /// The same for the surface of a result, whose walls may be only two cells thick: holes get no rows of their own, which
 /// could break such a wall. A mesh is refused where it is farther than [`CLOSE`] from the part or the part from it, but for
-/// a [`FEW`] points.
-pub fn closely_fitted(result: &Part, size: f64, cx: &Context<'_>) -> Result<Fitted, JobError> {
-    fit(result, ANGLE_OF_RESULT, size, Kind::Close, cx)
+/// a [`FEW`] points. The mesh falls onto itself across the planes `x`, `y` or `z` = `mirrors`, which the result has to do
+/// nearly, see [`is_nearly_mirrored`].
+pub fn closely_fitted(
+    result: &Part,
+    size: f64,
+    mirrors: [Option<f64>; 3],
+    cx: &Context<'_>,
+) -> Result<Fitted, JobError> {
+    fit(result, ANGLE_OF_RESULT, size, Kind::Close, mirrors, cx)
 }
 
-fn fit(part: &Part, angle: f64, size: f64, kind: Kind, cx: &Context<'_>) -> Result<Fitted, JobError> {
+/// Whether a result is the same on both sides of a plane normal to the `axis`, but for much less than a cell: its
+/// triangles differ even where its densities do not.
+pub fn is_nearly_mirrored(
+    result: &Surface,
+    axis: usize,
+    at: f64,
+    size: f64,
+    cx: &Context<'_>,
+) -> Result<bool, JobError> {
+    let mut image = result.clone();
+    image.points.iter_mut().for_each(|p| p[axis] = 2.0 * at - p[axis]);
+    is_close(result, &image, SAME.map(|x| x * size), &|_| false, cx)
+}
+
+/// `mirrors` as in [`closely_fitted`]
+fn fit(
+    part: &Part,
+    angle: f64,
+    size: f64,
+    kind: Kind,
+    mirrors: [Option<f64>; 3],
+    cx: &Context<'_>,
+) -> Result<Fitted, JobError> {
     let close = kind == Kind::Close;
     if !(size.is_finite() && size > 0.0) {
         return bad(format!("the size of the cells must be positive, not {size}"));
@@ -140,6 +169,7 @@ fn fit(part: &Part, angle: f64, size: f64, kind: Kind, cx: &Context<'_>) -> Resu
         triangles: part.surface.triangles.clone(),
     };
     let size = size / unit;
+    let known = std::array::from_fn(|d| mirrors[d].map(|at| (at - min[d]) / unit));
     let found = shapes(&scaled, &faces, size);
     let origin = Origin {
         part,
@@ -190,7 +220,7 @@ fn fit(part: &Part, angle: f64, size: f64, kind: Kind, cx: &Context<'_>) -> Resu
         let found = shapes(&scaled, faces, size);
         let areas = faces.areas.iter().zip(&found.widths);
         let narrow: Vec<bool> = areas.map(|(area, width)| *area == 0.0 || *width < 0.6 * size).collect();
-        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, close, mirrored, size, cx)?;
+        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, close, mirrored, known, size, cx)?;
         let origin = Origin { faces, ..origin };
         origin.fitted(made, Some(&sides), &narrow, &found.widths, cx)
     };
@@ -344,10 +374,10 @@ impl Origin<'_> {
         if away as f64 > most_away {
             return bad(OFF);
         }
-        let cell = size * unit;
+        let near = CLOSE.map(|x| x * size * unit);
         if close
-            && !(is_close(&own, &part.surface, cell, &|_| false, cx)?
-                && is_close(&part.surface, &own, cell, &|_| false, cx)?)
+            && !(is_close(&own, &part.surface, near, &|_| false, cx)?
+                && is_close(&part.surface, &own, near, &|_| false, cx)?)
         {
             return bad(OFF);
         }
@@ -386,11 +416,12 @@ impl Origin<'_> {
     }
 }
 
-/// Whether the corners and middles of all triangles of `one`, but for those to `skip`, are close to the other surface.
+/// Whether the corners and middles of all triangles of `one`, but for those to `skip`, are within `near` of the other
+/// surface: the first distance for all but [`FEW`], the second for these.
 fn is_close(
     one: &Surface,
     other: &Surface,
-    size: f64,
+    near: [f64; 2],
     skip: &(dyn Fn(Vec3) -> bool + Sync),
     cx: &Context<'_>,
 ) -> Result<bool, JobError> {
@@ -409,9 +440,9 @@ fn is_close(
             let [a, b, c] = corners(one, (i - points) as u32);
             scale(add(add(a, b), c), 1.0 / 3.0)
         };
-        let within = |limit| tree.any_within(at, limit * size, &|t| distance(at, corners(other, t)));
-        if !skip(at) && !within(CLOSE) {
-            off.fetch_add(if within(CLOSE_FEW) { 1 } else { most + 1 }, Relaxed);
+        let within = |limit| tree.any_within(at, limit, &|t| distance(at, corners(other, t)));
+        if !skip(at) && !within(near[0]) {
+            off.fetch_add(if within(near[1]) { 1 } else { most + 1 }, Relaxed);
         }
     });
     Ok(off.into_inner() <= most)
@@ -642,12 +673,12 @@ mod tests {
             cancel: &cancel,
             id: 1,
         };
-        let close = |off: &[f64]| is_close(&square(off), &square(&[]), 1.0, &|_| false, cx).unwrap();
+        let close = |off: &[f64]| is_close(&square(off), &square(&[]), CLOSE, &|_| false, cx).unwrap();
         assert!(close(&[0.55; 100]));
         assert!(close(&[0.8; 2]));
         assert!(!close(&[1.0]));
         assert!(!close(&[0.8; 20]));
-        let skipped = is_close(&square(&[1.0]), &square(&[]), 1.0, &|p| p[2] > 0.9, cx);
+        let skipped = is_close(&square(&[1.0]), &square(&[]), CLOSE, &|p| p[2] > 0.9, cx);
         assert!(skipped.unwrap());
     }
 }

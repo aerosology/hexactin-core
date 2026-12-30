@@ -56,7 +56,8 @@ fn recalculate(after_first: impl Fn()) -> Result<Recalculated, JobError> {
         },
         FaceCondition::Force {
             triangles: end(30.0),
-            force: [0.0, 0.0, -100.0],
+            // Shares no symmetry: solving the whole takes far more than the mesher, which cannot be refused memory.
+            force: [30.0, 20.0, -100.0],
             per: Per::Total,
             aim: None,
         },
