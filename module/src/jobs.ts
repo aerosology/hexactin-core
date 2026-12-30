@@ -592,8 +592,18 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     return { kind: 'place-density', volumes, filled, loads: Array.from({ length: of.loads }, (_, load) => of.job.load(load)) };
   });
 
-  const displace = (id: JobId, { forces, load = 0, inBalance = false }: JobSpec<'displace'>): RunningJob => analyzed(id, ({ job }) => {
+  const displace = (id: JobId, { forces, load = 0, inBalance = false, tolerance }: JobSpec<'displace'>): RunningJob => analyzed(id, ({ job }) => {
     const [number = 0] = whole([load], 'number of the load');
+    if (tolerance !== undefined) {
+      const all = forces.map((force) => {
+        const moved = job.displace_roughly(number, force, tolerance);
+        if (!moved) return { displacement: 'not-carried' as const, left: null };
+        const { displacement, left } = moved;
+        moved.free();
+        return { displacement, left };
+      });
+      return { kind: 'displace', displacements: all.map((of) => of.displacement), left: all.map((of) => of.left) };
+    }
     return { kind: 'displace', displacements: forces.map((force) => job.displace(number, force, inBalance) ?? 'not-carried') };
   });
 

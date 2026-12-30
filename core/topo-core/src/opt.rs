@@ -103,6 +103,12 @@ struct Search {
     rounds: usize,
 }
 
+/// From [`Optimization::displace_roughly`], three values per node each
+pub struct Rough {
+    pub displacement: Vec<f64>,
+    pub left: Vec<f64>,
+}
+
 /// A finished part from [`Optimization::place_density`]
 struct Finished {
     level: f64,
@@ -695,6 +701,48 @@ impl Optimization {
         force: &[f64],
         in_balance: bool,
     ) -> Result<Option<Vec<f64>>, JobError> {
+        self.stand_ready(cx, number, force)?;
+        let mut displacement = try_vec(0.0, force.len())?;
+        match self.on.solve(cx, force, &mut displacement) {
+            Err(JobError::NotConverged { .. }) => return Ok(None),
+            solved => solved?,
+        };
+        if in_balance {
+            return Ok(Some(displacement));
+        }
+        let work = dot(cx.pool, force, &displacement);
+        let in_void = self.on.void_energy(cx, &displacement)?;
+        Ok((in_void <= MOST_IN_VOID * work).then_some(displacement))
+    }
+
+    /// The same in a fraction of the time, for a method that improves on it: the displacement under `force` without what is
+    /// `left`. About `tolerance` of the displacement is missing; the forces left can be larger than `force`. Does not ask whether the supports hold the part: `None` only if
+    /// there is no solution.
+    pub fn displace_roughly(
+        &mut self,
+        cx: &Context<'_>,
+        number: usize,
+        force: &[f64],
+        tolerance: f64,
+    ) -> Result<Option<Rough>, JobError> {
+        if !(tolerance > 0.0 && tolerance < 1.0) {
+            return Err(JobError::BadInput(format!(
+                "the tolerance has to be between 0 and 1, not {tolerance}"
+            )));
+        }
+        self.stand_ready(cx, number, force)?;
+        let (mut displacement, mut left) = (try_vec(0.0, force.len())?, try_vec(0.0, force.len())?);
+        match self
+            .on
+            .solve_roughly(cx, tolerance, force, &mut displacement, &mut left)
+        {
+            Err(JobError::NotConverged { .. }) => Ok(None),
+            solved => solved.map(|()| Some(Rough { displacement, left })),
+        }
+    }
+
+    /// Checks `force` and gives the placed part the contacts of the load `number`.
+    fn stand_ready(&mut self, cx: &Context<'_>, number: usize, force: &[f64]) -> Result<(), JobError> {
         let loads = self.loads();
         let Some(placed) = &mut self.placed else {
             return Err(JobError::BadInput("no finished part was placed".into()));
@@ -712,17 +760,7 @@ impl Optimization {
             self.on.set_solid(cx, &self.physical, placed.level)?;
             placed.load = Some(number);
         }
-        let mut displacement = try_vec(0.0, force.len())?;
-        match self.on.solve(cx, force, &mut displacement) {
-            Err(JobError::NotConverged { .. }) => return Ok(None),
-            solved => solved?,
-        };
-        if in_balance {
-            return Ok(Some(displacement));
-        }
-        let work = dot(cx.pool, force, &displacement);
-        let in_void = self.on.void_energy(cx, &displacement)?;
-        Ok((in_void <= MOST_IN_VOID * work).then_some(displacement))
+        Ok(())
     }
 
     fn find_physical(&mut self, cx: &Context<'_>, beta: f64) -> Result<(), JobError> {
@@ -1115,18 +1153,18 @@ impl Job for Optimization {
         if self.loads() > 1 {
             return Err(JobError::BadInput("an optimization takes one load only".into()));
         }
-        if self.state.iterations >= self.parameters.max_iterations {
-            if self.physical.is_empty() {
-                self.find_physical(cx, self.state.beta)?;
-            }
-            return Ok(Status::Done);
-        }
         if let Some(search) = self.search.take() {
             if search.rounds == 0 {
                 self.find_physical(cx, self.state.beta)?;
             }
             self.search = self.find_contact(cx, search)?;
             return Ok(Status::Running);
+        }
+        if self.state.iterations >= self.parameters.max_iterations {
+            if self.physical.is_empty() {
+                self.find_physical(cx, self.state.beta)?;
+            }
+            return Ok(Status::Done);
         }
         if self.lightest.as_ref().is_some_and(|l| !l.started) {
             self.start_light(cx)?;

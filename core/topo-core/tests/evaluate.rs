@@ -534,3 +534,81 @@ fn a_force_that_the_supports_do_not_hold_moves_nothing() {
     let moved = with(4, |cx| job.displace(cx, 0, &pair, true)).unwrap().unwrap();
     assert!(moved.iter().zip(&pair).map(|(u, f)| u * f).sum::<f64>() > 0.0);
 }
+
+/// The share of the movement that is missing, by energy
+fn check_rough(job: &mut Optimization, force: &[f64], tolerance: f64) -> f64 {
+    let rough = |threads| with(threads, |cx| job.displace_roughly(cx, 0, force, tolerance));
+    let [one, four] = [1, 4].map(rough).map(|found| found.unwrap().unwrap());
+    assert_eq!((&one.displacement, &one.left), (&four.displacement, &four.left));
+    let without: Vec<f64> = force.iter().zip(&one.left).map(|(f, left)| f - left).collect();
+    let mut exact = |force: &[f64]| with(4, |cx| job.displace(cx, 0, force, true)).unwrap().unwrap();
+    let largest = one.displacement.iter().fold(0.0, |most: f64, u| most.max(u.abs()));
+    assert!(largest > 0.0 && farthest(&exact(&without), &one.displacement) < 1e-6 * largest);
+    let work = |force: &[f64], u: &[f64]| force.iter().zip(u).map(|(f, u)| f * u).sum::<f64>();
+    (work(&one.left, &exact(&one.left)) / work(force, &exact(force))).sqrt()
+}
+
+#[test]
+fn a_rough_displacement_is_the_exact_one_under_the_force_without_what_is_left() {
+    // Solid below a slope, on two meshes and in two units
+    let missing = |n: usize, unit: f64, by: f64, tolerance: f64| {
+        let grid = grid([10 * n, 4 * n, 4 * n], unit / n as f64);
+        let mut problem = beam(&grid, &[DOWN.map(|f| by * f)]);
+        // Held elastically at the loaded end
+        let elastic = 1e-2 * unit / (n * n) as f64;
+        problem.springs = (0..3 * grid.node_count())
+            .map(|i| {
+                if i % 3 == 1 && i / 3 % (10 * n + 1) == 10 * n {
+                    elastic
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut job = start(&grid, problem, PARAMETERS);
+        let slope = |[x, _, z]: Vec3| (0.5 + (2.3 + 0.1 * x / unit - z / unit) / 4.0).clamp(0.0, 1.0);
+        placed(&mut job, &nodal(&grid, slope), 0.5);
+        check_rough(&mut job, &beam(&grid, &[ASIDE.map(|f| by * f)]).load, tolerance)
+    };
+    for (n, tolerance) in [(1, 0.1), (2, 0.1), (3, 0.1), (2, 0.5), (2, 1e-4)] {
+        let share = missing(n, 1.0, 1.0, tolerance);
+        assert!(
+            share > 1e-3 * tolerance && share < 2.0 * tolerance,
+            "{n} {tolerance} {share}"
+        );
+    }
+    close(missing(2, 1e-3, 1e3, 0.1), missing(2, 1.0, 1.0, 0.1), 1e-6);
+}
+
+#[test]
+fn a_single_layer_moves_roughly_as_well() {
+    let grid = grid([24, 8, 1], 1.0);
+    let mut problem = beam(&grid, &[ASIDE]);
+    problem
+        .fixed
+        .iter_mut()
+        .skip(2)
+        .step_by(3)
+        .for_each(|fixed| *fixed = true);
+    let mut job = start(&grid, problem, PARAMETERS);
+    placed(&mut job, &nodal(&grid, |[_, y, _]| f64::from(y < 5.5)), 0.5);
+    assert!(check_rough(&mut job, &beam(&grid, &[ASIDE]).load, 0.1) < 0.2);
+}
+
+#[test]
+fn a_rough_displacement_needs_a_part_and_a_tolerance() {
+    let grid = grid([6, 4, 4], 1.0);
+    let mut job = start(&grid, beam(&grid, &[DOWN]), PARAMETERS);
+    let force = beam(&grid, &[DOWN]).load;
+    let refusal = |job: &mut Optimization, tolerance: f64| {
+        with(1, |cx| job.displace_roughly(cx, 0, &force, tolerance))
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    assert!(refusal(&mut job, 0.1).contains("no finished part"));
+    placed(&mut job, &[1.0; 175], 0.5);
+    for tolerance in [0.0, 1.0, -0.1, f64::NAN] {
+        assert!(refusal(&mut job, tolerance).contains("tolerance"));
+    }
+}

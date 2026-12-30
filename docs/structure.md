@@ -76,7 +76,7 @@ The computations.
 | `lib.rs` | The modules. |
 | `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
 | `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
-| `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `evaluate`, `place_density` and `displace` for the outside; `State`. |
+| `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `evaluate`, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
 | `opt/criteria.rs` | Optimality criteria, the update of stiff parts. |
 | `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms and of the lightest part. |
 | `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement. |

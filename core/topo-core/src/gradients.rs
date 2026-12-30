@@ -4,7 +4,7 @@ use crate::job::{Context, JobError, try_vec};
 use crate::pool::Pool;
 use crate::vector::{change, dots, slices, slices_mut};
 
-/// Relative residual of the displacements, in the norm of the preconditioner.
+/// Relative residual of the displacements, in the norm of the preconditioner, unless less is asked for.
 pub const TOLERANCE: f64 = 1e-8;
 /// Far more than a problem that is held properly needs, even at the highest contrast.
 pub const LIMIT: usize = 1000;
@@ -50,12 +50,13 @@ impl<const N: usize> Gradients<N> {
     }
 
     /// Improves `x`, once `b` is set, and for a [rough](Preconditioner) preconditioner `r` as well. `multiply(p, q)` sets
-    /// q = K p, and `precondition(r, z)` makes z an approximate solution for r. Returns the number of iterations; more
-    /// than `limit` are an error.
+    /// q = K p, and `precondition(r, z)` makes z an approximate solution for r. Ends once the residual is `tolerance` times as
+    /// large as for x = 0. Returns the number of iterations; more than `limit` are an error.
     pub fn solve(
         &mut self,
         cx: &Context<'_>,
         kind: Preconditioner,
+        tolerance: f64,
         limit: usize,
         multiply: impl Fn(&[Vec<f64>; N], &mut [Vec<f64>; N]),
         mut precondition: impl FnMut(&[Vec<f64>; N], &mut [Vec<f64>; N]),
@@ -64,12 +65,14 @@ impl<const N: usize> Gradients<N> {
         let dot = |a: &[Vec<f64>; N], b: &[Vec<f64>; N]| dots(pool, slices(a), slices(b));
         let Self { b, x, r, z, p, q } = self;
         precondition(b, z);
-        let goal = TOLERANCE * dot(z, z).sqrt();
+        let goal = tolerance * dot(z, z).sqrt();
         if goal == 0.0 {
             x.iter_mut().for_each(|x| x.fill(0.0));
             return Ok(0);
         }
         match kind {
+            // From 0 on r is b, for which z is known.
+            Preconditioner::Rough if x.iter().flatten().all(|x| *x == 0.0) => {}
             Preconditioner::Rough => precondition(r, z),
             Preconditioner::NearlyExact => {
                 x.iter_mut().for_each(|x| x.fill(0.0));
@@ -151,7 +154,7 @@ mod tests {
             let precondition = |r: &[Vec<f64>; 1], z: &mut [Vec<f64>; 1]| {
                 (0..100).for_each(|i| z[0][i] = r[0][i] / stiffness(i) * (1.0 + error * (i as f64).sin()));
             };
-            let iterations = on.solve(&cx, Preconditioner::NearlyExact, 10, multiply, precondition);
+            let iterations = on.solve(&cx, Preconditioner::NearlyExact, TOLERANCE, 10, multiply, precondition);
             assert_eq!(iterations.unwrap(), expected);
             let wrong = (0..100).map(|i| (on.x[0][i] - 1.0 / stiffness(i)).abs());
             assert!(wrong.fold(0.0, f64::max) < TOLERANCE);
