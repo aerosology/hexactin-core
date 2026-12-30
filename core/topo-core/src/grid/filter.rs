@@ -13,7 +13,7 @@ use super::plane::Plane;
 use crate::job::{Context, JobError, try_vec};
 use crate::pool::{Parts, Pool};
 use crate::vector::{change, chebyshev, convert, dot, lanes, sum, to_single};
-use std::ops::{AddAssign, Div};
+use std::ops::{AddAssign, Div, Range};
 use std::simd::{f32x8, f64x4};
 
 /// Relative residual, in the norm of the inverted diagonal. Well below the tolerance of the displacements.
@@ -38,37 +38,195 @@ fn eigenvalues(size: [f64; 3], radius: f64) -> [f64; 8] {
     })
 }
 
+/// The shares of the cells, with one row per row of cells.
+struct Weights<T> {
+    values: Vec<T>,
+    /// From the first to the last cell of each row that has a part, in whole eights.
+    filled: Vec<Range<usize>>,
+}
+
+impl<T: Copy + Default + PartialEq> Weights<T> {
+    fn new(layout: &Layout, values: Vec<T>) -> Result<Self, JobError> {
+        let mut filled = try_vec(0..0, layout.cells[1] * layout.cells[2])?;
+        for (filled, row) in filled.iter_mut().zip(values.chunks_exact(stored_row(layout))) {
+            let has_part = |w: &T| *w != T::default();
+            if let (Some(first), Some(last)) = (row.iter().position(has_part), row.iter().rposition(has_part)) {
+                *filled = first / 8 * 8..(last / 8 + 1) * 8;
+            }
+        }
+        Ok(Self { values, filled })
+    }
+}
+
+/// The smallest range with both in it.
+fn hull(a: Range<usize>, b: Range<usize>) -> Range<usize> {
+    if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.start.min(b.start)..a.end.max(b.end)
+    }
+}
+
+/// Planes of nodes per work item at least: each item also computes the cells before its first plane.
+const LEAST_PLANES: usize = 8;
+
+/// y = (R² K + M) x. The sums and differences along the axes are taken one axis after the other, for whole planes of
+/// nodes, so that neighboring cells share them.
 fn apply<L: Lanes>(
     pool: &Pool,
     layout: &Layout,
     eigen: &[f64; 8],
-    weights: &[L::Real],
+    weights: &Weights<L::Real>,
     x: &[L::Real],
     y: &mut [L::Real],
 ) {
     assert!(x.len() == layout.len && y.len() == layout.len);
-    change(pool, [&mut *y], |_, [y]| y.fill(L::Real::default()));
     let y = Parts::new(y);
-    let eigen = eigen.map(L::splat);
-    let row = stored_row(layout);
-    layout.cell_rows(pool, 5, &|j, k| {
-        let around = layout.around(j, k);
-        let weights = &weights[(j + layout.cells[1] * k) * row..][..row];
-        for i in (0..layout.cells[0]).step_by(L::N) {
-            let weight = L::load(&weights[i..]);
-            if weight.total() == 0.0 {
-                continue;
-            }
-            // SAFETY: the length is checked above, and `i` lies in the row.
-            let mut v = transform::<L>(unsafe { layout.corners(x.as_ptr(), &around, i) });
-            for (v, eigen) in v.iter_mut().zip(eigen) {
-                *v = *v * eigen;
-            }
-            let sums = transform(v).map(|v| v * weight);
-            // SAFETY: as above, and `cell_rows` gives the four rows to nobody else at the same time.
-            unsafe { layout.add_to_corners(sums, y.as_ptr(), &around, i) };
-        }
+    let [_, ny, nz] = layout.cells;
+    // Across the longer direction, for more and smaller planes.
+    let planes = 1 + if ny > nz { ny } else { nz };
+    let thick = if layout.cell_count() < 13_000 || pool.threads() == 1 {
+        planes
+    } else {
+        planes.div_ceil(3 * pool.threads()).max(LEAST_PLANES)
+    };
+    pool.run(planes.div_ceil(thick), 1, &|item| {
+        let own = item * thick..((item + 1) * thick).min(planes);
+        apply_to_planes::<L>(layout, eigen, weights, x, &y, own);
     });
+}
+
+fn apply_to_planes<L: Lanes>(
+    layout: &Layout,
+    eigen: &[f64; 8],
+    weights: &Weights<L::Real>,
+    x: &[L::Real],
+    y: &Parts<'_, L::Real>,
+    own: Range<usize>,
+) {
+    let [_, ny, nz] = layout.cells;
+    let row = stored_row(layout);
+    let n = row / L::N;
+    let along_y = ny > nz;
+    let (across, planes) = if along_y { (nz, ny) } else { (ny, nz) };
+    let start = |a: usize, plane: usize| {
+        if along_y {
+            layout.node(0, plane, a)
+        } else {
+            layout.node(0, a, plane)
+        }
+    };
+    let cells = |a: usize, plane: usize| if along_y { plane + ny * a } else { a + ny * plane };
+    // First the factors of the sums in x and across, then with the difference in x, across, and both.
+    let factor = |x: usize, a: usize, p: usize| {
+        let (y, z) = if along_y { (p, a) } else { (a, p) };
+        L::splat(eigen[x | y << 1 | z << 2])
+    };
+    let factors: [[L; 2]; 4] = std::array::from_fn(|q| [factor(q & 1, q >> 1, 0), factor(q & 1, q >> 1, 1)]);
+    let zero = L::splat(0.0);
+
+    let filled = |a: usize, plane: usize| {
+        let cells = &weights.filled[cells(a, plane)];
+        cells.start / L::N..cells.end / L::N
+    };
+    // Of the cells before and behind a plane of nodes.
+    let around = |a: usize, plane: usize| {
+        let before = if plane > 0 { filled(a, plane - 1) } else { 0..0 };
+        let behind = if plane < planes { filled(a, plane) } else { 0..0 };
+        hull(before, behind)
+    };
+    // In few pieces, because threads wait for each other to get memory.
+    let mut room = vec![[zero; 4]; 4 * n * across + n];
+    let (room, rows) = room.split_at_mut(4 * n * across);
+    let (before, after) = room.split_at_mut(2 * n * across);
+    // Per cell of a plane of nodes the sums and differences in x and across.
+    let (mut below, mut above) = before.split_at_mut(n * across);
+    let take = |plane: usize, to: &mut [[L; 4]]| {
+        for (a, to) in to.chunks_exact_mut(n).enumerate() {
+            let rows = [start(a, plane), start(a + 1, plane)];
+            let part = around(a, plane);
+            for (i, to) in part.clone().zip(&mut to[part]) {
+                let [[s0, d0], [s1, d1]] = rows.map(|row| {
+                    let at = row + i * L::N;
+                    let (first, second) = (L::load(&x[at..]), L::load(&x[at + 1..]));
+                    [first + second, first - second]
+                });
+                *to = [s0 + s1, d0 + d1, s0 - s1, d0 - d1];
+            }
+        }
+    };
+    // The same for the result: what the cells before a plane give it, and those behind.
+    let (mut ending, mut starting) = after.split_at_mut(n * across);
+    // Per cell of a row of nodes the sums and differences in x. Both rows are 0 again after each use.
+    let (mut give, mut next) = rows.as_flattened_mut().as_chunks_mut::<2>().0.split_at_mut(n);
+    let mut left = vec![L::Real::default(); row + 1];
+
+    let first = own.start.saturating_sub(1);
+    take(first, below);
+    for plane in first..own.end {
+        if plane < planes {
+            take(plane + 1, above);
+            for a in 0..across {
+                let next = around(a, plane + 1);
+                starting[a * n + next.start..a * n + next.end].fill([zero; 4]);
+                let part = filled(a, plane);
+                let weights = &weights.values[cells(a, plane) * row..][..row];
+                let weights = weights[part.start * L::N..part.end * L::N].chunks_exact(L::N);
+                let part = a * n + part.start..a * n + part.end;
+                let from = below[part.clone()].iter().zip(&above[part.clone()]);
+                let to = ending[part.clone()].iter_mut().zip(&mut starting[part]);
+                for ((weight, (below, above)), (ending, starting)) in weights.zip(from).zip(to) {
+                    let weight = L::load(weight);
+                    if weight.total() == 0.0 {
+                        continue;
+                    }
+                    for q in 0..4 {
+                        let sum = (below[q] + above[q]) * factors[q][0];
+                        let difference = (below[q] - above[q]) * factors[q][1];
+                        ending[q] += (sum + difference) * weight;
+                        starting[q] = (sum - difference) * weight;
+                    }
+                }
+            }
+        }
+        if own.contains(&plane) {
+            let mut before = 0..0;
+            for a in 0..=across {
+                // SAFETY: every item has its own planes, and the rows of nodes are more than `row` apart.
+                let to = unsafe { y.part(start(a, plane), row + 1) };
+                to.fill(L::Real::default());
+                let behind = if a < across { around(a, plane) } else { 0..0 };
+                let part = hull(before, behind.clone());
+                if a < across {
+                    let from = &ending[a * n..][behind.clone()];
+                    let to = give[behind.clone()].iter_mut().zip(&mut next[behind.clone()]);
+                    for ((give, next), [s, d, across_s, across_d]) in to.zip(from) {
+                        give[0] += *s + *across_s;
+                        give[1] += *d + *across_d;
+                        *next = [*s - *across_s, *d - *across_d];
+                    }
+                }
+                let sums = &mut give[part.clone()];
+                let left = &mut left[part.start * L::N..=part.end * L::N];
+                left[0] = L::Real::default();
+                for ([s, d], left) in sums.iter().zip(left[1..].chunks_exact_mut(L::N)) {
+                    (*s - *d).store(left);
+                }
+                let to = &mut to[part.start * L::N..=part.end * L::N];
+                for (i, [s, d]) in sums.iter().enumerate() {
+                    (*s + *d + L::load(&left[i * L::N..])).store(&mut to[i * L::N..][..L::N]);
+                }
+                to[sums.len() * L::N] = left[sums.len() * L::N];
+                sums.fill([zero; 2]);
+                std::mem::swap(&mut give, &mut next);
+                before = behind;
+            }
+        }
+        std::mem::swap(&mut below, &mut above);
+        std::mem::swap(&mut ending, &mut starting);
+    }
 }
 
 /// Sums and differences along the three axes; twice in a row gives 8 times the start.
@@ -107,7 +265,7 @@ where
 struct Level {
     layout: Layout,
     eigen: [f64; 8],
-    weights: Vec<f32>,
+    weights: Weights<f32>,
     inverse: Vec<f32>,
     x: Vec<f32>,
     b: Vec<f32>,
@@ -123,7 +281,7 @@ impl Level {
         Ok(Self {
             layout,
             eigen,
-            weights,
+            weights: Weights::new(&layout, weights)?,
             inverse,
             x: vector()?,
             b: vector()?,
@@ -243,7 +401,7 @@ pub struct Filter {
     eigen: [f64; 8],
     corner: f64,
     /// The share of each cell in the part.
-    weights: Vec<f64>,
+    weights: Weights<f64>,
     /// There may be nodes without a cell.
     cut: bool,
     inverse: Vec<f64>,
@@ -319,7 +477,7 @@ impl Filter {
             layout,
             eigen,
             corner: size[0] * size[1] * size[2] / 8.0,
-            weights,
+            weights: Weights::new(&layout, weights)?,
             cut: part.is_some(),
             inverse,
             levels,
@@ -335,7 +493,7 @@ impl Filter {
 
     pub fn weight(&self, cell: usize) -> f64 {
         let nx = self.layout.cells[0];
-        self.weights[cell / nx * stored_row(&self.layout) + cell % nx]
+        self.weights.values[cell / nx * stored_row(&self.layout) + cell % nx]
     }
 
     /// The right-hand side T `cell`: every cell gives each corner an eighth of its volume in the part times its value.
@@ -347,7 +505,10 @@ impl Filter {
         let b = Parts::new(&mut self.b);
         layout.cell_rows(pool, 5, &|j, k| {
             let w = j + layout.cells[1] * k;
-            let (cell, weights) = (&cell[w * nx..][..nx], &self.weights[w * stored_row(layout)..][..nx]);
+            let (cell, weights) = (
+                &cell[w * nx..][..nx],
+                &self.weights.values[w * stored_row(layout)..][..nx],
+            );
             for start in layout.around(j, k) {
                 // SAFETY: `cell_rows` gives this row to nobody else at the same time.
                 let b = unsafe { b.part(start, nx + 1) };
@@ -371,7 +532,7 @@ impl Filter {
             let rows = layout
                 .around(w % layout.cells[1], w / layout.cells[1])
                 .map(|s| &x[s..=s + nx]);
-            let weights = &self.weights[w * stored_row(layout)..];
+            let weights = &self.weights.values[w * stored_row(layout)..];
             for (i, (cell, weight)) in cell.iter_mut().zip(weights).enumerate() {
                 *cell = self.corner * weight * rows.iter().map(|row| row[i] + row[i + 1]).sum::<f64>();
             }
@@ -417,7 +578,8 @@ impl Filter {
         if let Some(direct) = &mut self.direct {
             // Every cell takes the mean of both planes, so that alone counts.
             direct.plane.level(&mut self.b);
-            direct.factorized = direct.factorized || direct.factorize(cx, &self.layout, &self.eigen, &self.weights)?;
+            direct.factorized =
+                direct.factorized || direct.factorize(cx, &self.layout, &self.eigen, &self.weights.values)?;
             if !direct.factorized {
                 self.direct = None;
             }
@@ -492,5 +654,63 @@ impl Filter {
             rest = sums.iter().sum();
         }
         Err(JobError::NotConverged { iterations: LIMIT })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::NativePool;
+
+    /// Against the matrix of each cell, on grids of awkward shapes with cut and empty cells and empty rows.
+    #[test]
+    fn a_product_is_the_sum_over_the_cells() {
+        for cells in [[1, 1, 1], [7, 9, 2], [8, 3, 21], [17, 41, 30], [16, 30, 41], [40, 7, 9]] {
+            let layout = Layout::new(cells);
+            let row = stored_row(&layout);
+            let mut values = vec![0.0; row * cells[1] * cells[2]];
+            for (w, values) in values.chunks_exact_mut(row).enumerate() {
+                for (i, value) in values[..cells[0]].iter_mut().enumerate() {
+                    *value = if w % 5 == 3 || (w * w / 7 % 3 != 0 && i / 8 != w * w % 5) {
+                        0.0
+                    } else {
+                        ((3 * i + 7 * w) % 4) as f64 / 3.0
+                    };
+                }
+            }
+            let weights = Weights::new(&layout, values).unwrap();
+            let eigen = eigenvalues([1.0, 0.7, 1.6], 1.3);
+            let mut x = vec![0.0; layout.len];
+            let mut expected = x.clone();
+            for k in 0..=cells[2] {
+                for j in 0..=cells[1] {
+                    for i in 0..=cells[0] {
+                        x[layout.node(i, j, k)] = ((i * 7 + j * 5 + k * 3) % 11) as f64 - 4.0;
+                    }
+                }
+            }
+            for w in 0..cells[1] * cells[2] {
+                let around = layout.around(w % cells[1], w / cells[1]);
+                for i in 0..cells[0] {
+                    let places: [usize; 8] = std::array::from_fn(|c| around[c >> 1] + i + (c & 1));
+                    let mut v = transform(places.map(|p| f64x4::splat(x[p])));
+                    v.iter_mut().zip(eigen).for_each(|(v, eigen)| *v *= f64x4::splat(eigen));
+                    for (place, v) in places.iter().zip(transform(v)) {
+                        expected[*place] += v[0] * weights.values[w * row + i];
+                    }
+                }
+            }
+            let mut one: Option<Vec<f64>> = None;
+            for threads in [1, 2, 5] {
+                let mut y = x.clone();
+                let pool = NativePool::new(threads).unwrap();
+                apply::<f64x4>(&pool, &layout, &eigen, &weights, &x, &mut y);
+                for (y, expected) in y.iter().zip(&expected) {
+                    assert!((y - expected).abs() < 1e-12, "{y} instead of {expected}");
+                }
+                let bits = |y: &[f64]| y.iter().map(|y| y.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&y), bits(one.get_or_insert_with(|| y.clone())));
+            }
+        }
     }
 }

@@ -847,7 +847,7 @@ export type JobId = number;
 export type ToEngine =
   /**
    * First and once. `single`: one thread, also where more are possible. `threads`: exactly so many, at most one for each logical processor;
-   * without it the core chooses, and an optimization on the processor changes the number while it runs. The result is the same. `graphics`: grids of cubes are solved on the graphics card if there is one;
+   * without it the core chooses, and an optimization changes the number while it runs. The result is the same. `graphics`: grids of cubes are solved on the graphics card if there is one;
    * the result is as exact, but not the same bit for bit. A card that the browser
    * imitates on the processor counts only with `software-too`, for tests.
    */

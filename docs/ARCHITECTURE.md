@@ -45,10 +45,15 @@ fast and slow cores share the work. Waiting threads spin briefly, then sleep. A 
 By default two thirds of the logical processors compute; beyond that the solver waits for memory: on 12 logical
 processors 8 threads were as fast as 12.
 
-An optimization on the processor starts with these and then looks for the best number itself (`module/src/thread-choice.ts`), unless the page asks for a
-fixed one: the present number and the next one up or down take turns for four samples of at least 0.2 seconds each, the faster one stays, and after a
-while it looks again, as a warm computer may want another number than a cool one. This costs no extra work, because the result does not depend on the
-number of threads. Threads that are not in use sleep in the pool. With the graphics card the number stays.
+An optimization starts with these and then looks for the best number itself (`module/src/thread-choice.ts`), unless the page asks for a
+fixed one. After the first iteration it halves the number for as long as that is not slower, with a sample of 0.05 seconds each: with 32 logical
+processors 21 threads took 1.4 times as long as 10. Then the present number and the next one up or down take turns for four samples of at least
+0.2 seconds each, the faster one stays, and after a while it looks again, as a warm computer may want another number than a cool one. This costs no
+extra work, because the result does not depend on the number of threads. Threads that are not in use sleep in the pool. The time that the core
+waits for the graphics card is left out.
+
+**No memory is taken in inner loops.** In WebAssembly all threads share one lock for it, so a buffer per row of nodes made the threads wait for each other:
+the density filter was no faster with 4 threads than with 1. `Layout::node_rows_with` gives each block of rows one buffer.
 
 One nightly toolchain is pinned for all builds (`core/rust-toolchain.toml`), because the threaded build needs `build-std` and the kernels
 need `portable_simd`.
@@ -102,6 +107,11 @@ at the start.
 
 - A load that hangs on void, because the design has come apart, can take more iterations than with one step (120 and 95 in one case).
 - The graphics card does the same.
+
+**The density filter** (`grid/filter.rs`) solves its equation three times per iteration, with conjugate gradients and a multigrid cycle. Its product goes
+through the grid in planes of nodes, so that neighboring cells share the sums along the axes. Beam 3D by half (82,944 cells), Chromium in the cloud, 4
+threads: 127 ms per iteration before, 51 ms now with that and without the lock described under "Threads"; the whole iteration 356 ms and 252 ms.
+Parts that leave most of their grid empty gain less: measured natively with 4 threads, a hollow box with walls of 3 cells took a fifth less time.
 
 **A single layer of cells** (`grid/plane.rs`, `mesh/sheet.rs`, `fronts.rs`) is what a plane problem is. Both planes of nodes then move alike along x and y and
 opposite along z, so one of them stands for both, with two or three unknowns per node.

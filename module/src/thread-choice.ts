@@ -8,8 +8,10 @@ const LEAST_MS = 200;
 const WORTH = 0.03;
 /** So many turns without a change until the neighbors are tried again: a warm computer may want another number than a cool one. */
 const REST = 40;
-/** The first iterations are unlike the later ones, and a page that times a few of them, to compare them with the graphics card, needs one number. */
+/** So many turns with the number of the first look, before the neighbors are tried: a page that times a few iterations there needs one number. */
 const FIRST_REST = 4;
+/** One sample of the first look. What it gets wrong, the turns set right later. */
+const LOOK_MS = 50;
 
 /**
  * Looks for the number of threads that computes fastest while a job runs. Every number gives the same result, so nothing is computed
@@ -27,6 +29,13 @@ export class ThreadChoice {
   private costs = { present: 0, other: 0 };
   private taken = { ms: 0, work: 0 };
   private rest = FIRST_REST;
+  /**
+   * The first look halves the number for as long as that is not slower, since the first number can be far too large and the turns take one
+   * step at a time. Holds the cost of the best number so far; `Infinity` before the first sample, null once the look is over.
+   */
+  private look: number | null = Infinity;
+  /** The first iteration also prepares the solver. */
+  private begun = false;
 
   /** `setThreads` takes effect with the next work. */
   constructor(
@@ -41,10 +50,18 @@ export class ThreadChoice {
 
   /** `work` in any unit that tells about how long it takes. */
   took(ms: number, work: number): void {
+    if (!this.begun) {
+      this.begun = true;
+      return;
+    }
     this.taken = { ms: this.taken.ms + ms, work: this.taken.work + work };
-    if (this.taken.ms < LEAST_MS) return;
+    if (this.taken.ms < (this.look === null ? LEAST_MS : LOOK_MS)) return;
     const cost = this.taken.ms / this.taken.work;
     this.taken = { ms: 0, work: 0 };
+    if (this.look !== null) {
+      this.lookFurther(cost, this.look);
+      return;
+    }
     if (this.rest > 0) {
       this.rest--;
       if (this.rest === 0) this.compare();
@@ -54,6 +71,18 @@ export class ThreadChoice {
     this.turn++;
     if (this.turn < TURNS.length) this.use();
     else this.decide();
+  }
+
+  private lookFurther(cost: number, best: number): void {
+    const half = this.ladder.findLast((n) => n <= this.inUse / 2);
+    if (cost <= best) this.threads = this.inUse;
+    if (cost <= best && half !== undefined) {
+      this.look = cost;
+      this.set(half);
+    } else {
+      this.look = null;
+      this.set(this.threads);
+    }
   }
 
   private get other(): number | undefined {
