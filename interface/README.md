@@ -13,7 +13,7 @@ between them: no shared memory, no functions. Neither side has to know how the o
 A core is a folder of static files with a module script `worker.js` in it, served from the address of the page:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/0.18.2/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/0.18.4/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 

@@ -429,7 +429,7 @@ a solid part:
    in a thousand points up to 0.9 cells away, such as the tip of an edge: `body_fitted` lets a few folds and lost tips pass, which here would be a
    wrong stress. Then the next size is tried, 7 % smaller, up to nine times. Refused meshes took most of the time, so a mesh that is not close after
    nine of its turns is given up, and one that leaves the surface in the last turns stays as it was before.
-   A result of more than 500,000 cells in its volume is refused: solving takes up to about 3 GB then, of the 4 GB that a page has.
+   A result of more than 600,000 cells in its volume is refused: solving takes about 3.3 GB then, of the 4 GB that a page has.
    For the search for the hole of a bolt and the seats of its heads, the points of the surface beside them are moved exactly onto them, by less than
    a third of a cell. The mesh itself stays: with its nodes moved, cells at the rim turned inside out. Where that is not enough for the bolt, the
    next size is tried as well.
