@@ -440,5 +440,5 @@ a solid part:
 
 At a spherical hollow the highest stress is 12 % too low with 3 cells over the radius and 6 % with 4. Eight results of four parts, smoothed before the
 cut, all got two meshes; between these the median change where stress is highest was below 1 %. At sharp inner corners and at the border of a support
-the exact stress is infinite, so there it grows with each smaller cell. No second mesh gets more than about 150,000 cells: a large thin part may have
+the exact stress is infinite, so there it grows with each smaller cell. No second mesh is made beyond that limit, or where memory runs out: a large thin part may have
 one only, and then nothing tells how exact it is.

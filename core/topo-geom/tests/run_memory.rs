@@ -140,7 +140,7 @@ fn what_symmetry_leaves_out_needs_little() {
                 most / count,
                 estimate / count
             );
-            //Aassert!(most <= estimate && estimate < 1.5 * most, "{most} {estimate}");
+            assert!(most <= estimate && estimate < 1.5 * most, "{most} {estimate}");
         }
     }
 }

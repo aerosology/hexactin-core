@@ -416,11 +416,9 @@ impl Recalculation {
         let moved = solid.displacement.as_chunks::<3>().0;
         let nodes = volume.node_of_point.iter().map(|n| *n as usize);
         let stress = nodes.clone().map(|n| solid.stress[n]).collect();
-        let larger = match self.done.take() {
-            Some(before) => {
-                let there = read_off(&before.surface, &before.stress, &surface.points, cx)?;
-                Some((there, before.values))
-            }
+        drop(job); // the arrays below may be as large
+        let at_larger = match &self.done {
+            Some(before) => Some(read_off(&before.surface, &before.stress, &surface.points, cx)?),
             None => None,
         };
         let displacement = nodes.map(|n| moved[n]).collect();
@@ -430,6 +428,7 @@ impl Recalculation {
         let sampling = Sampling::new(&surface, volume.clone(), &self.grid, cx)?;
         sampling.read(solid.stress.as_chunks::<1>().0, in_grid.as_chunks_mut::<1>().0);
         sampling.read(moved, &mut moved_in_grid);
+        let larger = at_larger.zip(self.done.take().map(|before| before.values));
         self.done = Some(Recalculated {
             displacement,
             surface,
@@ -448,13 +447,10 @@ impl Recalculation {
         });
         Ok(())
     }
-}
 
-impl Job for Recalculation {
     /// Tries one size of cells, or solves on a mesh.
-    fn step(&mut self, cx: &Context<'_>) -> Result<Status, JobError> {
-        cx.check_cancelled()?;
-        self.stage = match std::mem::replace(&mut self.stage, Stage::Done) {
+    fn next(&mut self, cx: &Context<'_>) -> Result<Stage, JobError> {
+        Ok(match std::mem::replace(&mut self.stage, Stage::Done) {
             Stage::Fit(number) => {
                 let size = self.size_of(number);
                 let volume = self.done.as_ref().map_or(self.result.report.volume, |before| {
@@ -466,10 +462,7 @@ impl Job for Recalculation {
                     JobError::BadInput("the surface of the result needs more cells than fit here".into())
                 } else {
                     match closely_fitted(&self.result, size, cx) {
-                        Ok(fitted) if self.is_new(&fitted) => {
-                            self.stage = Stage::Place(number, Box::new(fitted));
-                            return Ok(Status::Running);
-                        }
+                        Ok(fitted) if self.is_new(&fitted) => return Ok(Stage::Place(number, Box::new(fitted))),
                         Ok(_) => JobError::BadInput("the mesh is as before".into()),
                         Err(refused @ JobError::BadInput(_)) => refused,
                         Err(other) => return Err(other),
@@ -500,6 +493,17 @@ impl Job for Recalculation {
                 }
             }
             Stage::Done => Stage::Done,
+        })
+    }
+}
+
+impl Job for Recalculation {
+    fn step(&mut self, cx: &Context<'_>) -> Result<Status, JobError> {
+        cx.check_cancelled()?;
+        self.stage = match self.next(cx) {
+            // The values of the first mesh are worth more than none.
+            Err(JobError::OutOfMemory { .. }) if self.done.is_some() => Stage::Done,
+            next => next?,
         };
         Ok(match self.stage {
             Stage::Done => Status::Done,
