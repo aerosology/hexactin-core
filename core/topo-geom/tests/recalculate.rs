@@ -9,7 +9,7 @@ use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Material, Zone};
 use topo_geom::Surface;
-use topo_geom::place::{Effect, FaceCondition, Per};
+use topo_geom::place::{Effect, FaceCondition, Per, Spot};
 use topo_geom::recalculate::{Recalculated, Recalculation};
 
 type Vec3 = [f64; 3];
@@ -478,4 +478,74 @@ fn a_result_beside_the_plane_of_its_part_is_computed_as_a_whole() {
     close(force[2], 10.0, 1e-3);
     assert_eq!(made.values.effects[1], Effect::None);
     assert!(is_unfolded(&made, 0, 6.0) && !is_unfolded(&made, 1, 4.0));
+}
+
+fn holds(effect: &Effect) -> Vec3 {
+    let Effect::Holds { force, .. } = effect else {
+        panic!("{effect:?}");
+    };
+    *force
+}
+
+/// The result leaves the held face along a rough line, so other sides of cells are held on both sides of the middle.
+#[test]
+fn supports_that_end_roughly_hold_all_of_the_load() {
+    let part = surface(&cuboid([0.0; 3], [24.0, 12.0, 8.0], 1));
+    let conditions = vec![
+        hold(on(&part, 2, 0.0), [true; 3]),
+        force(on(&part, 2, 8.0), [0.0, 0.0, -100.0]),
+    ];
+    let mut unfolded = 0;
+    for seed in 1..=4 {
+        let mut random = Random(seed);
+        let mut result = surface(&cuboid([0.0; 3], [24.0, 12.0, 8.0], 24));
+        for p in result.points.iter_mut().filter(|p| p[2] == 0.0) {
+            let noise = 0.05 * (random.below(2001) as f64 / 1000.0 - 1.0);
+            p[2] = (((p[0] - 12.0).abs() - 5.0 + noise) * 0.1).max(0.0);
+        }
+        let made = recalculate(4, &result, &part, conditions.clone(), 1.5).unwrap();
+        close(holds(&made.values.effects[0])[2], 100.0, 1e-3);
+        unfolded += usize::from(is_unfolded(&made, 0, 12.0));
+    }
+    assert!(unfolded < 4, "none of these lines is rough enough");
+}
+
+/// The sides are the same but for a twentieth of a cell, by which one end misses its support.
+#[test]
+fn a_support_on_one_side_only_is_not_mirrored() {
+    let part = surface(&cuboid([0.0; 3], [24.0, 12.0, 8.0], 4));
+    let conditions = vec![
+        hold(on(&part, 0, 0.0), [true; 3]),
+        hold(on(&part, 0, 24.0), [true; 3]),
+        force(on(&part, 2, 8.0), [0.0, 0.0, -100.0]),
+    ];
+    let whole = recalculate(4, &part, &part, conditions.clone(), 1.5).unwrap();
+    assert!(is_unfolded(&whole, 0, 12.0));
+    for (low, high, held) in [(0.0, 23.925, 0), (0.075, 24.0, 1)] {
+        let result = surface(&cuboid([low, 0.0, 0.0], [high - low, 12.0, 8.0], 4));
+        let made = recalculate(4, &result, &part, conditions.clone(), 1.5).unwrap();
+        close(holds(&made.values.effects[held])[2], 100.0, 1e-3);
+        assert_eq!(made.values.effects[1 - held], Effect::None);
+    }
+}
+
+#[test]
+fn two_springs_that_are_images_hold_a_half_each() {
+    let part = surface(&cuboid([0.0; 3], [20.0, 20.0, 6.0], 1));
+    let below = on(&part, 2, 0.0);
+    let spot = |y: f64| FaceCondition::Within {
+        spot: Spot::Ball {
+            center: [5.0, y, 0.0],
+            radius: 3.0,
+        },
+        condition: Box::new(hold(below.clone(), [true; 3])),
+    };
+    let conditions = vec![spot(4.0), spot(16.0), force(on(&part, 0, 20.0), [0.0, 0.0, -50.0])];
+    let made = recalculate(4, &part, &part, conditions, 1.5).unwrap();
+    assert!(is_unfolded(&made, 1, 10.0));
+    let [one, other] = [0, 1].map(|n| holds(&made.values.effects[n]));
+    close(one[2], 25.0, 1e-3);
+    close(other[2], 25.0, 1e-3);
+    assert!(one[1].abs() > 0.1);
+    close(one[1], -other[1], 1e-6);
 }

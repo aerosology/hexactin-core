@@ -108,20 +108,29 @@ pub fn images(
     chosen.iter().map(image).collect()
 }
 
+/// For each condition the number of the one that is its image
+type Images = Vec<usize>;
+/// The same as pairs of a condition and its image, in any order
+type Pairs = Vec<[usize; 2]>;
+
 /// For the planes normal to x, y and z through the middle of the part: what mirroring makes of the loads if the part and
 /// its supports fall onto themselves.
 pub(crate) fn mirrored_loads(
     surface: &Surface,
     conditions: &[FaceCondition],
     cx: &Context<'_>,
-) -> Result<[Option<Kind>; 3], JobError> {
+) -> Result<[Option<(Kind, Images)>; 3], JobError> {
     let shape = Shape::new(surface, cx)?;
     let loads = Loads::new(surface, &shape, conditions, &[], cx)?;
     let part = Pieces::new(&shape, None, cx)?;
-    let mut all = [None; 3];
+    let mut all = [None, None, None];
     for (axis, own) in all.iter_mut().enumerate() {
         if part.falls_onto(&part, Turn::mirror(axis), cx)? {
-            *own = loads.after(Turn::mirror(axis), cx)?;
+            *own = loads.images(Turn::mirror(axis), cx)?.map(|(kind, pairs)| {
+                let mut images: Images = (0..conditions.len()).collect();
+                pairs.into_iter().for_each(|[one, image]| images[one] = image);
+                (kind, images)
+            });
         }
     }
     Ok(all)
@@ -283,6 +292,8 @@ fn normal([a, b, c]: [Vec3; 3], slim: f64) -> Option<Vec3> {
 }
 
 struct Load<'a> {
+    /// Of the condition
+    number: usize,
     condition: FaceCondition,
     /// All of its faces, also around a spot.
     pieces: Pieces<'a>,
@@ -323,6 +334,7 @@ impl<'a> Loads<'a> {
                 _ => vec![],
             };
             loads.push(Load {
+                number: n,
                 condition: condition.clone(),
                 pieces: Pieces::new(shape, Some(&triangles), cx)?,
                 spot: spot.map(|(spot, _)| spot),
@@ -335,16 +347,22 @@ impl<'a> Loads<'a> {
 
     /// What the turn makes of them; `None` if they and the supports do not fall onto themselves.
     fn after(&self, turn: Turn, cx: &Context<'_>) -> Result<Option<Kind>, JobError> {
+        Ok(self.images(turn, cx)?.map(|(kind, _)| kind))
+    }
+
+    /// The same with the numbers of each condition and its image.
+    fn images(&self, turn: Turn, cx: &Context<'_>) -> Result<Option<(Kind, Pairs)>, JobError> {
         for kind in [Kind::Kept, Kind::Reversed] {
-            if self.fall_onto_themselves(turn, kind, cx)? {
-                return Ok(Some(kind));
+            if let Some(pairs) = self.pairs(turn, kind, cx)? {
+                return Ok(Some((kind, pairs)));
             }
         }
         Ok(None)
     }
 
-    /// Whether the image of each is another of them. Two that are the same count twice.
-    fn fall_onto_themselves(&self, turn: Turn, kind: Kind, cx: &Context<'_>) -> Result<bool, JobError> {
+    /// `None` if the image of one is no other of them. Two that are the same count twice.
+    fn pairs(&self, turn: Turn, kind: Kind, cx: &Context<'_>) -> Result<Option<Pairs>, JobError> {
+        let mut pairs = vec![];
         let mut left: Vec<_> = self.0.iter().collect();
         for one in &self.0 {
             let mut image = None;
@@ -359,11 +377,11 @@ impl<'a> Loads<'a> {
                 }
             }
             let Some(image) = image else {
-                return Ok(false);
+                return Ok(None);
             };
-            left.swap_remove(image);
+            pairs.push([one.number, left.swap_remove(image).number]);
         }
-        Ok(true)
+        Ok(Some(pairs))
     }
 }
 
