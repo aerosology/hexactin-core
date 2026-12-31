@@ -1,82 +1,124 @@
-# The interface between a page and a compute core
+# Interface between a page and a compute core
 
-A page can compute with any core that is a worker script and speaks the messages of [protocol.ts](protocol.ts). Nothing else passes
-between them: no shared memory, no functions. Neither side has to know how the other is built. This folder has the MIT license.
+This page describes how a web page uses Hexactine Core. The core runs in a web worker and communicates with the page exclusively by messages; the
+two share neither memory nor functions. A page can therefore use any core that understands these messages, and the core can be used by any page.
+This folder is under the MIT license.
 
-| File | What it is |
+| File | Content |
 |---|---|
-| [protocol.ts](protocol.ts) | Every message, every kind of job, and `INTERFACE`, the number of this version. Both sides follow it. |
-| [client.ts](client.ts) | The page's side, ready to use. A page may write its own instead. |
+| [protocol.ts](protocol.ts) | Types of all messages and jobs, and the version number `INTERFACE` |
+| [client.ts](client.ts) | `EngineClient`, a ready-to-use implementation of the page's side. A page can use its own instead. |
 
-## Loading a core
+## Getting started
 
-A core is a folder of static files with a module script `worker.js` in it, served from the address of the page:
+The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
 const engine = new EngineClient(() => new Worker('/core/0.20.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
-Threads need a cross-origin isolated page (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, the
-second one on the files of the core as well). Without that the core computes on one thread. A Content-Security-Policy needs
-`script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and `connect-src 'self'`.
+`run` accepts an `AbortSignal` for cancellation and a function that receives the progress.
 
-With `graphics` in `init` a core may solve on the graphics card where the browser offers one (WebGPU); `ready` then names the card or says why none
-computes. The result is as exact, but not the same bit for bit, so a page asks for it only when its user has chosen that. `setGraphics` of
-`client.ts` starts the core anew with the other choice.
+### HTTP headers
 
-With `threads` in `init` a core computes on exactly so many. Without it an optimization may change the number while it runs; each `Iteration` says how many
-computed it, and the result is the same. `setThreads` of `client.ts` starts the core anew with another number.
+| Purpose | Header |
+|---|---|
+| Several threads; without these headers the core uses one thread | `Cross-Origin-Opener-Policy: same-origin` for the page, `Cross-Origin-Embedder-Policy: require-corp` for the page and the files of the core |
+| Pages with a Content-Security-Policy | `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'`, `connect-src 'self'` |
 
-## The order of the messages
+### Options
 
+| Option of `init` | Effect | Change with `client.ts` |
+|---|---|---|
+| `threads` | Fixed number of threads. Without it an optimization can change the number during the run to find the fastest. Each `Iteration` states the number used; the result does not depend on it. | `setThreads` |
+| `graphics` | Allows the graphics card (WebGPU) to solve problems on grids of cubes. `ready` states the name of the card or why none is used. The result is equally accurate, but not identical bit for bit. A page should therefore only activate it if the user has chosen it. | `setGraphics` |
+| `build` | `single` selects the variant with one thread. | – |
+
+`setThreads` and `setGraphics` restart the core. The opened part and the last optimization are lost.
+
+## Course of a job
+
+```mermaid
+sequenceDiagram
+    participant P as Page
+    participant C as Core
+    P->>C: init {build?, threads?, graphics?}
+    C-->>P: ready {interface, capabilities}
+    P->>C: start {id, spec}
+    loop any number of times
+        C-->>P: progress {id, progress}
+        P->>C: density-read {id}, if a density was included
+    end
+    C-->>P: done {id, result, ms} or failed {id, issue}
 ```
-page                                     core
- init {build?, threads?, graphics?} ──▶
-                                ◀──      ready {interface, capabilities}      or fatal {message}
- start {id, spec}               ──▶
-                                ◀──      progress {id, progress}              any number of times
- density-read {id}              ──▶                                           after each progress with a density
-                                ◀──      done {id, result, ms}                or failed {id, issue}, exactly one
-```
 
-- **One job at a time.** Another `start` meanwhile fails with `busy`. The page counts `id` up from 1.
-- **`cancel {id}`** ends a job with `failed` and the code `cancelled`. A page may replace a core that takes longer than it wants to wait:
-  it ends the worker and starts a new one.
-- **`stop {id}`** ends an optimization after the running iteration with a `done` and the design reached so far. `resume` goes on from it.
-- **`fatal`** ends the core. Nothing of it can be used any more; the page starts a new worker. It may come at any time.
-- **What a core keeps** between jobs is the part opened last, for `group-faces`, `plan-grid` and `fit-mesh`, and the last optimization, for `resume`.
-  Everything else is in the job itself, so files and optimizations may run on two workers.
-- **An optimizer of one's own** needs no part of the core: `analyze-part` places a part once, `evaluate` then takes a design and gives back the
-  compliance and the volume with their derivatives, for one or several loads, and `deform` says how the solid part moves under each. The core
-  decides nothing about the next design. `place-density` takes a finished part instead of a design, and `displace` says how that moves
-  under any forces at its nodes, also under those of its conditions, which `place-density` returns with the solid share of each cell.
-  With a `tolerance` it stops early and also returns the forces `left`, which are missing for an exact displacement: several times faster for a
-  method that improves on it.
-  A part that is the same on both sides of a plane, loads and supports too, may be placed by `half`: once for forces whose image acts beyond the plane
-  and once for those that are reversed there. Each half takes about half of the time and memory, and two cores can compute them side by side.
-  The core keeps the last `analyze-part` or the last optimization, not both.
-- **Kinds of jobs** are the keys of `Jobs` in `protocol.ts`, with what each takes, reports and returns. A core that lacks one answers `bad-input`.
+Each job ends with exactly one message `done` or `failed`, unless the core as a whole fails with `fatal`. The core processes one job at a time and
+refuses another one with the code `busy`. The page numbers the jobs in ascending order from 1.
 
-## Large arrays
+| Message | Meaning |
+|---|---|
+| `cancel {id}` | Cancels the job, which then ends with `failed` and the code `cancelled`. If the core takes too long, the page can terminate the worker and start a new one. |
+| `stop {id}` | Ends an optimization after the current iteration. It returns `done` with the design reached so far, which `resume` can continue. |
+| `fatal {message}` | The core cannot continue. It can occur at any time, also instead of `ready`. The page has to start a new worker. |
 
-Every array is moved (a transfer list with `postMessage`), not copied: this costs the same few microseconds for any size. The sender cannot
-use it afterwards. A page that still needs an array of a job leaves it out of the transfer list; `client.ts` moves only the bytes of a file, the
-design of an `evaluate` and the forces of a `displace`.
+## Jobs
 
-A running optimization reports about 20 times a second at most. The density comes with a report only if the page has answered the one
-before with `density-read`, otherwise the report has `null` in its place. So a slow page gets the newest state and never a queue.
+The interface `Jobs` in [protocol.ts](protocol.ts) defines input, progress and result of each job. If a core does not support a job, it answers
+with the code `bad-input`.
 
-From the core's memory to the page, measured in Chromium on 4 processors:
+| Purpose | Jobs |
+|---|---|
+| Open a part and examine it | `open-file`, `group-faces`, `find-holes`, `find-symmetry` |
+| Prepare a grid or a mesh | `plan-grid`, `fit-mesh` |
+| Optimize | `optimize-part`, `resume`; `optimize` for a problem that is already discretized |
+| Evaluate and save | `recalculate`, `save-result`, `save-mesh` |
+| Analyze designs for an optimizer of the page | `analyze-part`, `evaluate`, `deform` |
+| Displacements of a finished part under given forces | `analyze-part`, `place-density`, `displace` |
+| Test the installation | `system-check` |
 
-| Values | on the way | of that, the page is busy | copied instead of moved |
+**State of the core.** Between jobs the core keeps two things: the part opened last, which `group-faces`, `plan-grid` and `fit-mesh` use, and the
+last optimization or the last `analyze-part`, whichever came later. All other data is contained in the job. Files and optimizations can therefore
+be processed by two workers. An error or a cancellation also discards the kept optimization or analysis.
+
+### Using an optimizer of the page
+
+A page can determine the designs itself and use the core only for the analysis:
+
+1. `analyze-part` discretizes the part once with its conditions and loads.
+2. `evaluate` takes a design and returns compliance and volume with their derivatives, for one or several loads. It is repeated for each
+   iteration.
+3. `deform` returns stress and displacement of the solid part under each load.
+
+### Displacements of a finished part
+
+After `analyze-part`, `place-density` takes a finished part instead of a design. It returns the solid share of the cells and the nodal forces of
+the conditions. `displace` then computes the displacements for any given nodal forces.
+
+- **Approximate solutions.** With `tolerance` the computation ends early. The core then also returns the forces `left` that are missing for an
+  exact solution. This is several times faster and suitable for methods that improve the solution themselves.
+- **Symmetric parts.** With `half`, a part that is symmetric about a plane together with its loads and supports is placed as one half: once for
+  symmetric and once for antisymmetric forces. Each half requires about half the time and memory, and two cores can compute them in parallel.
+
+## Transfer of arrays
+
+Arrays are transferred, not copied. The time for the page is thus independent of their size, but the sender can no longer use them. A page that
+still needs an array has to omit it from the transfer list. `client.ts` transfers the content of a file, the design of `evaluate` and the forces
+of `displace`.
+
+An optimization reports its progress up to about 20 times per second. A report contains the density only if the page has confirmed the previous
+one with `density-read`; otherwise it contains `null`. A slow page thus receives the newest state and never a queue of outdated ones.
+
+Transfer from the core to the page, measured in Chromium with 4 processors:
+
+| Number of values | Total time | Time on the page's thread | Copy instead of transfer |
 |--:|--:|--:|--:|
 | 343,000 | 0.6 ms | 0.01 ms | 1.4 ms |
 | 1,000,000 | 1.2 ms | 0.01 ms | 3.9 ms |
-| 5,100,000 (the largest grid) | 6.5 ms | 0.02 ms | 21 ms |
+| 5,100,000 | 6.5 ms | 0.02 ms | 21 ms |
 
 ## Versions
 
-`INTERFACE` rises with every change that the other side would not understand: a message or field that is renamed, removed, newly
-required or means something else. What is only added and may be ignored leaves it as it is. A core says its number in `ready`; the client refuses another
-one with a message. The version of the core itself is independent of it.
+`INTERFACE` is increased with every change that the other side would not understand: a message or field that is renamed, removed, newly required
+or changed in meaning. Additions that can be ignored do not increase it. The core states its number in `ready`, and the client refuses a different
+one with an error message. The version of the core is independent of this number.
