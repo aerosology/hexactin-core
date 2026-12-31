@@ -168,6 +168,38 @@ with the shape function $`N_i`$ of node $`i`$. The integral extends over the par
 *Deck of prescribed solid material, fixed at both ends, with a volume fraction of 0.3. (a) Load on the deck, no weight. (b) The same load and the
 weight of the part. (c) Weight only.*
 
+**Influence of the size.** Whether the weight matters depends on its ratio to the other loads, and therefore on the size of the part. If all lengths
+are multiplied by $`s`$ and all forces on faces by $`s^2`$, these forces cause the same stresses as before. Without body forces the optimal design
+is then the same at any size, provided that the filter radius and the cells are scaled as well. The weight, however, grows with the volume, that is,
+with $`s^3`$. Relative to the other forces it becomes $`s`$ times as large.
+
+![Three designs of an arm that is fixed at the left end and pulled horizontally at the right end: without gravity a straight bar, with gravity and a length of 0.6 m the same bar, with gravity and a length of 60 m an arm that is braced against the wall](../images/gravity-and-size.png)
+
+*Steel arm, fixed on the left and pulled horizontally at the upper part of the right end, with a volume fraction of 0.3. (a) Without gravity the
+designs for both lengths are the same. (b) With gravity, 0.6 m long. (c) With gravity, 60 m long. From (b) to (c) all lengths are multiplied by 100
+and the pull by 100².*
+
+| | 0.6 m long | 60 m long |
+|---|---|---|
+| Design domain | 600 × 300 × 2.5 mm | 60 × 30 × 0.25 m |
+| Pull | 3.5 kN | 35 MN |
+| Weight of the design | 10.4 N, 0.3 % of the pull | 10.4 MN, 30 % of the pull |
+| Optimal design with gravity | Straight bar | Arm braced against the wall |
+
+Without gravity a straight bar in the line of the pull is optimal, because it is only stretched. Its weight also bends it, at any size. The figure
+shows the undeformed designs. For the straight bar, beam theory gives:
+
+| Straight bar | 0.6 m long | 60 m long |
+|---|---|---|
+| Stretch due to the pull | 0.04 mm | 4.4 mm |
+| Deflection of the free end due to the weight | 0.009 mm | 88 mm |
+| Stress due to the pull | 16 N/mm² | 16 N/mm² |
+| Largest bending stress due to the weight | 0.9 N/mm² | 92 N/mm² |
+
+In the small arm the bending is so small that a brace would cost more stiffness against the pull than it gains against the weight, and gravity
+does not change the design. In the large arm the optimization uses part of the material for a brace that supports the arm from below. Under the
+pull and its own weight, the compliance of the braced arm is about half that of a straight bar with the same amount of material.
+
 **Sensitivities.** Since the load depends on the design, the derivative of the compliance has a second term:
 
 ```math
