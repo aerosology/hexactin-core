@@ -1,0 +1,7 @@
+{
+  "about": "Reference of the system check (core/topo-core/src/check.rs), the same bit for bit natively and in every browser. From: hexactine check --cells 32",
+  "cells": 32,
+  "iterations": 88,
+  "center": 0.056129346055917725,
+  "checksum": "2d41f4668bf2ecfd"
+}

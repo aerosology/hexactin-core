@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Graphics card against processor</title>
+    <link rel="stylesheet" href="./bench.css" />
+  </head>
+  <body>
+    <h1>Graphics card against processor</h1>
+    <p>Computes the same part twice, first on the processor alone, then with the graphics card. The beam is a full box; the bracket fills nearly all
+      of its grid and has cut cells, springs and bolts. Plug the computer in, leave this tab in front, and let
+      nothing else compute meanwhile.</p>
+    <p>If it stops with “no WebGPU”, “no graphics card” or “only imitates”, the browser does not use the card. Take a current Chrome or Edge. On Linux the
+      Vulkan driver of the card has to be installed (Ubuntu and Debian: <code>mesa-vulkan-drivers</code>), and Chrome gives a page the card only if it draws
+      with Vulkan itself, even where <code>chrome://gpu</code> lists the card. This starts it so, with a profile of its own (or <code>chromium</code>):<br />
+      <code>google-chrome --user-data-dir=/tmp/hexactine-gpu --enable-unsafe-webgpu --ozone-platform=x11 --use-angle=vulkan
+        --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE</code></p>
+    <p id="buttons"></p>
+    <p id="state" role="status"></p>
+    <table>
+      <thead>
+        <tr><th>Part</th><th>Cubes</th><th>Solver</th><th>Per iteration, median</th><th>Last ten iterations</th><th>Of these, waiting for the card</th><th>Steps of the solver</th><th>All</th><th>Largest deviation of the compliance</th></tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <pre id="profile"></pre>
+    <button id="copy">Copy the results</button>
+    <script type="module" src="./bench.ts"></script>
+  </body>
+</html>

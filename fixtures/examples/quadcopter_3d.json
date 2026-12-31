@@ -1,0 +1,188 @@
+{
+    "id": "quadcopter_3d",
+    "name": "Quadcopter Frame 3D",
+    "description": "3D quadcopter frame topology optimization. Four motors at the arm tips (±60, ±60) pull upward against the central payload weight. Solid zones enforce the hub and motor mounts. Landing gear pads add secondary loads. Full x/y/diagonal mirror symmetry → quarter-domain exploitation possible.",
+    "mesh": {
+        "type": "box",
+        "domain": [
+            [-100, -100, -25],
+            [ 100,  100,  25]
+        ],
+        "resolutions": {
+            "coarse": [40, 40, 10],
+            "normal": [80, 80, 20],
+            "fine":   [120, 120, 30]
+        },
+        "default_elem_type": "hex"
+    },
+    "material": {
+        "E": 70000.0,
+        "nu": 0.33
+    },
+    "solver": {
+        "petsc": {
+            "ksp_type": "cg",
+            "pc_type": "gamg",
+            "ksp_rtol": 1e-8
+        }
+    },
+    "optimization": {
+        "opt_tol": 1e-4,
+        "epsilon": 1e-6,
+        "vol_frac": 0.12,
+        "penalty": 3.0,
+        "filter_radius": 8.0,
+        "move_limit": 0.02,
+        "beta_interval": 50,
+        "beta_max": 128.0,
+        "objective_function": "Minimize Compliance",
+        "use_oc": true,
+        "opt_compliance": true
+    },
+    "boundary_conditions": {
+        "regions": {
+            "center_fix":
+                "less(x[0]**2 + x[1]**2, 15**2) & greater(x[2], 15)",
+
+            "solid_under_fix":
+                "less(x[0]**2 + x[1]**2, 15**2) & greater(x[2], 20)",
+
+            "motor_fr":
+                "less((x[0]-75)**2 + (x[1]-75)**2, 8**2) & greater(x[2], 15)",
+            "motor_fl":
+                "less((x[0]+75)**2 + (x[1]-75)**2, 8**2) & greater(x[2], 15)",
+            "motor_br":
+                "less((x[0]-75)**2 + (x[1]+75)**2, 8**2) & greater(x[2], 15)",
+            "motor_bl":
+                "less((x[0]+75)**2 + (x[1]+75)**2, 8**2) & greater(x[2], 15)",
+
+            "void_motor_fr":
+                "less((x[0]-75)**2 + (x[1]-75)**2, 10**2) & greater(x[2], 15)",
+            "void_motor_fl":
+                "less((x[0]+75)**2 + (x[1]-75)**2, 10**2) & greater(x[2], 15)",
+            "void_motor_br":
+                "less((x[0]-75)**2 + (x[1]+75)**2, 10**2) & greater(x[2], 15)",
+            "void_motor_bl":
+                "less((x[0]+75)**2 + (x[1]+75)**2, 10**2) & greater(x[2], 15)",
+
+            "landing_fr":
+                "less((x[0]-40)**2 + (x[1]-40)**2, 5**2) & less(x[2], -15)",
+            "landing_fl":
+                "less((x[0]+40)**2 + (x[1]-40)**2, 5**2) & less(x[2], -15)",
+            "landing_br":
+                "less((x[0]-40)**2 + (x[1]+40)**2, 5**2) & less(x[2], -15)",
+            "landing_bl":
+                "less((x[0]+40)**2 + (x[1]+40)**2, 5**2) & less(x[2], -15)",
+
+            "void_box":
+                "greater(x[0], -15) & less(x[0], 15) & greater(x[1], -15) & less(x[1], 15) & greater(x[2], -5) & less(x[2], 5)",
+
+
+            "void_bottom_center":
+                "greater(x[0], -35) & less(x[0], 35) & greater(x[1], -35) & less(x[1], 35) & greater(x[2], -25) & less(x[2], -15)",
+
+            "void_bottom_px":
+                "greater(x[0], 35) & less(x[0], 90) & greater(x[1], -35) & less(x[1], 35) & greater(x[2], -25) & less(x[2], -15)",
+
+            "void_bottom_nx":
+                "less(x[0], -35) & greater(x[0], -90) & greater(x[1], -35) & less(x[1], 35) & greater(x[2], -25) & less(x[2], -15)",
+
+            "void_bottom_py":
+                "greater(x[0], -35) & less(x[0], 35) & greater(x[1], 35) & less(x[1], 90) & greater(x[2], -25) & less(x[2], -15)",
+
+            "void_bottom_ny":
+                "greater(x[0], -35) & less(x[0], 35) & less(x[1], -35) & greater(x[1], -90) & greater(x[2], -25) & less(x[2], -15)"
+        },
+
+        "disp_bc": [
+            {
+                "region": "center_fix",
+                "value": [0, 0, 0]
+            }
+        ],
+
+        "traction_bcs": [
+            {
+                "region": "motor_fr",
+                "value": [0, 0, 2.0]
+            },
+            {
+                "region": "motor_fl",
+                "value": [0, 0, 2.0]
+            },
+            {
+                "region": "motor_br",
+                "value": [0, 0, 2.0]
+            },
+            {
+                "region": "motor_bl",
+                "value": [0, 0, 2.0]
+            },
+            {
+                "region": "landing_fr",
+                "value": [0, 0, -0.5]
+            },
+            {
+                "region": "landing_fl",
+                "value": [0, 0, -0.5]
+            },
+            {
+                "region": "landing_br",
+                "value": [0, 0, -0.5]
+            },
+            {
+                "region": "landing_bl",
+                "value": [0, 0, -0.5]
+            }
+        ],
+
+        "body_force": [0.0, 0.0, 0.0],
+
+        "zones": [
+            {
+                "region": "void_box",
+                "type": "void_zone"
+            },
+            {
+                "region": "void_bottom_center",
+                "type": "void_zone"
+            },
+            {
+                "region": "void_bottom_px",
+                "type": "void_zone"
+            },
+            {
+                "region": "void_bottom_nx",
+                "type": "void_zone"
+            },
+            {
+                "region": "void_bottom_py",
+                "type": "void_zone"
+            },
+            {
+                "region": "void_bottom_ny",
+                "type": "void_zone"
+            },
+            {
+                "region": "solid_under_fix",
+                "type": "solid_zone"
+            },
+            {
+                "region": "void_motor_fr",
+                "type": "void_zone"
+            },
+            {
+                "region": "void_motor_fl",
+                "type": "void_zone"
+            },
+            {
+                "region": "void_motor_br",
+                "type": "void_zone"
+            },
+            {
+                "region": "void_motor_bl",
+                "type": "void_zone"
+            }
+        ]
+    }
+}

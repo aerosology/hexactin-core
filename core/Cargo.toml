@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["topo-core", "topo-geom", "topo-wasm", "topo-cli"]
+
+[workspace.package]
+version = "0.20.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+# See clippy.toml; the libraries turn it on outside of their tests.
+disallowed_methods = "allow"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+# Optimized tests: numerical tests are far too slow in the plain dev build. Debug assertions and overflow checks stay on.
+[profile.test]
+opt-level = 2
+debug = "line-tables-only"

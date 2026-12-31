@@ -1,0 +1,25 @@
+//! The computations. Pure Rust: the browser layer is `topo-wasm`, the native command line `topo-cli`.
+//!
+//! Every parallel loop runs on [`pool::Pool`], and every sum has a fixed order, so a result depends neither on the
+//! number of threads nor on whether it was computed natively or in a browser.
+
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+#![feature(portable_simd)]
+
+pub mod accelerator;
+mod banded;
+pub mod check;
+pub mod discretization;
+pub mod faces;
+mod fronts;
+mod gradients;
+pub mod grid;
+pub mod job;
+pub mod math;
+pub mod mesh;
+pub mod opt;
+pub mod pool;
+pub mod problem;
+mod stress;
+pub mod symmetry;
+pub mod vector;

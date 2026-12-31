@@ -1,0 +1,6 @@
+# One pinned nightly for everything: the threaded WebAssembly build needs it (build-std with atomics), and the same
+# compiler for the native and both browser builds keeps their results comparable bit for bit.
+[toolchain]
+channel = "nightly-2026-10-12"
+components = ["rustfmt", "clippy", "rust-src"]
+targets = ["wasm32-unknown-unknown"]

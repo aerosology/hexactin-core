@@ -1,0 +1,20 @@
+[package]
+name = "topo-wasm"
+description = "The browser layer: thin wasm-bindgen exports over topo-core and topo-geom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+topo-core = { path = "../topo-core" }
+topo-geom = { path = "../topo-geom" }
+# The wasm-bindgen command line tool must have exactly this version (core/build.mjs checks it).
+wasm-bindgen = "=0.2.129"
+js-sys = "0.3.106"

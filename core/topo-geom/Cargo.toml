@@ -1,0 +1,17 @@
+[package]
+name = "topo-geom"
+description = "Reading parts, their surface and its faces. Pure Rust, no browser, no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+topo-core = { path = "../topo-core" }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+
+[dev-dependencies]
+serde_json = "1"

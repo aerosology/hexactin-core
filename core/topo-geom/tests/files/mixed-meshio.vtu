@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian" compressor="vtkZLibDataCompressor">
+<!--This file was created by meshio v5.3.5-->
+<UnstructuredGrid>
+<Piece NumberOfPoints="13" NumberOfCells="5">
+<Points>
+<DataArray type="Float64" Name="Points" NumberOfComponents="3" format="binary">
+AQAAAACAAAA4AQAALwAAAA==eJxjYMAHPtjjFyckT8hcdHXo4sSqY3DAYRGaOEz9AzQapu4HDvEP+9FpADlYGgU=
+</DataArray>
+</Points>
+<Cells>
+<DataArray type="Int64" Name="connectivity" format="binary">
+AQAAAACAAADYAAAAMgAAAA==eJxjYIAARijNBKWZoTQLlGaF0mxQmh2HPg4c6jmJNI8LhzxMnBtNnhNNHUweADY4AJs=
+</DataArray>
+<DataArray type="Int64" Name="offsets" format="binary">
+AQAAAACAAAAoAAAAFgAAAA==eJzjYIAAPigtDKXFobQ0lAYABzgAXA==
+</DataArray>
+<DataArray type="Int64" Name="types" format="binary">
+AQAAAACAAAAoAAAAEwAAAA==eJzjYYAAXijNB6W50GgABegAPA==
+</DataArray>
+</Cells>
+<CellData>
+<DataArray type="Int64" Name="material" format="binary">
+AQAAAACAAAAoAAAAEQAAAA==eJxjZIAARijNhIMGAADQAAk=
+</DataArray>
+</CellData>
+</Piece>
+</UnstructuredGrid>
+</VTKFile>
