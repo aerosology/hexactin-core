@@ -70,7 +70,7 @@ impl Turn {
         }
     }
 
-    fn back(self) -> Self {
+    pub(crate) fn back(self) -> Self {
         let mut back = Self::SAME;
         for d in 0..3 {
             back.from[self.from[d]] = d;

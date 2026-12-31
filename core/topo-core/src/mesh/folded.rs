@@ -338,6 +338,25 @@ impl Folded {
         Ok(())
     }
 
+    /// What one of the images of a node holds, all of them do.
+    pub fn join_fixed(&self, fixed: &mut [bool]) -> Result<(), JobError> {
+        let either = |a: [bool; 3], b: [bool; 3]| std::array::from_fn(|c| a[c] || b[c]);
+        let mut joined = try_vec([false; 3], self.mesh.points.len())?;
+        let fixed = fixed.as_chunks_mut::<3>().0;
+        for (held, (node, image)) in fixed.iter().zip(&self.nodes).filter(|(_, n)| n.0 != NONE) {
+            let back = self.images[*image as usize].turn.back();
+            joined[*node as usize] = either(joined[*node as usize], back.along_axes(*held));
+        }
+        for Images { node, all } in &self.planes {
+            let own = joined[*node as usize];
+            joined[*node as usize] = all.iter().fold(own, |sum, i| either(sum, i.turn.along_axes(own)));
+        }
+        for (held, (node, image)) in fixed.iter_mut().zip(&self.nodes).filter(|(_, n)| n.0 != NONE) {
+            *held = self.images[*image as usize].turn.along_axes(joined[*node as usize]);
+        }
+        Ok(())
+    }
+
     /// The zones of the computed cells
     fn joined(&self, zones: &[Zone]) -> Result<Vec<Zone>, JobError> {
         let first = |cell: u32| *self.orbits.get(cell as usize).unwrap_or(&cell) as usize;
