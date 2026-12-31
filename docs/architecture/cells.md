@@ -46,7 +46,7 @@ generated. The generator chooses a procedure by the shape of the part:
 
 | Shape | Procedure |
 |---|---|
-| Round tubes, also with holes through the wall | Structured mesh of the unrolled wall, mapped back onto the cylinder |
+| Round tubes with holes through the wall | Structured mesh of the unrolled wall, mapped back onto the cylinder |
 | Plane faces and cylinders along three orthogonal directions | Blocks between the planes, with concentric rings around each cylinder |
 | Flat parts of constant thickness | Quadrilateral mesh of the outline, extruded in layers |
 | All others | Cubes in the interior, joined to the surface by an adapted layer of hexahedra |
@@ -84,7 +84,7 @@ It is therefore off by default. It is available for grids of cubes only.
 
 ---
 
-Implementation details and measurements: [working notes](../notes/cells.md)
+Mesh generator and mesh continuation in detail: [working notes](../notes/cells.md)
 
 ## References
 

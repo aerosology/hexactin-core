@@ -14,8 +14,8 @@ run has not yet produced densities near 1, half of the largest density is used i
 
 At the end of a run the solid part, not the density field, is analyzed under the same loads: material above the threshold has the full stiffness,
 everything else a relative stiffness of $`10^{-6}`$. Places where loads act count as solid to a depth of about half a cell, so that a gap in the
-design does not leave a load without material. [Body forces](optimization.md#body-forces) act on the solid material only. In cells crossed by the isosurface, each integration point is weighted with the share of material
-around it. The analysis takes about as long as one iteration.
+design does not leave a load without material. [Body forces](optimization.md#body-forces) act on the solid material only. In cells crossed by the
+isosurface, each integration point is weighted with the share of material around it. The analysis takes about as long as one iteration.
 
 **Stress recovery.** In linear elements the strain is most accurate at the integration points, whereas the largest stress usually occurs at the
 surface. For each node a linear function is therefore fitted to the strains at the surrounding integration points by weighted least squares and
@@ -68,7 +68,7 @@ unconnected bodies.
 
 ---
 
-Implementation details and measurements: [working notes](../notes/results.md)
+Accuracy and recalculation in detail: [working notes](../notes/results.md)
 
 ## References
 

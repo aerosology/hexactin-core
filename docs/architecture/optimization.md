@@ -209,7 +209,7 @@ continued from it agrees with the uninterrupted one within the tolerance of the 
 
 ---
 
-Implementation details and measurements: [working notes](../notes/optimization.md)
+Interface to the solver, displacement limit in detail, external optimizers: [working notes](../notes/optimization.md)
 
 ## References
 

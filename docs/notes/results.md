@@ -1,87 +1,71 @@
-# Notes: Results
+# Working notes: evaluation and export
 
-> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For the methods read [results.md](../architecture/results.md).
+These notes supplement [Evaluation and export](../architecture/results.md). They state the accuracy of stress and displacement and describe the
+recalculation in detail.
 
-## Stress and displacement
+## Accuracy of the analysis at the end of a run
 
-**Stress and displacement** are those of the saved part, not of the design with its partly filled cells. When a run ends or is stopped,
-`Optimization::solid` runs one more analysis: solid where the density exceeds the level at which the surface is drawn and saved, void elsewhere.
-Each quadrature point gets the share of its piece of the cell that lies above that level, from the density there and how much it varies
-across the cell (`stiffness_above`). Supports, springs and contacts stay as in the last iteration. This takes about as long as one
-iteration, and a run that goes on afterwards is the same bit for bit.
+This analysis uses the grid of the optimization, without a recalculation. Reference: the same shape, cut exactly out of the grid.
 
-- Checked against the same shape cut out of the grid with exact shares: once a cantilever is formed (60 iterations and more), its largest
-  displacement and the median of the stress on its surface agree within 1 %; a tenth of the surface is off by more than 20 % at most. After 25
-  iterations, while the shape is still blurred, the displacement is 12 % too small. The design itself had 30 to 40 % too much stress even
-  after 200 iterations. On a coarse grid the highest percent of the stress is less sure: up to 23 % too high at 16 cells across.
-- The void has a stiffness of its own, 1e-6, whatever ε is set for the design.
-- If void takes up more than 1 % of the work of the load, the part does not carry it: it is in pieces, or the load acts beside it. Then
-  there are no values.
-- Where the design leaves a gap under a load, the part counts as solid there, about half a cell deep. Without that, the load on the gap would have
-  nothing to act on.
-- Linear cells know the strain at their quadrature points only, not at the surface where it is largest; so for each node a linear function
-  is fitted to the strain at the points around it, each weighted with its stiffness (`stress.rs`). At a circular hole in a
-  plate under tension the peak is then 14, 8 and 3 % below the analytical solution with 4, 8 and 16 cells over the radius, where the plain mean gives
-  29, 17 and 9 %.
+| State of the design | Deviation |
+|---|---|
+| Struts formed, 60 iterations or more | Largest displacement and median of the surface stress within 1 %; at most 10 % of the surface deviates by more than 20 % |
+| 25 iterations, still blurred | Displacement 12 % too small |
+| Coarse grid with 16 cells across | Stress exceeded on 1 % of the surface: up to 23 % too high |
+| Evaluation of the density field instead of the solid part, after 200 iterations | Stress 30 to 40 % too high |
 
-## What each condition does
+The last row is the reason why the solid part is analyzed separately.
 
-**What each condition does to that part** (`place/acts.rs`, `Run::effects`): a load or an output moves its faces by the mean of the displacement
-over them, weighted as the load is spread; a support, spring or bolt holds the part with a force and a moment about the center of its faces.
+**Stress recovery.** At a circular hole in a plate under tension, the maximum stress is below the analytical solution by:
 
-- The force of a spring or contact comes from its own stiffness and the movement of its faces, that of fixed nodes from the stiffness of the
-  cells around them (`Discretization::answer`) less the loads and springs there. So nothing is spread or estimated, and all
-  forces and moments balance the loads within the tolerance of the solver.
-- Where two conditions fix the same node in the same direction, each takes an equal share.
-- With symmetry they are those of the whole part, also where the loads are reversed. Both halves of a surface are rarely triangulated alike; the
-  computed one counts for both, as in the solution (`Acts::mirrored`, on a mesh `Acts::unfolded`).
+| Cells along the radius | 4 | 8 | 16 |
+|---|--:|--:|--:|
+| Linear function fitted to the strains | 14 % | 8 % | 3 % |
+| Simple mean of the strains | 29 % | 17 % | 9 % |
 
-## Saving
+## Reactions
 
-**Saving a result** (`result-save.ts`) runs in the module. The core lays a closed surface around the density as the view shows it;
-beyond the last cells the density counts as zero, so the surface reaches past the sides of the part. Manifold (`result-mesh.ts`, the package
-`manifold-3d`, 0.6 MB) takes away what the allowed deviation permits, cuts with the triangles of the part and says of each triangle where it
-comes from: that tells which bodies join a force with a support. This is the STL file. For a STEP file OpenCascade cuts the same surface
-with the original file (`step-save.ts`), so the faces of the part keep their exact geometry. Both libraries are
-loaded when they are needed, and nothing keeps them, because their memory cannot shrink.
+Forces and moments refer to the center of the faces of the condition. The force of a spring or contact follows from its stiffness and the
+displacement of its faces. The force at fixed nodes follows from the stiffness of the adjacent cells (`Discretization::answer`), minus the loads
+and springs that act there. If two conditions fix the same node in the same direction, each is assigned one half of the force. With a symmetry the
+reactions refer to the whole part.
 
-**Saving a mesh** (`mesh/write.rs`, job `save-mesh`): that of a free mesh, or the cells of a grid that lie in the part as whole hexahedra (`cubes`), as
-Gmsh 2.2 or VTK. `open-file` reads both again, coordinates bit for bit. A VTK file can hold the densities. They belong to the nodes, so a cell
-gets the mean of its nodes. It can also hold stress and displacement at the nodes, as `recalculate` gives them out with its mesh. The densities at the
-nodes of a free mesh are `meshDensity` in the result of an optimization; `density` holds the values on
-the grid that displays it.
+## Export
+
+The isosurface is extracted from the density, with zero assumed outside the outermost cells, so it extends beyond the faces of the part. The
+intersection with the original part therefore restores these faces exactly. The library Manifold performs this intersection and determines which
+bodies are kept. If the original part is a STEP file and the result is saved as STEP, OpenCascade repeats the cut with the original, so that its
+faces remain exact. Both libraries are unloaded afterwards, because the memory of a WebAssembly program cannot shrink.
+
+A mesh written as Gmsh or VTK file has the same coordinates bit for bit when it is read again. A VTK file contains the densities at the nodes and
+additionally per cell, as the mean of its nodes.
 
 ## Recalculation
 
-**Recalculation** (`recalculate.rs`, job `recalculate`). On a grid of cubes the surface of a result cuts through
-cells, and the stress is evaluated across them: the peak is 7 to 20 % too low. So the surface that would be saved is meshed with hexahedra that follow
-it and computed as a solid part:
+The course of a recalculation (`core/topo-geom/src/recalculate.rs`):
 
-1. The module cuts it as for a file. Bodies smaller than a cell are removed. A triangle on the part takes over the conditions of that place, so forces and
-   supports act on what is left of their faces; a total stays the same. Zones do not count any more.
-2. `closely_fitted` makes the mesh. A result has thin walls and sharp edges anywhere, so holes get no rows of their own, which could break the walls
-   beside them, and faces begin at 60°. A mesh is refused if it is farther than 0.6 cells from the surface, or the surface from the mesh, except for one
-   in a thousand points up to 0.9 cells away, such as the tip of an edge: `body_fitted` lets a few folds and lost tips pass, which here would be a
-   wrong stress. Then the next size is tried, 7 % smaller, up to nine times. Refused meshes took most of the time, so a mesh that is not close after
-   nine of its turns is given up, and one that leaves the surface in the last turns stays as it was before.
-   A result of more than 600,000 computed cells in its volume is refused: solving takes about 3.3 GB then, of the 4 GB that a page has.
-   For the search for the hole of a bolt and the seats of its heads, the points of the surface beside them are moved exactly onto them, by less than
-   a third of a cell. The mesh itself stays: with its nodes moved, cells at the rim were inverted. Where that is not enough for the bolt, the
-   next size is tried as well.
-   Each mesh is solved once, by `Optimization::solid`; for bolts the job before it only searches what they push on.
-3. The same with cells at least 1.4 times smaller, and at least twice as many. The stress of the first mesh is evaluated at the points of the second.
-   The second mesh comes with the result, as `mesh`, with both values at all its nodes; `save-mesh` makes a file of it.
-   Where the part, its supports and its loads are symmetric across a plane normal to x, y or z, kept or reversed, and the result is too, only a
-   share of each mesh is computed: `closely_fitted` ends its cells at the known planes, `Folded` takes the share, and all values come back for the
-   whole. A result is not mirrored exactly: its triangles differ from side to side, and slivers point anywhere. So `is_nearly_mirrored` asks only that it
-   lies within 0.1 cells of its image, but for one in a thousand points up to 0.5 cells. The middle is that of the part: a result that lost one side
-   may be symmetric about a plane of its own, where the loads are not. On the finished mesh each condition must then have exactly the sides of cells
-   that its image has beyond the plane (`is_mirrored`); otherwise the plane does not count. A face may end roughly, or on one side only, and forces
-   that act on one set of sides and are held on another would not balance. The largest number of cells counts the computed ones.
-4. For a look inside, stress and displacement are also evaluated at the nodes of the grid of the density, as for a part with its own mesh (`Sampling`).
+1. **Surface.** The surface is cut with the part as for the export, and bodies smaller than a cell are removed. Each triangle that lies on the
+   original part takes over the conditions of that place. The total of a load remains unchanged. Solid and void zones no longer apply.
+2. **First mesh.** A body-fitted mesh is generated, see [Discretization](../architecture/cells.md#body-fitted-meshes). Holes receive no additional
+   layers of cells, because these could destroy thin walls beside them. The mesh must lie within 0.6 cells of the surface, and the surface within
+   0.6 cells of the mesh. One in a thousand points may deviate by up to 0.9 cells. If the mesh is refused, the next attempt uses cells 7 %
+   smaller. At most nine sizes are tried.
+3. **Second mesh.** Its cells are at least 1.4 times smaller and at least twice as many. The stress of the first mesh is interpolated at the
+   surface points of the second one for comparison.
+4. **Section view.** Stress and displacement are also interpolated on the grid of the density, so that a page can show the interior.
 
-At a spherical hollow the highest stress is 12 % too low with 3 cells over the radius and 6 % with 4. Eight results of four parts, smoothed before the
-cut, all got two meshes; between these the median change where stress is highest was below 1 %. At sharp inner corners and at the border of a support
-the exact stress is infinite, so there it grows with each smaller cell. No second mesh is made beyond that limit, or where memory runs out: a large
-thin part may have
-one only, and then nothing tells how exact it is.
+**Bolts.** The points of the surface at the hole and at the contact surfaces of the head are moved exactly onto the original geometry, by less
+than a third of a cell. The mesh itself is not changed, because moving its nodes inverted cells at the edge of the hole.
+
+**Symmetry.** Only a part of the mesh is computed if part, supports, loads and result are symmetric with respect to a plane normal to an axis. A
+result is never exactly symmetric, because its triangles differ from side to side. It is accepted if the surface lies within 0.1 cells of its
+image; one in a thousand points may deviate by up to 0.5 cells. The center plane is that of the original part, because a result that has lost one
+side could be symmetric with respect to a different plane. The conditions, in contrast, must apply to exactly corresponding sides of the mesh.
+Otherwise forces and supports would not be in equilibrium.
+
+**Limits.** At most 600,000 cells are computed, which requires about 3.3 GB of the 4 GB available to a page. With a symmetry only the computed
+cells count. If already the first mesh exceeds the limit, the job is refused. If the second mesh exceeds it, the first solution is reported
+without an error estimate.
+
+**Accuracy.** At a spherical cavity the maximum stress is 12 % too low with 3 cells along the radius and 6 % with 4. For eight results of four
+parts, the median difference between both meshes was below 1 % in the regions of highest stress.

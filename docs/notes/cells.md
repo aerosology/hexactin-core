@@ -1,98 +1,100 @@
-# Notes: Meshes
+# Working notes: discretization
 
-> **Working notes for whoever changes the code:** dense, with measurements and exceptions. For the methods read [cells.md](../architecture/cells.md).
+These notes supplement [Discretization](../architecture/cells.md). They describe the generator for body-fitted meshes
+(`core/topo-geom/src/fitted/`) in more detail, and the conditions under which mesh continuation is possible.
 
-## Hexahedra along the surface
+## Body-fitted meshes
 
-**Hexahedra along the surface** (`fitted/`, `body_fitted`). From a closed surface alone, without anything to choose but the size of the cells. Three kinds
-of parts get rows throughout, in any position and unit:
+### Choice of the procedure
 
-- *Round tubes with holes across the wall* (`tube.rs`): meshed unrolled, then rolled up in layers. Lines through the wall follow the bore close to a hole.
-- *Flat faces and cylinders along three directions at right angles* (`blocks.rs`): bricks between lines through the faces, and around each cylinder a block with
-  even rings.
+The generator tries the procedures in the order of the table. The first two exclude each other. If the applicable one does not succeed, the
+procedure for flat parts and then the general procedure are tried.
 
-- *Flat parts with any outline* (`plate/`): see below.
+| Procedure | File | Remarks |
+|---|---|---|
+| Round tubes with holes through the wall | `tube.rs` | Close to a hole, the lines through the wall follow the hole. |
+| Plane faces and cylinders along three orthogonal directions | `blocks.rs` | `shapes.rs` detects the faces; `rows.rs` determines numbers of cells that are compatible around every block and closest to the desired size. |
+| Flat parts of constant thickness | `plate/` | See [below](#flat-parts). |
+| General procedure | `overlay.rs` | See [below](#general-procedure). |
 
-`shapes.rs` finds planes and cylinders, `rows.rs` finds the numbers of cells closest to the wanted size that match around every block, exactly
-the same for mirrored rows; then the points in between are smoothed.
+If a single layer of cells is requested, for a plane problem, only the procedure for flat parts is available.
 
-*Where the part is mirrored* across one of the directions of the rows, a border between cells follows the plane and the mesh is mapped onto itself
-(`mirror.rs`),
-so that a [symmetry](symmetry.md) can leave out the cells beyond. There are then at least as many cells between two faces as without the plane. In a few
-cases, mostly with cells about as large as a thin wall, only a mesh without these borders works; then that one is made.
+**Symmetric parts.** If the part is symmetric with respect to a plane perpendicular to one of the directions of its rows of cells, the mesh is
+made symmetric as well, with cell boundaries on the plane (`mirror.rs`). Only then can a [symmetry](../architecture/symmetry.md) reduce the number
+of cells. In a few cases, mostly with cells about as large as a thin wall, no such mesh exists, and a mesh without this property is generated.
 
-*Flat parts* (`plate/`) of the same thickness throughout, with any outline and any holes. The outline is meshed in its plane and stacked in layers: a single one
-for a plane problem (`flat_fitted`, `layer` of the job `fit-mesh`), otherwise an even number. The rows follow the outline and every hole, and only a
-few nodes have other than four cells around them: twelve for a disk with four holes, the fewest possible for such rows, whatever the size of the cells.
+**Independence of position and unit.** Decisions of the generator ignore differences of a thousandth of a cell, because the last digits of a file
+depend on its unit and on the position of the part. The mesh of a flat part changes by at most a few percent of a cell if the part is rotated or
+reflected. It is bit for bit the same with any number of threads.
 
-1. `pose.rs`, `outline.rs`: coordinates that hardly depend on where the part lies. Of a mirrored part a half or a quarter is meshed and unfolded.
-2. `triangles.rs`: triangles between the outline and points inside [[2]](../architecture/cells.md#references) [[3]](../architecture/cells.md#references).
-3. `field.rs`: at each point the direction of the rows, all four ways equal. It is a complex number to the fourth power, alternately smoothed and
-   normalized to length 1
-   [[4]](../architecture/cells.md#references), and follows the outline for the first few rows, so that the irregular nodes keep away from the holes.
-4. `map.rs`: coordinates that grow by one from row to row along these directions [[5]](../architecture/cells.md#references). Where the directions do
-   not close around an
-   irregular point the plane is cut; the jumps across the cuts and the outline get whole numbers, one after another, the closest first.
-5. `squares.rs`: the unit squares of these coordinates are the cells. The points at the rim move onto the outline, and those inside are smoothed
-   if that improves the worst cell.
+### Flat parts
 
-If the coordinates overlap, other sizes are tried, also larger cells each divided into 4 to 25. Of 13 outlines in 13 sizes, 167 of 169 get a mesh; the
-others are
-refused where a single layer is asked for, and otherwise get the next one.
+1. **Position** (`pose.rs`, `outline.rs`). The outline is transformed to coordinates that hardly depend on the position of the part. For a
+   symmetric part only a half or a quarter is meshed and then reflected.
+2. **Triangulation** (`triangles.rs`) of the outline with additional points inside [[2]](../architecture/cells.md#references)
+   [[3]](../architecture/cells.md#references).
+3. **Cross field** (`field.rs`). At each point the field gives the directions of the cell sides. Since rotations by 90° are equivalent, the
+   direction is represented by the fourth power of a complex number, which is alternately smoothed and normalized to length 1
+   [[4]](../architecture/cells.md#references). The field follows the outline over the first rows of cells, which keeps irregular nodes away from
+   the holes.
+4. **Parametrization** (`map.rs`). Two coordinates increase by one from row to row along these directions
+   [[5]](../architecture/cells.md#references). Around an irregular node the directions do not close, so the plane is cut there. The jumps across
+   the cuts and the positions of the outline are rounded to integers, one after another, beginning with the value closest to an integer.
+5. **Cells** (`squares.rs`). The unit squares of these coordinates become the cells. Points at the rim are moved onto the outline; inner points
+   are smoothed if this improves the worst cell. The result is extruded in layers. Except for a plane problem their number is even, so that a
+   symmetry across the thickness can be used.
 
-*All other parts* (`overlay.rs`), and those that the ones above cannot mesh:
+Irregular nodes, which have a number of neighboring cells other than four, are rare: a disk with four holes has twelve, regardless of the cell
+size, which is the minimum for rows that follow all outlines.
 
-1. `voxels.rs`: cubes along the largest flat faces, with lines through them; those at least half inside stay. Cubes that touch only in an edge or a corner are
-   connected or separated. Around a hole cubes are removed as long as the remaining ones stay connected. A wall with a slight draft keeps the same
-   cubes over its whole height.
-2. Each outer side gets the face of the part it lies on. Faces on which the cubes form steps get a layer of cells, holes two rows.
-   The floor of a blind hole gets its rows together with the wall: rows on the wall alone would lie on the floor with a gap in between.
-   Over a ledge up to a few cells wide (`ledges.rs`) there are no cubes at all, but rows from the wall below it to the wall beyond.
-3. `smooth.rs`: the points are moved until the sides lie on their faces and the cells are close to cubes. Inverted cells are corrected
-   [[6]](../architecture/cells.md#references). Where a
-   cell stays bad, its points may leave the face a little. Of a mirrored part only one side is moved; the other becomes its image.
-   Cells that are nearly cubes, more than six cells away from any point that has to move, stay as they are.
+If the parametrization overlaps itself, other cell sizes are tried, including larger cells that are each divided into 4 to 25. In a test with 13
+outlines and 13 cell sizes each, 167 of 169 cases yielded a mesh. In the other cases the general procedure is used, or the mesh is refused if a
+single layer is requested.
 
-Faces narrower than a cell, such as chamfers, are left out. So are roundings finer than a cell that join two faces into one
-(`Links::without_blends`): the mesh gets an edge there. Where walls are too thin for the rows or for these edges, the mesh is made without them.
-A mesh whose volume is off by more than 3 %, that misses a face, leaves the surface in more than 1 %
-of its sides, or with a corner far from a right angle is refused with the reason. For a layer that means: the cells are too large for the thin walls.
-Each side of the mesh knows the triangle of the part it lies on (`liesOn` of the job `fit-mesh`): conditions and faces are carried over by it, while the
-page goes on showing and cutting the part itself. Choices ignore a thousandth of a cell,
-because the last digits of a file differ with its unit and place. The layer goes further: it is the same for a turned or mirrored part up to a few percent of
-a cell, and bit for bit the same for any number of threads.
+### General procedure
 
-Walls loaded in bending benefit from such a mesh only with [bending modes](#bending-modes). Compared at the same error of a solid part, a layer gains
-for thin curved walls
-(two parts were 2 and 3.5 times faster per iteration) and nothing for thick parts, where cubes with cut borders are as good.
+1. **Interior** (`voxels.rs`). A grid of cubes is aligned with the largest plane faces, with grid lines on these faces. Cubes that lie at least
+   half inside the part are kept. Cubes that touch only along an edge or at a corner are either connected or separated. A wall with a slight draft
+   receives the same cubes over its entire height.
+2. **Assignment to faces.** Each outer side of the cubes is assigned to a face of the part. Faces on which the cubes form steps receive an
+   additional layer of cells, holes two layers. To make room for these, cubes around a hole are removed as long as the remaining ones stay
+   connected. The floor of a blind hole is treated together with its wall, because layers on the wall alone would leave a gap at the floor. At
+   narrow ledges, up to a few cells wide, the cubes end at the inner wall, and rows of cells fill the space up to the outer wall (`ledges.rs`).
+3. **Smoothing** (`smooth.rs`). The points are moved until the outer sides lie on their faces and the cells are close to cubes. Inverted cells are
+   corrected [[6]](../architecture/cells.md#references). If a cell remains poor, its points may leave the face slightly. Cells that are nearly
+   cubes and more than six cells away from any point to be moved remain unchanged. For a symmetric part only one side is computed.
+
+Faces narrower than about 0.6 cells and fillets with a radius below the cell size are omitted; the mesh has an edge in place of the fillet. Where
+walls are too thin for the additional layers or for these edges, the mesh is generated without them.
+
+### Transfer of conditions
+
+For each triangle of the surface of the mesh, two per quadrilateral cell side, the result `liesOn` of the job `fit-mesh` names the triangle of the
+part on which it lies. Loads, supports and faces are transferred by means of these numbers, while the page continues to display the part itself.
+
+### When a body-fitted mesh is worthwhile
+
+At equal error of the result, body-fitted meshes are advantageous for thin curved walls: two test parts took 2 and 3.5 times less time per
+iteration. This requires incompatible modes. For solid parts they offer no advantage over a grid with cut cells.
+
+## Incompatible modes
+
+- **Stress.** For the bending strip of the architecture page, the incompatible modes also correct the stress. Relative to beam theory it is 0.35,
+  0.67 and 0.88 without them, for 1, 2 and 4 cells through the thickness, and 1.00 with them.
+- **Varying density.** Where the density varies within a cell, the modes make the cell slightly softer than without them, even if there is no
+  bending. The compliances of a design with and without the modes therefore differ slightly.
+- **Grids of cubes** do not offer the modes. Their solver relies on all cells sharing one matrix, which would no longer be the case with varying
+  densities and cut cells. A job that requests both is refused.
 
 ## Mesh continuation
 
-Cubes only, and only when it is asked for (`continuation` in `protocol.ts`), because it shifts the result: the first iterations are computed with cubes
-twice as large, their design is the start for the small ones (mesh refinement continuation). `Run` in `core/topo-geom/src/run.rs` does it.
-
-- **The grid** has to be planned for it: an even number of cells along each axis, a multiple of four across a plane that halves it. So every large cube is
-  exactly eight small ones, and one that lies in the part has none beside it that is missing.
-- **Outside of `Run`** there is only the small grid. Densities and displacements are interpolated to its nodes, a design is given out for its cells. A saved
-  design whose eight small cubes are equal everywhere comes from large ones and goes on with them.
-- **β, the number of the iteration and the asymptotes of a mechanism** go on. The contact of bolts is found again.
-- **Where large cubes do not work** (a zone too thin for them, a solver that does not converge), the run goes on with the small ones.
-
-## Bending modes
-
-**Bending modes** (`Parameters::bending_modes`, off unless asked for, free meshes only). A hexahedron with linear shape functions cannot represent the shape
-of a bent wall and responds with spurious shear strain. With the setting each cell gets nine additional displacements, 1 - ξ² along each of its axes
-in x, y and z [[7]](../architecture/cells.md#references); this form passes the patch test on warped cells. Neighbors do not share them, so each cell
-eliminates its own
-(`Bending` in `mesh/cells.rs`): matrix, solver and design keep their size, and the derivative needs nothing extra.
-
-- A strip twenty times as long as thick, cells twice as long as thick, displacement of the end and stress at half the length relative to beam theory:
-
-  | Cells through the thickness | 1 | 2 | 4 |
-  |---|--:|--:|--:|
-  | without | 0.37, 0.35 | 0.70, 0.67 | 0.90, 0.88 |
-  | with | 0.99, 1.00 | 1.00, 1.00 | 1.00, 1.00 |
-
-- Where the density changes inside a cell, the cell is also softer than without. So compliances of the same design differ a little, also without bending.
-- The more a cell deviates from a parallelepiped, the smaller the gain. Prisms, pyramids and tetrahedra have none.
-- Cubes in a grid do without: there all cells share one matrix, which with a cut or a varying density the modes would not. Asking for both is refused.
+- **Grid.** The number of cells must be even along each axis, and a multiple of four across a plane of symmetry that halves the grid. Each coarse
+  cell then corresponds to exactly eight fine ones. `Run` in `core/topo-geom/src/run.rs` controls the transition.
+- **Output.** All results given to the page refer to the fine grid, also during the coarse phase.
+- **Transition.** The projection parameter $`\beta`$, the iteration counter and the asymptotes of the method of moving asymptotes are retained.
+  The active contacts of bolts are determined again.
+- **Failure of the coarse grid.** If the coarse cells are unsuitable, for example because a prescribed zone is too thin or the solver does not
+  converge, the run continues on the fine grid.
+- **Continuation of a saved run.** A design whose values are equal in each group of eight fine cells is recognized as a design of the coarse
+  phase. This phase is continued if the new job requests mesh continuation as well and the number of coarse iterations has not been reached.
+  Otherwise the run starts on the fine grid.
