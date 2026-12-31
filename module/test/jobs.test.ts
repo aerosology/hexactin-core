@@ -373,6 +373,17 @@ describe('a part for an optimizer outside', () => {
 });
 
 describe('a part in a grid', () => {
+  it('is refused with a condition of a later version', async () => {
+    await start({ shared: false });
+    const later = [{ type: 'heat', triangles: new Uint32Array([1]) }, { type: 'solid', body: { kind: 'ball', radius: 1 } }] as unknown as JobSpec<'optimize-part'>['conditions'];
+    for (const [i, name] of ['heat', 'ball'].entries()) {
+      expect(await run(i + 1, { ...part(1), conditions: later.slice(i, i + 1) })).toMatchObject({ issue: { code: 'bad-input', message: expect.stringContaining(`"${name}"`) as string } });
+    }
+    const conditions = [{ type: 'heat', blocks: [] }] as unknown as JobSpec<'optimize'>['conditions'];
+    expect(await run(3, { ...beam(1), conditions })).toMatchObject({ issue: { code: 'bad-input', message: expect.stringContaining('"heat"') as string } });
+    expect(standIn.alive()).toEqual([]);
+  });
+
   it('gets every condition as it was meant', async () => {
     await start({ shared: false });
     const [one, two] = [new Uint32Array([1]), new Uint32Array([2, 3])];

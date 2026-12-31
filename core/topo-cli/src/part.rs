@@ -575,18 +575,50 @@ mod tests {
     /// Job files name faces by these numbers, so they are part of the format.
     #[test]
     fn the_faces_keep_their_numbers() {
-        let areas = |name: &str| {
+        // Each face by its first triangle and how many it has
+        let numbered = |name: &str| {
             let part = with(2, |cx| read(&fixture(name), cx)).unwrap();
-            let areas = part.faces(30.0).unwrap().areas;
-            areas.iter().map(|area| area.round() as u32).collect::<Vec<_>>()
+            let of_triangle = part.faces(30.0).unwrap().of_triangle;
+            let count = of_triangle.iter().max().unwrap() + 1;
+            let of = |face| {
+                (0..of_triangle.len()).filter({
+                    let of_triangle = &of_triangle;
+                    move |t| of_triangle[*t] == face
+                })
+            };
+            (0..count)
+                .map(|face| (of(face).next().unwrap(), of(face).count()))
+                .collect::<Vec<_>>()
         };
         assert_eq!(
-            areas("geometry/bracket.stl"),
-            [879, 153, 2847, 4800, 3844, 3844, 4800, 3000, 1883, 1883]
+            numbered("geometry/bracket.stl"),
+            [
+                (0, 1118),
+                (1118, 212),
+                (1330, 536),
+                (1866, 346),
+                (2212, 1288),
+                (3500, 1288),
+                (4788, 348),
+                (5136, 222),
+                (5358, 4732),
+                (10090, 4724)
+            ]
         );
         assert_eq!(
-            areas("../core/topo-geom/tests/files/bracket.msh"),
-            [3847, 1875, 1875, 3847, 3000, 4800, 4800, 877, 2849, 151]
+            numbered("../core/topo-geom/tests/files/bracket.msh"),
+            [
+                (0, 392),
+                (1, 1104),
+                (4, 1108),
+                (5, 392),
+                (9, 76),
+                (16, 118),
+                (50, 120),
+                (54, 464),
+                (307, 206),
+                (351, 84)
+            ]
         );
     }
 

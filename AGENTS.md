@@ -14,7 +14,7 @@ Both are written in complete sentences for readers, with the same terms.
 5. A new test must be able to fail: break the code once on purpose, see it fail, undo the break.
 6. Simple code: no layer, option or package without a present need. A comment says only what name, type and code do not.
 7. A job file or a page that works with one version 1.x works with every later one: nothing in `interface/protocol.ts` or a job file is renamed,
-   removed, newly required or changed in meaning, and face numbers stay. See [interface/README.md](interface/README.md#versions) and
+   removed, newly required or changed in meaning, and the faces of a job file keep their numbers. See [interface/README.md](interface/README.md#versions) and
    [docs/command-line.md](docs/command-line.md#versions).
 8. Nothing is computed on GitHub: no workflows. Run `npm run check` before a push.
 9. American English. No attribution lines for AI tools in commits or pull requests. An agent never adds `Signed-off-by`: only a person can, see

@@ -163,12 +163,22 @@ const goOn = (p: InstanceType<Api['OptimizationParameters']>, { design, iteratio
   p.go_on_from(design, iterations, beta, contact, asymptotes, finished);
 };
 
+const ON_GRID: readonly string[] = ['fixed', 'load', 'spring', 'output', 'solid', 'void'];
+const ON_PART: readonly string[] = ['fixed', 'force', 'output', 'spring', 'bolt', 'solid', 'void', 'body-force'];
+const BODIES: readonly string[] = ['box', 'cylinder'];
+
+/** A page may be written for a later version. */
+function mustKnow(name: string, known: readonly string[]): void {
+  if (!known.includes(name)) throw badInput(`this version of the core does not know "${name}", only ${known.join(', ')}`);
+}
+
 function onGrid<T>(api: Api, { grid, material, conditions }: Pick<OptimizeSpec, 'grid' | 'material' | 'conditions'>, use: (problem: GridProblem) => T): T {
   const problem = new api.GridProblem(
     counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), material.young, material.poisson,
   );
   try {
     for (const condition of conditions) {
+      mustKnow(condition.type, ON_GRID);
       const at = place(condition.blocks);
       if (condition.type === 'fixed') problem.fix(at, ...condition.components);
       else if (condition.type === 'load') problem.load(at, Float64Array.from(condition.traction));
@@ -195,8 +205,10 @@ const createOptimization = (api: Api, id: JobId, spec: OptimizeSpec): Optimizati
 });
 
 function add(problem: PartProblem, condition: FaceCondition): void {
+  mustKnow(condition.type, ON_PART);
   if ('body' in condition) {
     const { type, body } = condition;
+    mustKnow(body.kind, BODIES);
     if (body.kind === 'box') problem.zone_in_box(type === 'solid', Float64Array.from(body.min), Float64Array.from(body.max));
     else problem.zone_in_cylinder(type === 'solid', Float64Array.from(body.from), Float64Array.from(body.to), body.radius);
     return;

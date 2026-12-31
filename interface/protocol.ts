@@ -221,7 +221,7 @@ export interface OptimizeParameters {
    * of uncertain direction.
    */
   readonly maxStress?: number;
-  /** With forces of uncertain direction and only there, 0 to 1: weight of the scatter of the compliance beside its mean. */
+  /** For forces of uncertain direction, needed there and without effect otherwise, 0 to 1: weight of the scatter of the compliance beside its mean. */
   readonly conservatism?: number;
   /**
    * Off when left out. Needs `mesh`. Its hexahedra get displacements of their own to bend with (incompatible modes): one or two of them
@@ -618,7 +618,7 @@ export type Effect =
   | { readonly type: 'holds'; readonly center: Vec3; readonly force: Vec3; readonly moment: Vec3 };
 
 export interface OptimizeResult {
-  /** Also after a `resume`. */
+  /** Also after `optimize-part` and `resume`. */
   readonly kind: 'optimize';
   readonly ended: 'converged' | 'max-iterations' | 'stopped';
   readonly iterations: readonly Iteration[];
