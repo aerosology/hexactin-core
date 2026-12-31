@@ -282,6 +282,19 @@ pub fn mesh(surface: &Surface, shapes: &Shapes, mirrored: bool, size: f64, cx: &
         crossed.get()
     };
 
+    let [nx, ny, nz] = [0, 1, 2].map(|d| grid[d].len() - 1);
+    let spots = |k: usize| (0..ny).flat_map(move |j| (0..nx).map(move |i| [i, j, k]));
+    let corner = |[i, j, k]: [usize; 3], d: [usize; 3]| [grid[0][i + d[0]], grid[1][j + d[1]], grid[2][k + d[2]]];
+    let middle = |spot| scale(add(corner(spot, [0; 3]), corner(spot, [1; 3])), 0.5);
+    let held = |spot| rounds.iter().filter(|r| r.holds(middle(spot))).count();
+    // Before the part is filled, which takes long with fine cells.
+    if (0..nz)
+        .flat_map(spots)
+        .any(|spot| held(spot) > 1 && inside(middle(spot)))
+    {
+        return Err("cylinders cross or are too close to each other".into());
+    }
+
     let mut numbers = Numbers::default();
     let mut cells: Vec<[u32; 8]> = vec![];
     let mut add_cell = |corners: [Vec3; 8]| {
@@ -290,22 +303,13 @@ pub fn mesh(surface: &Surface, shapes: &Shapes, mirrored: bool, size: f64, cx: &
             cells.push(corners.map(|p| numbers.of(p)));
         }
     };
-    for k in 0..grid[2].len() - 1 {
+    for k in 0..nz {
         cx.check_cancelled().map_err(|e| e.to_string())?;
-        for j in 0..grid[1].len() - 1 {
-            for i in 0..grid[0].len() - 1 {
-                let place = |d: [usize; 3]| [grid[0][i + d[0]], grid[1][j + d[1]], grid[2][k + d[2]]];
-                let middle = scale(add(place([0; 3]), place([1; 3])), 0.5);
-                match rounds.iter().filter(|r| r.holds(middle)).count() {
-                    0 => add_cell(std::array::from_fn(|c| {
-                        let [a, b] = [[0, 0], [1, 0], [1, 1], [0, 1]][c % 4];
-                        place([a, b, c / 4])
-                    })),
-                    1 => {}
-                    _ if inside(middle) => return Err("cylinders cross or are too close to each other".into()),
-                    _ => {}
-                }
-            }
+        for spot in spots(k).filter(|spot| held(*spot) == 0) {
+            add_cell(std::array::from_fn(|c| {
+                let [a, b] = [[0, 0], [1, 0], [1, 1], [0, 1]][c % 4];
+                corner(spot, [a, b, c / 4])
+            }));
         }
     }
     for round in &rounds {
