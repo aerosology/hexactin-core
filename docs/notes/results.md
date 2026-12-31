@@ -51,6 +51,14 @@ intersection with the original part therefore restores these faces exactly. The 
 bodies are kept. If the original part is a STEP file and the result is saved as STEP, OpenCascade repeats the cut with the original, so that its
 faces remain exact. Both libraries are unloaded afterwards, because the memory of a WebAssembly program cannot shrink.
 
+The command line needs the same intersection for a recalculation. Manifold is linked there as a C++ library through the crate `manifold3d`, and
+what surrounds it exists twice: `result-mesh.ts`, `result-tidy.ts` and `pockets.ts` in `module/src`, and `cut.rs`, `tidy.rs` and `pockets.rs` in
+`core/topo-cli/src`. A change has to be made in both. `module/test/command-line.test.ts` compares the files of both programs byte for byte, so
+the versions of Manifold in `package.json` and in `core/topo-cli/Cargo.toml` have to match: `manifold3d` 0.5.1 contains Manifold 4.0.0.
+Sine, cosine and arctangent in these files come from the system natively and from the JavaScript engine in the browser, so their last digit can
+differ. They only decide on which side of a surface something lies, move points apart by a hundred-thousandth of the size of the part, and give
+the radius of the space behind the head of a bolt. No difference in a result was found on Linux; other systems have not been tested.
+
 A mesh written as Gmsh or VTK file has the same coordinates bit for bit when it is read again. A VTK file contains the densities at the nodes and
 additionally per cell, as the mean of its nodes.
 

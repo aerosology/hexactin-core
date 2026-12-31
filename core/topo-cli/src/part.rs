@@ -4,15 +4,16 @@ use serde::Deserialize;
 use std::error::Error;
 use std::path::Path;
 use topo_core::check::checksum;
+use topo_core::discretization::Grid;
 use topo_core::job::{Context, Job, Status};
 use topo_core::opt::Iteration;
 use topo_core::problem::{Aim, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{Body, FaceCondition, Per, Spot, plan, sampling_grid, turns};
 use topo_geom::run::{PartInGrid, Run, Stage, Start};
-use topo_geom::{AtNodes, Fitted, OpenFile, Part, Surface, body_fitted, flat_fitted, iso_surface, msh, vtu};
+use topo_geom::{AtNodes, Fitted, OpenFile, Part, Surface, Volume, body_fitted, flat_fitted, iso_surface, msh, vtu};
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// The names are those of `OptimizePartSpec` in `interface/protocol.ts`, with faces instead of triangles.
 #[derive(Deserialize)]
@@ -346,9 +347,29 @@ pub fn faces(path: &Path, angle: f64, cx: &Context<'_>) -> Result<String> {
 }
 
 pub struct Outcome {
-    /// Around everything from half density on, not yet cut where the part ends.
-    pub surface: Surface,
+    pub part: Computed,
     pub run: Box<Run>,
+}
+
+/// What was computed, for an evaluation.
+pub struct Computed {
+    pub surface: Surface,
+    /// Of a mesh file
+    pub volume: Option<Volume>,
+    pub grid: Grid,
+    pub material: Material,
+    pub conditions: Vec<FaceCondition>,
+    /// At the nodes of the grid
+    pub density: Vec<f32>,
+    /// The result is solid from this density on.
+    pub level: f64,
+}
+
+impl Computed {
+    /// Around everything solid, not yet cut where the part ends.
+    pub fn solid(&self, cx: &Context<'_>) -> Result<Surface> {
+        Ok(iso_surface(&self.grid, &self.density, self.level, cx)?)
+    }
 }
 
 impl Outcome {
@@ -416,15 +437,17 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         from: None,
         coarse: file.continuation.map(|c| c.coarse_iterations),
     };
+    let material = Material {
+        young: file.material.young,
+        poisson: file.material.poisson,
+    };
+    let Part { surface, volume, .. } = part;
     let part = PartInGrid {
-        surface: part.surface,
-        volume: part.volume,
+        surface: surface.clone(),
+        volume: volume.clone(),
         grid,
-        material: Material {
-            young: file.material.young,
-            poisson: file.material.poisson,
-        },
-        conditions,
+        material,
+        conditions: conditions.clone(),
         together: vec![],
         chosen,
         half: [None; 3],
@@ -454,7 +477,15 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
     let largest = density.iter().fold(0.0, |most: f32, x| most.max(*x));
     let level = f64::from(largest / 2.0).min(0.5);
     Ok(Outcome {
-        surface: iso_surface(&grid, &density, level, cx)?,
+        part: Computed {
+            surface,
+            volume,
+            grid,
+            material,
+            conditions,
+            density,
+            level,
+        },
         run,
     })
 }
@@ -518,7 +549,7 @@ mod tests {
             with(threads, |cx| {
                 let mut iterations = vec![];
                 let out = optimize(&fixture("jobs/bracket-symmetric.json"), cx, |i| iterations.push(*i)).unwrap();
-                (out.checksum(), stl(&out.surface), iterations)
+                (out.checksum(), stl(&out.part.solid(cx).unwrap()), iterations)
             })
         };
         let (checksum, file, iterations) = run(4);

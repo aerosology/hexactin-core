@@ -13,6 +13,9 @@ if ! command -v rustup >/dev/null; then
   echo "rustup is needed: https://rustup.rs" >&2
   exit 1
 fi
+if ! command -v cmake >/dev/null; then
+  echo "Without cmake (https://cmake.org) the command line and its tests cannot be built." >&2
+fi
 
 # The toolchain, its components and the wasm target are pinned in core/rust-toolchain.toml.
 (cd core && (rustc --version >/dev/null 2>&1 && cargo clippy --version >/dev/null 2>&1 || rustup toolchain install))
