@@ -113,6 +113,7 @@ The iteration ends when no design variable changes by more than `tolerance`, or 
 |---|---|---|---|
 | Minimum compliance | $`\min c`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria; MMA with body forces | 1 |
 | Minimum volume | $`\min V`$ subject to $`\max \lVert \mathbf u \rVert \le u_{\max}`$ | MMA | 2, from $`\beta = 8`$ on 3 |
+| Minimum volume, stress | $`\min V`$ subject to $`\max \sigma \le \sigma_{\max}`$ | Volume adapted to the stress, MMA for the stiffest part of this volume | 2, from $`\beta = 8`$ on 3 |
 | Compliant mechanism | $`\max \mathbf l^{\mathsf T} \mathbf u`$ subject to $`V \le v_{\max} V_0`$, $`c \le c_{\max}`$ | MMA | 2 |
 | Uncertain load direction | $`\min \sqrt{\mu_c^2 + (\kappa \sigma_c)^2}`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria; MMA with body forces | 1, with 3 load vectors per uncertain force and one for all fixed forces |
 
@@ -129,6 +130,37 @@ and its magnitude from the largest value itself. The derivative requires an adjo
 softer than the solid part derived from it, from $`\beta = 8`$ on each iteration also analyzes that solid part, and the constraint refers to its
 displacement. If even the full design domain violates the limit, the problem is refused as infeasible. With [body forces](#body-forces) this
 check is not possible, because less material may move less; such a run can end with the limit violated.
+
+### Minimum volume under a stress limit
+
+The limit $`\sigma_{\max}`$ (`mostStress`) applies to the von Mises stress $`\sigma`$ of the solid part. Three difficulties distinguish it from a
+limit on the displacement.
+
+**Vanishing members.** A member that fades keeps the strain of its surroundings, so the stress of its material does not vanish with it, and the
+limit would prevent its removal. In the design, the stress of solid material under the same strain therefore counts with the factor
+$`\sqrt{\bar\rho}`$ [[7]](#references).
+
+**Local maxima.** The position of the maximum changes from one iteration to the next. As for the displacement, the direction of the derivative
+follows from a power mean,
+
+```math
+\sigma_m = \left( \frac{1}{V_0} \int_\Omega \left( \sqrt{\bar\rho}\; \sigma \right)^{12} \mathrm d\Omega \right)^{1/12} ,
+```
+
+and its magnitude from the largest stress of the solid part, which each iteration analyzes from $`\beta = 8`$ on.
+
+**Singularities.** At the edge of a support or load the stress of linear elasticity has no finite value: it grows with every refinement of the mesh.
+No design could satisfy the limit there. Closer than one filter radius to the faces of supports, springs, bolts and forces the stress therefore is
+not limited; in the mean it counts with the factor 0.6, such that material remains there. A support that holds a face along its normal only is a
+plane on which the part slides and causes no such stress; it is not excepted.
+
+In each iteration the volume is multiplied by $`(\sigma / \sigma_{\max})^{1/2}`$, limited to the range from 0.97 to 1.05. The update then
+searches the stiffest part of this volume, with the stress as a second constraint. The stiffness as the objective keeps members that carry little but
+hold others in place.
+
+If even the full design domain exceeds the limit, the run ends with nearly all of the material and without an error, because less material can also
+mean less stress, for instance at a sharp inner corner. The stress of an iteration is that of the cells. The smoothed surface of the part can carry
+more, see [accuracy of the limit](../notes/optimization.md#minimum-volume-under-a-stress-limit).
 
 ### Compliant mechanisms
 
@@ -147,7 +179,7 @@ standard deviation $`\sigma_c`$ of the compliance [[5]](#references), with the w
 Every direction is a linear combination of forces along the axes, so the displacement fields for these determine the compliance for all
 directions. The compliance is a quadratic form in the direction. Twelve quadrature directions per force integrate $`\mu_c`$ and $`\sigma_c`$
 exactly, without a sampling error. Up to four independent forces may be uncertain. This objective cannot be combined with mechanisms, bolts or a
-displacement limit.
+limit on displacement or stress.
 
 ## Body forces
 
@@ -224,8 +256,8 @@ material than admissible, the material is not used.
 **Weight as the only load.** Without other loads and without a prescribed solid zone, the optimal part is an empty one. The optimization of such a
 problem is refused; the analysis of a given part is not.
 
-The body force applies to all [objectives](#objectives). Under the limit on the displacement and for mechanisms, the displacements include those
-caused by the weight; for loads of uncertain direction the weight belongs to the fixed forces.
+The body force applies to all [objectives](#objectives). Under a limit on displacement or stress and for mechanisms, both include what
+the weight causes; for loads of uncertain direction the weight belongs to the fixed forces.
 
 ## Unilateral contact
 
@@ -235,13 +267,13 @@ analyses. Afterwards each iteration updates it from the current solution for the
 
 ## Interruption and continuation
 
-A run held in memory continues bit for bit as if it had not been interrupted. A saved state contains the design variables, the displacement ratio
-of the solid part, $`\beta`$, the iteration counter, the active contacts and the asymptotes, but not the start vectors of the solvers. A run
+A run held in memory continues bit for bit as if it had not been interrupted. A saved state contains the design variables, the ratio of the
+solid part to the design, $`\beta`$, the iteration counter, the active contacts and the asymptotes, but not the start vectors of the solvers. A run
 continued from it agrees with the uninterrupted one within the tolerance of the solver.
 
 ---
 
-Interface to the solver, displacement limit in detail, external optimizers: [working notes](../notes/optimization.md)
+Interface to the solver, limits in detail, external optimizers: [working notes](../notes/optimization.md)
 
 ## References
 
@@ -257,3 +289,5 @@ Interface to the solver, displacement limit in detail, external optimizers: [wor
    Engineering* 352 (2019). [doi:10.1016/j.cma.2019.04.022](https://doi.org/10.1016/j.cma.2019.04.022)
 6. M. Bruyneel, P. Duysinx: Note on topology optimization of continuum structures including self-weight. *Structural and Multidisciplinary
    Optimization* 29 (2005), 245–256. [doi:10.1007/s00158-004-0484-y](https://doi.org/10.1007/s00158-004-0484-y)
+7. M. Bruggi: On an alternative approach to stress constraints relaxation in topology optimization. *Structural and Multidisciplinary
+   Optimization* 36 (2008), 125–141. [doi:10.1007/s00158-007-0203-6](https://doi.org/10.1007/s00158-007-0203-6)

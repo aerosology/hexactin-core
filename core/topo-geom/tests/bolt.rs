@@ -353,6 +353,7 @@ fn holding(mirrored: bool) -> Vec<([usize; 3], bool)> {
         tolerance: 1e-5,
         most_compliance: None,
         most_displacement: None,
+        most_stress: None,
         conservatism: None,
         bending_modes: false,
     };
@@ -441,6 +442,7 @@ fn two_bolts(part: &Surface, cell: f64, force: [f64; 3], most: Option<f64>) -> R
         tolerance: 1e-5,
         most_compliance: None,
         most_displacement: most,
+        most_stress: None,
         conservatism: None,
         bending_modes: false,
     };

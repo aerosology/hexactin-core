@@ -203,13 +203,13 @@ describe.each([
     expect(resultOf('optimize', await run(2, { ...spec, parameters: { ...parameters, maxIterations: 5 }, from: state }))).toMatchObject({ state: { iterations: 5 } });
   });
 
-  it('goes on with a light part from what its optimizer remembers', async () => {
+  it.each([['mostDisplacement', 'displacement'], ['mostStress', 'stress']] as const)('goes on with a part of limited %s from what its optimizer remembers', async (limit, value) => {
     const from = part(3);
-    const parameters = { ...from.parameters, mostDisplacement: 0.5 };
+    const parameters = { ...from.parameters, [limit]: 0.5 };
     readAtOnce(1);
     const { state, iterations } = resultOf('optimize', await run(1, { ...from, parameters }));
     const seen = [...reports().flatMap((p) => p.iterations), ...iterations];
-    expect(seen.map((i) => i.displacement)).toEqual([1, 1 / 2, 1 / 3]);
+    expect(seen.map((i) => i[value])).toEqual([1, 1 / 2, 1 / 3]);
     expect(state).toMatchObject({ finished: 0.8, asymptotes: { length: 4 * state.design.length } });
     readAtOnce(2);
     const longer = { ...from, parameters: { ...parameters, maxIterations: 5 }, from: { ...state, finished: 0.7 } };

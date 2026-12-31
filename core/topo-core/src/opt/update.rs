@@ -1,10 +1,21 @@
 //! One update of the design, by the method that its goal and limits need.
 
-use super::lightest::Largest;
+use super::lightest::{Largest, Limit};
 use super::{Analysis, Optimization, State, asymptotes, criteria};
 use crate::job::{Context, JobError, try_vec};
 use crate::problem::Parameters;
 use crate::vector::change;
+
+/// The volume changes in one iteration by this power of the stress, by its limit…
+const FOLLOWS: f64 = 0.5;
+/// …but at most by these factors.
+const LESS: f64 = 0.97;
+const MORE: f64 = 1.05;
+/// The share of its limit that the stress aims at, as it varies a little from one iteration to the next
+const AIM: f64 = 0.97;
+/// How far above that an update takes it to be at most. The place of the highest stress jumps, and a design that had to follow
+/// it at once would never settle; the volume brings the stress down.
+const EXCESS: f64 = 0.005;
 
 impl Optimization {
     /// Material that is no longer strained would go as well where a part has come `apart`. So its displacement then is the
@@ -37,8 +48,22 @@ impl Optimization {
             });
         };
         if let (Some(lightest), Some((Largest { value, .. }, value_change))) = (&self.lightest, largest) {
-            let share = *value / lightest.most;
+            let share = *value / lightest.limit.most();
             scale(value_change, share);
+            if let Limit::Stress(_) = lightest.limit {
+                // As stiff as possible for its volume, or struts with little stress would vanish that hold others in place. The
+                // volume follows the stress of the finished part.
+                let follows = crate::math::pow(share, FOLLOWS).clamp(LESS, MORE);
+                return asymptotes::Update {
+                    goal: compliance_change,
+                    limited: [volume_change, value_change],
+                    excess: [*volume - (*volume * follows).min(1.0), (share - AIM).min(EXCESS)],
+                    zones: &self.zones,
+                    move_limit,
+                    iteration: number,
+                }
+                .apply(cx.pool, design, asymptotes);
+            }
             return asymptotes::Update {
                 goal: if apart { value_change } else { volume_change },
                 limited: [volume_change, value_change],

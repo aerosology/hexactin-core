@@ -187,7 +187,7 @@ export type Condition =
   | { readonly type: 'solid' | 'void'; readonly blocks: readonly Block[] };
 
 export interface OptimizeParameters {
-  /** How much of the material the part keeps; with `mostDisplacement` it has to be 1. */
+  /** How much of the material the part keeps; with `mostDisplacement` or `mostStress` it has to be 1. */
   readonly volumeFraction: number;
   readonly penalty: number;
   /** Stiffness of the void relative to the material. */
@@ -210,6 +210,16 @@ export interface OptimizeParameters {
    * beyond the limit, see `Iteration`. Not for mechanisms and forces of uncertain direction.
    */
   readonly mostDisplacement?: number;
+  /**
+   * Instead of `mostDisplacement`: the part becomes as light as possible, and the von Mises stress of the finished part comes close to this
+   * value from below. The place of the highest stress jumps, so single iterations, also the last one, may be some percent above it. In a
+   * part it does not count closer than one `filterRadius` to the faces of supports, springs, bolts and forces: at their edges the stress has
+   * no value of its own and grows with every smaller cell. Faces that a support holds along their normal only are no such places, and in an
+   * example of blocks it counts everywhere. If even the full part has more, the run ends with nearly all of the material and without an
+   * error. The stress is that of the cells, and `recalculate` may find more, above all at sharp inner corners. Not for mechanisms and forces
+   * of uncertain direction.
+   */
+  readonly mostStress?: number;
   /** With forces of uncertain direction and only there, 0 to 1: weight of the scatter of the compliance beside its mean. */
   readonly conservatism?: number;
   /**
@@ -237,9 +247,12 @@ export interface DesignState {
   readonly beta: number;
   /** Whether the part pushes on heads and nuts of bolts, 1 or 0 for each piece. Found anew when empty. */
   readonly contact?: Uint8Array;
-  /** What the optimizer of a mechanism, with `mostDisplacement` or with a `body-force` remembers, four values per cell. */
+  /** What the optimizer of a mechanism, with `mostDisplacement`, `mostStress` or a `body-force` remembers, four values per cell. */
   readonly asymptotes?: Float64Array;
-  /** With `mostDisplacement`: how many times as far as the design the finished part is taken to move. 1 when left out. */
+  /**
+   * With `mostDisplacement`: how many times as far as the design the finished part is taken to move. With `mostStress`: how many times the mean
+   * stress of the design its highest one is taken to be. 1 when left out.
+   */
   readonly finished?: number;
 }
 
@@ -546,6 +559,8 @@ export interface Iteration {
    * that does not carry the load, or the solver gave up on it.
    */
   readonly displacement?: number;
+  /** With `mostStress`: the highest stress where it counts. Before β has reached 8 that of the design, so only an estimate. As for `displacement`. */
+  readonly stress?: number;
   readonly volume: number;
   readonly change: number;
   readonly beta: number;
@@ -701,6 +716,8 @@ export interface RecalculateSpec extends Omit<SaveResultSpec, 'kind' | 'format' 
   readonly conditions: readonly FaceCondition[];
   /** To begin with, in the length of the surface; that of the optimization fits. Smaller ones follow where they are needed. */
   readonly cellSize: number;
+  /** For `near` of the result, in the length of the surface. */
+  readonly reach?: number;
 }
 
 /** On one mesh. */
@@ -720,6 +737,11 @@ export interface RecalculateResult {
   readonly stress: Float32Array;
   /** x, y, z of each point. */
   readonly displacement: Float32Array;
+  /**
+   * With `reach`: 1 for each point of `surface` at most that far from the faces of a support, spring, bolt or force, 0 for the others. With
+   * the `filterRadius` of a run with `mostStress` these are the places at which it did not limit the stress.
+   */
+  readonly near?: Uint8Array;
   /** That mesh, whose outside is `surface`, and both values at its nodes, for `save-mesh`. */
   readonly mesh: { readonly cells: FreeMesh; readonly stress: Float32Array; readonly displacement: Float32Array };
   /** The stress all through the result, at the nodes of `grid`; 0 beyond the cells of the grid that the result reaches into. */

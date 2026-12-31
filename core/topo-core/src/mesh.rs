@@ -9,10 +9,11 @@ mod sheet;
 mod solid;
 mod sorted;
 mod sparse;
+mod stressed;
 #[cfg(test)]
 mod tests;
 
-use crate::discretization::{CellKind, Discretization, Mesh};
+use crate::discretization::{CellKind, Discretization, Mesh, StressMean};
 use crate::faces::{Face, Layers, Place};
 use crate::gradients::{Gradients, LIMIT, Preconditioner, TOLERANCE};
 use crate::job::{Context, JobError, try_vec};
@@ -951,6 +952,21 @@ impl Discretization for Free {
         cx.check_cancelled()?;
         self.scatter(cx.pool, &stress, to);
         Ok(())
+    }
+
+    fn cells_beside(&self, spared: &[bool]) -> Result<Vec<bool>, JobError> {
+        stressed::cells_beside(self, spared)
+    }
+
+    fn stress_mean(
+        &self,
+        cx: &Context<'_>,
+        weights: &[f64],
+        u: &[f64],
+        by_u: &mut [f64],
+        by_density: &mut [f64],
+    ) -> Result<Option<StressMean>, JobError> {
+        stressed::stress_mean(self, cx, weights, u, by_u, by_density)
     }
 
     fn volume_shares(&self) -> &[f64] {

@@ -1,6 +1,8 @@
 //! Von Mises stress at the nodes, from the strain at the quadrature points of the cells around each: that of solid
 //! material under this strain, as in the Python version.
 
+use std::ops::{Add, Mul, Sub};
+
 /// A linear function of the place is fitted to the strain at the quadrature points around a node, each weighted with
 /// the stiffness it stands for. So void beside a part hardly counts, and the stress at its surface is not that of half
 /// a cell further in.
@@ -52,4 +54,21 @@ impl Fit {
         let squares = |a: f64, b: f64, c: f64| a * a + b * b + c * c;
         (2.0 * squares(xx - yy, yy - zz, zz - xx) + 3.0 * squares(xy, xz, yz)).sqrt()
     }
+}
+
+/// The square of the von Mises stress for a shear modulus of 1 and its derivatives, from the derivatives of each component
+/// of the displacement along x, y and z.
+#[inline(always)]
+pub fn square_of<T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T>>(
+    slopes: [[T; 3]; 3],
+) -> (T, [[T; 3]; 3]) {
+    let [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]] = slopes;
+    let twice = |x: T| x + x;
+    let (a, b, c) = (xx - yy, yy - zz, zz - xx);
+    let (xy, xz, yz) = (xy + yx, xz + zx, yz + zy);
+    let shear = xy * xy + xz * xz + yz * yz;
+    let square = twice(a * a + b * b + c * c) + twice(shear) + shear;
+    let [a, b, c] = [a - c, b - a, c - b].map(|x| twice(twice(x)));
+    let [xy, xz, yz] = [xy, xz, yz].map(|x| twice(twice(x) + x));
+    (square, [[a, xy, xz], [xy, b, yz], [xz, yz, c]])
 }

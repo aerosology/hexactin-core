@@ -230,7 +230,7 @@ describe('what belongs to the result', () => {
       return engine.finish(++id, {
         type: 'start', id, spec: {
           kind: 'recalculate', surface: plain.surface, grid, density, level: 0.5, deviation: 0.05, held: left, loaded: right, moved: [],
-          material: { young: 2000, poisson: 0.3 }, conditions, cellSize: 4,
+          material: { young: 2000, poisson: 0.3 }, conditions, cellSize: 4, reach: 3,
         },
       });
     };
@@ -239,11 +239,13 @@ describe('what belongs to the result', () => {
       const high = 12.3;
       const end = await pulled(densityOf(grid, (p) => soft(Math.max(high - p[1], 2.5 - from(p, [20, 16.5, 10])))));
       if (end?.type !== 'done' || end.result.kind !== 'recalculate') throw new Error(JSON.stringify(end));
-      const { surface: { points, triangles }, stress, displacement, inGrid, movedInGrid, values, larger } = end.result;
+      const { surface: { points, triangles }, stress, displacement, near, inGrid, movedInGrid, values, larger } = end.result;
       expect([triangles.length > 0, stress.length, displacement.length, larger?.stress.length]).toEqual([true, points.length / 3, points.length, points.length / 3]);
       expect(points.filter((_, i) => i % 3 === 1).reduce((a, b) => Math.max(a, b), 0)).toBeCloseTo(high, 1);
       expect(values.cells).toBeGreaterThan(2 * (larger?.cells ?? Infinity) - 1);
       expect(values.cellSize).toBeLessThan(0.75 * (larger?.cellSize ?? 0));
+      expect(near).toHaveLength(points.length / 3);
+      expect([...(near ?? [])].every((n, p) => { const x = points[3 * p] ?? NaN; return Math.abs(Math.min(x, 40 - x) - 3) < 1e-3 || n === Number(Math.min(x, 40 - x) < 3); })).toBe(true);
       const area = 20 * high;
       for (const each of [stress, larger?.stress ?? []]) {
         const farFromEnds = [...each].filter((_, p) => Math.abs((points[3 * p] ?? NaN) - 25) < 6);

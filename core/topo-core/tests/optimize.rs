@@ -63,6 +63,7 @@ impl Case {
                 tolerance: 1e-9,
                 most_compliance: None,
                 most_displacement: None,
+                most_stress: None,
                 conservatism: None,
                 bending_modes: false,
             },

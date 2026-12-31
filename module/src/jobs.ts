@@ -153,6 +153,7 @@ function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Ap
   p.tolerance = parameters.tolerance;
   p.most_compliance = parameters.mostCompliance;
   p.most_displacement = parameters.mostDisplacement;
+  p.most_stress = parameters.mostStress;
   p.conservatism = parameters.conservatism;
   p.bending_modes = parameters.bendingModes ?? false;
   return p;
@@ -275,9 +276,9 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
 function lastIteration(job: OptimizationJob): Iteration | null {
   const last = job.last();
   if (!last) return null;
-  const { number, compliance, output, displacement, volume, change, beta, solver_iterations: solverIterations } = last;
+  const { number, compliance, output, displacement, stress, volume, change, beta, solver_iterations: solverIterations } = last;
   last.free();
-  return { number, compliance, ...(output !== undefined && { output }), ...(displacement !== undefined && { displacement }), volume, change, beta, solverIterations };
+  return { number, compliance, ...(output !== undefined && { output }), ...(displacement !== undefined && { displacement }), ...(stress !== undefined && { stress }), volume, change, beta, solverIterations };
 }
 
 /** Left out when memory runs out: the design must not be lost for it. */
@@ -528,7 +529,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
 
   function recalculate(id: JobId, spec: JobSpec<'recalculate'>): Promise<RunningJob> {
     return createRecalculation(spec, () => surfaceAround(id, spec), ({ points, triangles }) =>
-      onPart(api, spec, (problem) => new api.RecalculationJob(id, points, triangles, problem, spec.cellSize), spec.grid));
+      onPart(api, spec, (problem) => new api.RecalculationJob(id, points, triangles, problem, spec.cellSize, spec.reach), spec.grid));
   }
 
   /** In the memory of the core. */

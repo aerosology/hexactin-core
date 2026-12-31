@@ -93,6 +93,7 @@ impl Beam {
                 tolerance: 1.0,
                 most_compliance: None,
                 most_displacement: None,
+                most_stress: None,
                 conservatism: None,
                 bending_modes: false,
             };

@@ -502,6 +502,11 @@ fn halve(
         *cell = number(cells, at);
         at[axis] < cells[axis]
     });
+    if !problem.spared.is_empty() {
+        let mut spared = room_for(nodes)?;
+        spared.extend((0..nodes).map(|node| problem.spared[number(all, place(count, node))]));
+        problem.spared = spared;
+    }
     let mut fixed = try_vec([false; 3], nodes)?;
     let mut springs = try_vec([0.0; 3], if problem.springs.is_empty() { 0 } else { nodes })?;
     for (node, fixed) in fixed.iter_mut().enumerate() {

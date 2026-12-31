@@ -11,11 +11,13 @@ type Values = NonNullable<ReturnType<RecalculationJob['take']>>;
 
 function resultOf(values: Values): RecalculateResult {
   const [cellSize, cells, stress, effects] = [values.larger_size(), values.larger_cells(), values.larger_stress(), values.larger_effects()];
+  const near = values.near();
   return {
     kind: 'recalculate',
     surface: { points: values.points(), triangles: values.triangles() },
     stress: values.stress(),
     displacement: values.displacement(),
+    ...(near && { near }),
     mesh: {
       cells: { points: values.mesh_points(), cellSizes: values.mesh_cell_sizes(), nodes: values.mesh_nodes(), nodeOfPoint: values.node_of_point(), cellOfTriangle: values.cell_of_triangle() },
       stress: values.stress_at_nodes(),

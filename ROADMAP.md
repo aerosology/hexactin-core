@@ -7,8 +7,6 @@ Each item links to an issue with the details. Comments and ideas are welcome the
 
 ## Now: version 1.0
 
-- **Lightest part that is strong enough** ([#50](https://github.com/aerosology/hexactine-core/issues/50)): an objective that minimizes the volume
-  while the stress stays below a permitted value.
 - **Stable formats** ([#51](https://github.com/aerosology/hexactine-core/issues/51)): job files and the messages between page and core that work with
   1.0 also work with every later 1.x version.
 

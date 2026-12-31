@@ -125,6 +125,15 @@ pub struct Volumes {
     pub in_cells: Vec<[f64; 8]>,
 }
 
+/// Of the design, at the quadrature points. At a density ρ the stress σ of solid material under the same strain counts as √ρ σ:
+/// so the stress of a member that fades goes to 0, and the optimization can take it out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StressMean {
+    pub largest: f64,
+    /// (∫ (√ρ σ)¹² dV / V)^(1/12), with the volume V of the part
+    pub mean: f64,
+}
+
 /// What the optimizer needs of a discretization. Material, fixed components and springs of its
 /// [`Problem`](crate::problem::Problem) stay as they are.
 ///
@@ -228,6 +237,21 @@ pub trait Discretization {
     /// Von Mises stress at each node, as solid material has it under the same strain; 0 at nodes without a cell. The
     /// density decides how much each cell around a node counts.
     fn von_mises(&self, cx: &Context<'_>, u: &[f64], to: &mut [f64]) -> Result<(), JobError>;
+
+    /// For every cell, whether one of its nodes is not among the `spared`.
+    fn cells_beside(&self, spared: &[bool]) -> Result<Vec<bool>, JobError>;
+
+    /// For the density and a displacement `u`: a mean of the von Mises stress, whose square counts in each cell with one of
+    /// the `weights`, above 0. Adds the derivatives of its logarithm with respect to `u` to `by_u`, and those with respect to
+    /// the physical densities to `by_density`. `None` where there is no stress.
+    fn stress_mean(
+        &self,
+        cx: &Context<'_>,
+        weights: &[f64],
+        u: &[f64],
+        by_u: &mut [f64],
+        by_density: &mut [f64],
+    ) -> Result<Option<StressMean>, JobError>;
 
     /// What the material alone, without any springs, answers to the displacement `u`: three forces per node, right for
     /// [fixed](crate::problem::Problem::fixed) nodes only. Empty where the supports of a part are springs on its faces.
