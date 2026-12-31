@@ -465,6 +465,13 @@ describe('a file', () => {
     expect(standIn.alive()).toEqual(['OpenPart']);
   });
 
+  it('is turned as asked, and refused with nothing left behind', async () => {
+    await run(1, { ...file(1, 2, 3), turn: [1, 3, -2] });
+    expect(standIn.given).toEqual([['turn', 1, 3, -2]]);
+    expect(await run(2, { ...file(1, 2, 3), turn: [0, 1, 2] })).toMatchObject({ issue: { code: 'bad-input' } });
+    expect(standIn.alive()).toEqual(['OpenPart']);
+  });
+
   it('gets a plan of its grid, and stays open when that is refused', async () => {
     const plan = (cellSize: number) => ({ kind: 'plan-grid', cellSize, symmetry: ['y', 'x=-y'] }) as const;
     expect(await run(1, plan(2))).toMatchObject({ issue: { code: 'bad-input', message: 'no part is open' } });

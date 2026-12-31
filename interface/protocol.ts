@@ -83,6 +83,12 @@ export interface OpenFileSpec {
   readonly angle: number;
   /** Mends the surface where that has a clear answer; without effect on mesh files, whose surface belongs to the cells. */
   readonly repair?: boolean;
+  /**
+   * Turns the part in steps of 90° about the origin: for x, y and z the axis of the file that points there, 1 to 3, negative for its
+   * opposite. As it is in the file: [1, 2, 3]. Triangles, faces and cells keep their numbers; mirror images are refused.
+   * `save-result` does not know of it: its `bytes` have to be the part as it was computed.
+   */
+  readonly turn?: Vec3;
 }
 
 /** What was changed to mend a surface. What is still wrong is in the report. */

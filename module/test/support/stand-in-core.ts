@@ -436,6 +436,10 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       super();
       this.bytes = bytes.slice();
     }
+    turn(...axes: number[]) {
+      if (axes.includes(0)) throw error('bad-input', 'a turn names the axes 1 to 3 of the file');
+      given.push(['turn', ...axes]);
+    }
     step() {
       this.use();
       compute(this.id);
