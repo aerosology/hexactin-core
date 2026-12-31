@@ -51,6 +51,7 @@ pub fn unloaded(grid: &Grid) -> Problem {
 }
 
 /// Calls `each(cell, place, weights)` for `n` points along each edge of every cell, with the shape functions there.
+#[allow(dead_code)]
 pub fn points(grid: &Grid, n: [usize; 3], mut each: impl FnMut([usize; 3], [f64; 3], usize, [f64; 8])) {
     for cell in 0..grid.cell_count() {
         let [nx, ny, _] = grid.cells;

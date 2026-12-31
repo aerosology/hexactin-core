@@ -8,7 +8,8 @@ the loads with little material.
 ## Functions
 
 - **Input:** STL and mesh files, in the browser also STEP
-- **Loads and supports on faces:** fixed supports, forces, springs, loose bolts, solid and void zones, forces of uncertain direction
+- **Loads and supports on faces:** fixed supports, forces, springs, loose bolts, solid and void zones, forces of uncertain
+  direction, weight and other accelerations
 - **Objectives:** stiffest part, lightest part with limited displacement, compliant mechanism
 - **Discretization:** grids of cubes with cells cut at the surface, body-fitted meshes, or the user's own mesh
 - **Reproducibility:** the same result bit for bit on every computer and with any number of threads

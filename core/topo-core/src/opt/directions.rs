@@ -4,8 +4,9 @@
 //! The goal is √(E² + (κ s)²) for the mean E and the standard deviation s of the compliance, after A. P. Torii (Computer
 //! Methods in Applied Mechanics and Engineering 352, 2019), as in the Python version.
 
+use super::weight::Weight;
 use crate::discretization::Discretization;
-use crate::job::{Context, JobError, try_vec};
+use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::math::exp;
 use crate::pool::Pool;
 use crate::problem::{Aim, Turning};
@@ -61,11 +62,17 @@ pub struct Directions {
     shares: Vec<f64>,
     weights: Vec<f64>,
     conservatism: f64,
+    /// The forces beside the weight, which is one of the fixed ones; empty without
+    beside_weight: Vec<f64>,
 }
 
 impl Directions {
-    pub fn new(fixed: &[f64], turning: &[Turning], conservatism: f64) -> Result<Self, JobError> {
-        let steady = usize::from(fixed.iter().any(|f| *f != 0.0));
+    pub fn new(fixed: &[f64], turning: &[Turning], conservatism: f64, weighs: bool) -> Result<Self, JobError> {
+        let mut beside_weight = vec![];
+        if weighs {
+            beside_weight = try_collect(fixed.iter().copied())?;
+        }
+        let steady = usize::from(weighs || fixed.iter().any(|f| *f != 0.0));
         let count = steady + 3 * turning.len();
         let mut loads = try_vec(0.0, count * fixed.len())?;
         let mut entered = vec![1.0; steady];
@@ -105,7 +112,16 @@ impl Directions {
             shares,
             weights,
             conservatism,
+            beside_weight,
         })
+    }
+
+    pub fn set_weight(&mut self, acting: &[f64]) {
+        let fixed = self.beside_weight.iter().zip(acting);
+        self.loads
+            .iter_mut()
+            .zip(fixed)
+            .for_each(|(to, (f, weight))| *to = f + weight);
     }
 
     /// Loads and start vectors for the solver, which leaves the displacements there.
@@ -123,8 +139,15 @@ impl Directions {
         }
     }
 
-    /// The goal for the solved displacements. Adds its derivative with respect to the density to `change`.
-    pub fn goal(&self, cx: &Context<'_>, on: &dyn Discretization, change: &mut [f64]) -> Result<f64, JobError> {
+    /// The goal for the solved displacements. Adds its derivative with respect to the density to `change`;
+    /// a `weight` needs the physical density for this.
+    pub fn goal(
+        &self,
+        cx: &Context<'_>,
+        on: &dyn Discretization,
+        weight: Option<(&Weight, &[f64])>,
+        change: &mut [f64],
+    ) -> Result<f64, JobError> {
         let count = self.entered.len();
         let size = self.loads.len() / count;
         let displacement = |i: usize| &self.displacements[i * size..][..size];
@@ -140,6 +163,9 @@ impl Directions {
         for (i, slopes) in slopes.chunks_exact(count).enumerate() {
             sum_of(cx.pool, &self.displacements, slopes, &mut mixed);
             on.add_energy(cx, -1.0, displacement(i), &mixed, change)?;
+            if let (0, Some((weight, physical))) = (i, weight) {
+                weight.add_change(cx.pool, 2.0, physical, &mixed, change);
+            }
         }
         Ok(goal)
     }

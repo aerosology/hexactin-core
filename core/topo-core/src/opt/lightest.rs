@@ -127,8 +127,12 @@ fn square(u: [f64; 3]) -> f64 {
 }
 
 /// The density at which an even part moves about as far as allowed, if the full one moves as far as `full`.
-pub fn start(full: f64, most: f64, parameters: &Parameters) -> Result<f64, JobError> {
+/// With a weight the full part need not be the stiffest, so it is no reason to refuse.
+pub fn start(full: f64, most: f64, weighs: bool, parameters: &Parameters) -> Result<f64, JobError> {
     let share = full / most;
+    if weighs && share > 1.0 {
+        return Ok(1.0);
+    }
     if share.is_nan() || share > 1.0 {
         return Err(JobError::BadInput(format!(
             "even the full part moves {:.3} times as far as allowed: allow more displacement, or add supports",
@@ -181,7 +185,8 @@ mod tests {
             young: 100.0,
             poisson: 0.25,
         };
-        let problem = grid.problem(material, &conditions).unwrap();
+        let mut problem = grid.problem(material, &conditions).unwrap();
+        problem.body_force = [0.1, -0.3, 0.0];
         let parameters = Parameters {
             volume_fraction: 1.0,
             penalty: 2.5,

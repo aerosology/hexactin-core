@@ -267,6 +267,37 @@ fn supports_and_springs_hold_exactly_the_load() {
     }
 }
 
+/// Also what weighs on the held nodes of a mesh themselves.
+#[test]
+fn supports_hold_the_weight_as_well() {
+    let weight = [0.1, 0.0, -0.5];
+    let conditions = |surface: &Surface| {
+        let mut all = beam(surface);
+        let halved = || FaceCondition::BodyForce {
+            force: weight.map(|f| 0.5 * f),
+        };
+        all.insert(2, halved());
+        all.push(halved());
+        all
+    };
+    for cells in ALL {
+        let effects = Case::new(cells).effects(conditions);
+        assert_eq!(effects[2], Effect::None);
+        let held = [0, 4, 5].map(|n| holds(&effects[n]));
+        let force = held.iter().fold([0.0; 3], |sum, [_, force, _]| add(sum, *force));
+        let volume = SIZE.iter().product::<f64>();
+        let pull = add(DOWN, weight.map(|f| volume * f));
+        same(force, pull.map(|f| -f), 1e-4 * size(pull));
+        let moment = held.iter().fold([0.0; 3], |sum, [center, force, moment]| {
+            add(sum, add(*moment, cross(*center, *force)))
+        });
+        let middle = SIZE.map(|x| 0.5 * x);
+        let end = moved(&effects[3])[0];
+        let all = add(cross(middle, weight.map(|f| volume * f)), cross(end, DOWN));
+        same(moment, all.map(|m| -m), 1e-4 * size(all));
+    }
+}
+
 /// On circles a mesh has springs beside the nodes that it holds, in the same cells.
 #[test]
 fn supports_on_circles_beside_held_nodes_add_up_as_well() {

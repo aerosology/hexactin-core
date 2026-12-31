@@ -31,7 +31,7 @@ core/target/release/hexactine optimize fixtures/jobs/bracket.json result.stl
 ```
 
 The first command shows which number belongs to which face. These numbers are used in the job file of the second command.
-[fixtures/jobs/](../fixtures/jobs) contains six complete job files.
+[fixtures/jobs/](../fixtures/jobs) contains seven complete job files.
 
 ## Listing the faces of a part
 
@@ -97,12 +97,17 @@ An unknown name in the job file causes an error message.
 | `spring` | `stiffness`: values along x, y, z; `per`: `"total"` or `"area"` | Elastic support |
 | `bolt` | `head`: diameter, or `null` for twice the diameter of the hole or the width of its countersink; `ends`: whether a head or nut is at the end with the smaller coordinate and at the other end | Loose bolt in a round hole along x, y or z, whose head and nut transmit only pressure. `faces` are the walls of the hole. |
 | `output` | `direction`: unit vector | Output of a compliant mechanism, to be moved in this direction |
+| `body-force` | `force`: vector per volume of solid material; no `faces` | Weight of the part or another uniform acceleration, see below |
 | `solid`, `void` | `depth`; optional `straight`; or `body` instead of `faces` | Region that always keeps its material or always stays empty |
 
 **Uncertain direction.** `aim` states that the direction of a force is not known exactly: `"any"` stands for all directions, `{ "normal": 1,
 "angle": 15 }` for a rotation in the plane normal to y (0, 1, 2 = x, y, z), in which the force has to lie. The angle is normally distributed, and
 `angle` is two standard deviations: about 95 % of the directions lie within ±15 degrees. See [Loads of uncertain
 direction](architecture/optimization.md#loads-of-uncertain-direction).
+
+**Body forces.** `body-force` acts on the material of the whole part. Its `force` is the density of the material times the acceleration, in the units
+of the file: with millimeters and newtons in N/mm³. For steel with 7.85 g/cm³ under gravity along −z it is `[0, 0, -7.7e-5]`. See [Body
+forces](architecture/optimization.md#body-forces).
 
 **Zones.** A zone extends from its faces to the given `depth`. With `"straight": true` it contains only the region along the normals of the faces,
 not the region beside their edges. A zone without `faces` is a body in space:

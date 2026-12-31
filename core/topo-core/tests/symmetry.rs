@@ -5,7 +5,7 @@ use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::opt::Optimization;
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Block, Condition, Contact, FaceSpring, Material, Parameters, Problem, Turning, Zone};
-use topo_core::symmetry::{Symmetry, Turn};
+use topo_core::symmetry::{Loads, Symmetry, Turn};
 
 const PARAMETERS: Parameters = Parameters {
     volume_fraction: 0.4,
@@ -176,6 +176,45 @@ fn half_of_a_cut_part_agrees_with_the_whole() {
     for penalty in [3.0, 2.5] {
         let parameters = Parameters { penalty, ..PARAMETERS };
         compare(&grid, Some(&inside), &problem, parameters, &[1], [false; 3]);
+    }
+}
+
+/// A mirroring keeps a weight along its plane, and with the loads reversed one across it.
+#[test]
+fn half_of_a_part_with_weight_agrees_with_the_whole() {
+    let grid = grid([12, 8, 6], 1.0);
+    let mut inside = vec![[1.0; 8]; grid.cell_count()];
+    for (cell, shares) in inside.iter_mut().enumerate() {
+        let [i, _, k] = place(grid.cells, cell);
+        *shares = if k == 5 && i > 4 { [0.3; 8] } else { *shares };
+    }
+    for (force, reversed) in [([0.01, 0.0, -0.04], false), ([0.0, 0.04, 0.0], true)] {
+        let mut problem = problem(
+            &grid,
+            &[
+                Condition::Fixed {
+                    blocks: block([0.0; 3], [0.0, 8.0, 6.0]),
+                    components: [true; 3],
+                },
+                Condition::Zone {
+                    blocks: block([10.0, 0.0, 0.0], [12.0, 8.0, 3.0]),
+                    zone: Zone::Solid,
+                },
+            ],
+        );
+        problem.body_force = force;
+        problem.weightless = vec![2, 86];
+        let turned = Turn::mirror(1).loads(&grid, &problem);
+        assert_eq!(turned, Some(if reversed { Loads::Reversed } else { Loads::Kept }));
+        assert_eq!(Turn::mirror(2).loads(&grid, &problem).is_some(), reversed);
+        compare(
+            &grid,
+            Some(&inside),
+            &problem,
+            PARAMETERS,
+            &[1],
+            [false, reversed, false],
+        );
     }
 }
 

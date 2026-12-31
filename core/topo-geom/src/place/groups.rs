@@ -3,12 +3,13 @@
 use super::spread::Cell;
 use super::{SLIVER, carries, volume};
 use crate::memory::{CHUNK, push};
+use crate::scan::bad;
 use crate::vector::{Vec3, length};
 use crate::weld::join;
 use topo_core::discretization::{Grid, number, place};
 use topo_core::job::{Context, JobError, try_vec};
 use topo_core::math;
-use topo_core::problem::FaceSpring;
+use topo_core::problem::Problem;
 
 /// Cells outside the part, or with no more than a sliver of it.
 const NONE: u32 = u32::MAX;
@@ -38,6 +39,11 @@ impl Group {
         (0..3).all(|axis| self.holds(axis))
     }
 
+    fn free_axis(&self) -> &'static str {
+        let free = (0..3).find(|axis| !self.holds(*axis)).unwrap_or(0);
+        ["x", "y", "z"][free]
+    }
+
     /// Too little to be a body of its own: a corner of the part that the grid cut off.
     fn is_crumb(&self) -> bool {
         self.volume < 1.0
@@ -45,12 +51,8 @@ impl Group {
 }
 
 impl<'a> Groups<'a> {
-    pub fn new<'s>(
-        grid: &'a Grid,
-        inside: &[[f32; 8]],
-        springs: impl Iterator<Item = &'s FaceSpring>,
-        cx: &Context<'_>,
-    ) -> Result<Self, JobError> {
+    /// Held by what is in the `problem` so far
+    pub fn new(grid: &'a Grid, inside: &[[f32; 8]], problem: &Problem, cx: &Context<'_>) -> Result<Self, JobError> {
         let mut found = Self {
             grid,
             of: try_vec(NONE, inside.len())?,
@@ -105,7 +107,8 @@ impl<'a> Groups<'a> {
         }
         cx.check_cancelled()?;
         let side = math::pow(grid.size.iter().product(), 2.0 / 3.0);
-        for spring in springs {
+        let contacts = problem.contacts.iter().map(|c| &c.spring);
+        for spring in problem.face_springs.iter().chain(contacts) {
             let area = spring.area() / side;
             let held = &mut found.groups[found.of[spring.cell] as usize].held;
             for (held, stiffness) in held.iter_mut().zip(spring.stiffness) {
@@ -137,6 +140,26 @@ impl<'a> Groups<'a> {
         place(self.grid.cells, cell)
     }
 
+    /// The cells of the part with no weight: crumbs and slivers that nothing holds. Another body that nothing holds is
+    /// refused.
+    pub fn weightless(&self, inside: &[[f32; 8]]) -> Result<Vec<usize>, JobError> {
+        let mut all = vec![];
+        for (cell, number) in self.of.iter().enumerate() {
+            if let Some(group) = self.groups.get(*number as usize) {
+                if group.is_held() {
+                    continue;
+                }
+                if !group.is_crumb() {
+                    return bad(sags(group.free_axis()));
+                }
+            } else if inside[cell] == [0.0; 8] {
+                continue;
+            }
+            push(&mut all, cell)?;
+        }
+        Ok(all)
+    }
+
     /// The cell that takes a force at `p` in `cell`: itself if something holds it, and for a crumb the nearest held
     /// cell that touches it. Otherwise the direction in which nothing holds the body.
     pub fn carrier(&self, cell: Cell, p: Vec3) -> Result<Cell, &'static str> {
@@ -153,11 +176,13 @@ impl<'a> Groups<'a> {
             .map(|near| (distance(near, p), near))
             .reduce(|a, b| if b.0 < a.0 { b } else { a })
             .map(|(_, near)| near)
-            .ok_or_else(|| {
-                let free = (0..3).find(|axis| !group.holds(*axis)).unwrap_or(0);
-                ["x", "y", "z"][free]
-            })
+            .ok_or_else(|| group.free_axis())
     }
+}
+
+/// The message for a body with a weight that is free along `axis`
+pub fn sags(axis: &str) -> String {
+    format!("a body of the part has weight, but nothing holds it in the {axis} direction: add a support to it")
 }
 
 /// The cell and those that touch it, also at an edge or a corner.

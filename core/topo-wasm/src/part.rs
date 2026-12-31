@@ -384,6 +384,13 @@ impl PartProblem {
         })
     }
 
+    /// Per volume, on the whole part
+    pub fn body_force(&mut self, force: &[f64]) -> Result<(), Failure> {
+        self.add(FaceCondition::BodyForce {
+            force: triple(force, "force")?,
+        })
+    }
+
     pub fn fix(&mut self, triangles: &js_sys::Uint32Array, x: bool, y: bool, z: bool) -> Result<(), Failure> {
         self.add(FaceCondition::Fixed {
             triangles: numbers(triangles)?,

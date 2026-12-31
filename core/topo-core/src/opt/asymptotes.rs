@@ -1,4 +1,4 @@
-//! The method of moving asymptotes for the design of a mechanism, `mma_optimizer` in FEniTop's `optimize.py` (Svanberg,
+//! The method of moving asymptotes, for all that the optimality criteria cannot treat, `mma_optimizer` in FEniTop's `optimize.py` (Svanberg,
 //! <https://doi.org/10.1002/nme.1620240207>).
 //!
 //! Each update minimizes a convex approximation of the goal under approximations of two limits, where every density has

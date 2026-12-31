@@ -206,7 +206,8 @@ export interface OptimizeParameters {
   readonly mostCompliance?: number;
   /**
    * The part then becomes as light as possible, and the finished part moves nowhere farther than this length; a run that ends early may
-   * still be off. If even the full part moves farther, `bad-input` says by how much. Not for mechanisms and forces of uncertain direction.
+   * still be off. If even the full part moves farther, `bad-input` says by how much; with a `body-force` nothing does, and the part may end
+   * beyond the limit, see `Iteration`. Not for mechanisms and forces of uncertain direction.
    */
   readonly mostDisplacement?: number;
   /** With forces of uncertain direction and only there, 0 to 1: weight of the scatter of the compliance beside its mean. */
@@ -236,7 +237,7 @@ export interface DesignState {
   readonly beta: number;
   /** Whether the part pushes on heads and nuts of bolts, 1 or 0 for each piece. Found anew when empty. */
   readonly contact?: Uint8Array;
-  /** What the optimizer of a mechanism or with `mostDisplacement` remembers, four values per cell. */
+  /** What the optimizer of a mechanism, with `mostDisplacement` or with a `body-force` remembers, four values per cell. */
   readonly asymptotes?: Float64Array;
   /** With `mostDisplacement`: how many times as far as the design the finished part is taken to move. 1 when left out. */
   readonly finished?: number;
@@ -353,7 +354,13 @@ export type FaceCondition =
    */
   | { readonly type: 'solid' | 'void'; readonly triangles: Uint32Array; readonly depth: number; readonly straight?: boolean; readonly within?: Spot | Stretch }
   /** The same for the cells of the part with their center in a body, which needs no faces and may reach beyond the part. */
-  | { readonly type: 'solid' | 'void'; readonly body: Body };
+  | { readonly type: 'solid' | 'void'; readonly body: Body }
+  /**
+   * A force per volume of solid material on the whole part: its density times an acceleration, such as its own weight. It follows the
+   * density of the design, several add up, and with several loads it acts together with each. An optimization of a part with
+   * nothing else to carry needs a zone that stays solid. Not a rotation, whose acceleration differs from place to place.
+   */
+  | { readonly type: 'body-force'; readonly force: Vec3 };
 
 /**
  * Like `optimize`. The volume fraction refers to the part; densities and design cover the whole grid, 0 outside of the part. With
@@ -461,7 +468,10 @@ export interface PlaceDensitySpec {
 
 export interface PlaceDensityResult {
   readonly kind: 'place-density';
-  /** Of the solid part, divided among the nodes with a density above `level`. Bodies that join no force with a support have none. */
+  /**
+   * Of the solid part, divided among the nodes with a density above `level`. Bodies that join no force with a support have none. With a
+   * `body-force` those that are held along x, y and z have theirs as well.
+   */
   readonly volumes: Float32Array;
   /**
    * The solid share, 0 to 1, of the eight eighths of each cell, x first, then y, then z; 0 in these bodies as well. The part is as stiff
@@ -469,7 +479,7 @@ export interface PlaceDensityResult {
    */
   readonly filled: Float32Array;
   /**
-   * In the order of `loads`: the forces of the conditions, x, y, z of each node, for `displace`. The nodes on which they act may lie in
+   * In the order of `loads`: the forces of the conditions, x, y, z of each node, with those of `body-force` on the solid part, for `displace`. The nodes on which they act may lie in
    * the void, where they find no hold. With `half` they are its share, for the half that goes on as the loads do: `reversed` where
    * `find-symmetry` says so, otherwise `kept`. In the other one they have no share.
    */
@@ -626,7 +636,7 @@ export interface SaveResultSpec {
   readonly level: number;
   /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */
   readonly deviation: number;
-  /** Triangles with a support, and with a force. Without any of either kind no body is left out. */
+  /** Triangles with a support, and with a force. Without any force every body at a support is kept, without a support all are. */
   readonly held: Uint32Array;
   readonly loaded: Uint32Array;
   /** The triangles of each effector. A body has to reach one of them as well, and each has to be reached. */

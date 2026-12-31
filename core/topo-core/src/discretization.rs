@@ -162,6 +162,16 @@ pub trait Discretization {
         Err(JobError::BadInput("this needs a grid of cubes, not a free mesh".into()))
     }
 
+    /// The integral of the shape function of each node over the part: how much of a force per volume it carries. 0 for what
+    /// is in [`weightless`](crate::problem::Problem::weightless) cells only, and in a body of a mesh that is not held along
+    /// x, y and z.
+    fn node_volumes(&self) -> Result<Vec<f64>, JobError>;
+
+    /// The same for what is solid as in [`Discretization::set_solid`], divided among the solid nodes only: hardly anything
+    /// holds the others. Bodies that are not held along x, y and z count as void: they
+    /// would fall.
+    fn solid_node_volumes(&self, physical: &[f64], level: f64) -> Result<Vec<f64>, JobError>;
+
     /// uᵀ K u if all of the material were the [`VOID`] around a solid part.
     fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError>;
 

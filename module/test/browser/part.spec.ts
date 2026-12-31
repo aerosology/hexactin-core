@@ -111,6 +111,19 @@ test('a tube, which leaves half of its grid empty, has the same design here and 
   expect(checksum(design)).toBe(await natively(path('fixtures/jobs/tube.json')));
 });
 
+test('the bracket under its own weight is the same here and natively', async ({ page }) => {
+  test.setTimeout(180_000);
+  const design = await page.evaluate(async (cellSize) => {
+    const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
+    const opened = (await geometry.run(await topo.bracket('stl'))).result;
+    const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
+    const part = topo.bracketPart(opened, grid, cellSize, 20);
+    const { state } = (await engine.run({ ...part, conditions: [...part.conditions, { type: 'body-force', force: [0, 0, -0.004] }] })).result;
+    return [...state.design];
+  }, CELL);
+  expect(checksum(design)).toBe(await natively(path('fixtures/jobs/bracket-weight.json')));
+});
+
 test('the bracket as light as possible is the same here and natively', async ({ page }) => {
   test.setTimeout(180_000);
   const seen = await page.evaluate(async (cellSize) => {

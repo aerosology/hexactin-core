@@ -138,6 +138,10 @@ enum Entry {
         head: Option<f64>,
         ends: [bool; 2],
     },
+    #[serde(rename = "body-force")]
+    BodyForce {
+        force: [f64; 3],
+    },
     Solid(ZoneEntry),
     Void(ZoneEntry),
 }
@@ -276,6 +280,7 @@ fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
             },
             within,
         ),
+        Entry::BodyForce { force } => (FaceCondition::BodyForce { force }, None),
         Entry::Solid(entry) => zone(entry, Zone::Solid)?,
         Entry::Void(entry) => zone(entry, Zone::Void)?,
     };

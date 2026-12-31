@@ -8,6 +8,7 @@
 
 pub mod accelerator;
 mod banded;
+mod bodies;
 pub mod check;
 pub mod discretization;
 pub mod faces;

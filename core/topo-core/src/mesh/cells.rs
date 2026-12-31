@@ -9,7 +9,7 @@
 //!
 //! So prisms and pyramids integrate the stiffness ρ³ of a linear density at a constant strain exactly.
 
-use crate::discretization::{range_of, stiffness_above};
+use crate::discretization::{range_of, share_above, stiffness_above};
 use crate::math::pow;
 
 /// On the reference cell, with `N` nodes and `Q` quadrature points.
@@ -412,6 +412,28 @@ impl<const N: usize, const Q: usize> Shape<N, Q> {
         let (_, volume) = self.geometry(points, cell);
         for (to, values) in to.iter_mut().zip(&self.values) {
             *to = (0..Q).map(|q| values[q] * volume[q]).sum();
+        }
+    }
+
+    /// Hands the volume that is solid above `level` to `add`, divided among the nodes that are.
+    pub fn solid(
+        &self,
+        points: &[[f64; 3]],
+        cell: &[u32],
+        density: impl Fn(u32) -> f64,
+        level: f64,
+        mut add: impl FnMut(usize, f64),
+    ) {
+        let (_, volume) = self.geometry(points, cell);
+        let nodal: [f64; N] = std::array::from_fn(|a| density(cell[a]));
+        // As for the stiffness
+        let range = 0.5 * range_of(nodal.into_iter());
+        for (q, volume) in volume.into_iter().enumerate() {
+            let middle = (0..N).map(|a| nodal[a] * self.values[a][q]).sum();
+            let solid = || (0..N).filter(|a| nodal[*a] > level);
+            let whole: f64 = solid().map(|a| self.values[a][q]).sum();
+            let filled = volume * share_above(level, middle, range);
+            solid().for_each(|a| add(a, filled * self.values[a][q] / whole));
         }
     }
 

@@ -424,7 +424,7 @@ impl OptimizationJob {
 
     /// The forces of the load `number`, counted from 0, as `displace` takes them
     pub fn load(&self, number: usize) -> Result<Float32Array, Failure> {
-        let load = self.running()?.job().load(number);
+        let load = self.running()?.job().load(number)?;
         self.read_off(load.ok_or_else(|| bad("there is no such load"))?.as_chunks::<3>().0)
     }
 
