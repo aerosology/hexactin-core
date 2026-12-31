@@ -200,6 +200,10 @@ function add(problem: PartProblem, condition: FaceCondition): void {
     else problem.zone_in_cylinder(type === 'solid', Float64Array.from(body.from), Float64Array.from(body.to), body.radius);
     return;
   }
+  if (condition.type === 'body-force') {
+    problem.body_force(Float64Array.from(condition.force));
+    return;
+  }
   const { type, triangles } = condition;
   if (type === 'fixed') problem.fix(triangles, ...condition.components);
   else if (type === 'force') {

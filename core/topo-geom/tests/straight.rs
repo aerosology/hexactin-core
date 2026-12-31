@@ -556,7 +556,7 @@ fn on_a_mesh_a_zone_has_the_cells_behind_its_faces_only() {
             let volume = part.volume.as_ref().unwrap();
             let solid = |straight| {
                 let all = [zone(left.clone(), 2.0 * unit, None, straight)];
-                let placed = with(|cx| place_on_mesh(&part.surface, volume, STEEL, &all, None, cx))
+                let placed = with(|cx| place_on_mesh(&part.surface, volume, STEEL, &all, None, false, cx))
                     .unwrap()
                     .0;
                 placed.zones.iter().filter(|zone| **zone == Zone::Solid).count()

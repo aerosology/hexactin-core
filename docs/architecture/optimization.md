@@ -84,7 +84,7 @@ The chain rule through projection and filter yields the derivative with respect 
 ```
 
 where $`\odot`$ denotes the componentwise product. The volume is treated likewise. An iteration with this objective thus comprises one analysis
-and three solutions of the filter equation.
+and three solutions of the filter equation. Body forces add a term, see [below](#body-forces).
 
 ## Update of the design
 
@@ -97,7 +97,8 @@ and three solutions of the filter equation.
 `clip` limits the change per iteration to `moveLimit` and the value to its bounds. The Lagrange multiplier $`\lambda`$ is found by bisection such
 that the volume constraint is satisfied.
 
-**The method of moving asymptotes** (MMA) [[4]](#references) serves the problems with two constraints described below. Each iteration replaces
+**The method of moving asymptotes** (MMA) [[4]](#references) serves the problems with two constraints described below and the minimum
+compliance with body forces. Each iteration replaces
 objective and constraints by separable convex approximations, whose asymptotes adapt to the history of each variable. The subproblem is solved
 through its two Lagrange multipliers.
 
@@ -110,10 +111,10 @@ The iteration ends when no design variable changes by more than `tolerance`, or 
 
 | Objective | Formulation | Update | Analyses per iteration |
 |---|---|---|---|
-| Minimum compliance | $`\min c`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria | 1 |
+| Minimum compliance | $`\min c`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria; MMA with body forces | 1 |
 | Minimum volume | $`\min V`$ subject to $`\max \lVert \mathbf u \rVert \le u_{\max}`$ | MMA | 2, from $`\beta = 8`$ on 3 |
 | Compliant mechanism | $`\max \mathbf l^{\mathsf T} \mathbf u`$ subject to $`V \le v_{\max} V_0`$, $`c \le c_{\max}`$ | MMA | 2 |
-| Uncertain load direction | $`\min \sqrt{\mu_c^2 + (\kappa \sigma_c)^2}`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria | 1, with 3 load vectors per uncertain force and one for all fixed forces |
+| Uncertain load direction | $`\min \sqrt{\mu_c^2 + (\kappa \sigma_c)^2}`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria; MMA with body forces | 1, with 3 load vectors per uncertain force and one for all fixed forces |
 
 ### Minimum volume under a displacement limit
 
@@ -126,7 +127,8 @@ passes from one node to another. The direction of its derivative is therefore ta
 
 and its magnitude from the largest value itself. The derivative requires an adjoint solution. Since cells of intermediate density make the design
 softer than the solid part derived from it, from $`\beta = 8`$ on each iteration also analyzes that solid part, and the constraint refers to its
-displacement. If even the full design domain violates the limit, the problem is refused as infeasible.
+displacement. If even the full design domain violates the limit, the problem is refused as infeasible. With [body forces](#body-forces) this
+check is not possible, because less material may move less; such a run can end with the limit violated.
 
 ### Compliant mechanisms
 
@@ -146,6 +148,52 @@ Every direction is a linear combination of forces along the axes, so the displac
 directions. The compliance is a quadratic form in the direction. Twelve quadrature directions per force integrate $`\mu_c`$ and $`\sigma_c`$
 exactly, without a sampling error. Up to four independent forces may be uncertain. This objective cannot be combined with mechanisms, bolts or a
 displacement limit.
+
+## Body forces
+
+A uniform acceleration $`\mathbf a`$, such as gravity, loads the part with the force $`\mathbf b = \varrho\, \mathbf a`$ per volume of solid
+material of mass density $`\varrho`$. In contrast to forces on faces, this load depends on the design: where the optimization removes material, it
+removes weight as well. The nodal forces are
+
+```math
+\mathbf f_i(\bar{\boldsymbol\rho}) = \mathbf f_i^{\,\text{faces}} + w(\bar\rho_i)\, V_i\, \mathbf b , \qquad
+V_i = \int_\Omega N_i\; \mathrm d\Omega , \qquad
+w(\bar\rho) = \bar\rho^{\,\max(p/2,\, 1)} ,
+```
+
+with the shape function $`N_i`$ of node $`i`$. The integral extends over the part only, also in cut cells.
+
+![Three designs of a bridge deck that is fixed at both ends: with a load on the deck only, with load and weight, and with the weight only](../images/self-weight.png)
+
+*Deck of prescribed solid material, fixed at both ends, with a volume fraction of 0.3. (a) Load on the deck, no weight. (b) The same load and the
+weight of the part. (c) Weight only.*
+
+**Sensitivities.** Since the load depends on the design, the derivative of the compliance has a second term:
+
+```math
+\frac{\partial c}{\partial \bar\rho_i} = 2\, \mathbf u^{\mathsf T}\, \frac{\partial \mathbf f}{\partial \bar\rho_i}
+-\,\mathbf u^{\mathsf T}\, \frac{\partial \mathbf K}{\partial \bar\rho_i}\, \mathbf u .
+```
+
+For a displacement with the adjoint solution $`\boldsymbol\lambda`$ the additional term is
+$`\boldsymbol\lambda^{\mathsf T}\, \partial \mathbf f / \partial \bar\rho_i`$. No further analysis is needed.
+
+**Interpolation of the weight.** Topology optimization with self-weight has three known difficulties [[6]](#references): the compliance is not
+monotonic in the densities, the optimum may use less than the admissible volume, and regions of low density behave unphysically. The last one
+arises because with $`w = \bar\rho`$ the stiffness $`\bar\rho^{\,p}`$ vanishes faster than the weight. Consider a member that carries only itself.
+Its compliance is proportional to $`w^2 / \bar\rho^{\,p}`$, which for $`p = 3`$ grows as $`1 / \bar\rho`$ while the member fades; the optimization
+therefore cannot remove it. With the exponent $`p/2`$ this compliance does not depend on the density, and the member disappears. At 0 and 1 the
+interpolation is exact. Reference [[6]](#references) modifies the stiffness at low densities instead.
+
+**Update.** The first term of the sensitivity is positive where weight outweighs the gain in stiffness. The optimality criteria require negative
+sensitivities throughout, so the method of moving asymptotes is used. The volume constraint is an inequality: if the part is stiffest with less
+material than admissible, the material is not used.
+
+**Weight as the only load.** Without other loads and without a prescribed solid zone, the optimal part is an empty one. The optimization of such a
+problem is refused; the analysis of a given part is not.
+
+The body force applies to all [objectives](#objectives). Under the limit on the displacement and for mechanisms, the displacements include those
+caused by the weight; for loads of uncertain direction the weight belongs to the fixed forces.
 
 ## Unilateral contact
 
@@ -175,3 +223,5 @@ Implementation details and measurements: [working notes](../notes/optimization.m
    Engineering* 24 (1987), 359–373. [doi:10.1002/nme.1620240207](https://doi.org/10.1002/nme.1620240207)
 5. A. J. Torii: Robust compliance-based topology optimization: A discussion on physical consistency. *Computer Methods in Applied Mechanics and
    Engineering* 352 (2019). [doi:10.1016/j.cma.2019.04.022](https://doi.org/10.1016/j.cma.2019.04.022)
+6. M. Bruyneel, P. Duysinx: Note on topology optimization of continuum structures including self-weight. *Structural and Multidisciplinary
+   Optimization* 29 (2005), 245–256. [doi:10.1007/s00158-004-0484-y](https://doi.org/10.1007/s00158-004-0484-y)

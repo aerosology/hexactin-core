@@ -336,7 +336,10 @@ struct Load<'a> {
     belongs: Vec<bool>,
 }
 
-struct Loads<'a>(Vec<Load<'a>>);
+struct Loads<'a> {
+    on_faces: Vec<Load<'a>>,
+    body_force: Vec3,
+}
 
 impl<'a> Loads<'a> {
     fn new(
@@ -346,7 +349,7 @@ impl<'a> Loads<'a> {
         together: &[Vec<usize>],
         cx: &Context<'_>,
     ) -> Result<Self, JobError> {
-        let mut loads = vec![];
+        let (mut on_faces, mut body_force) = (vec![], [0.0; 3]);
         for (n, one) in Checked::new(conditions, shape, cx)?.into_iter().enumerate() {
             let Checked {
                 condition,
@@ -356,6 +359,10 @@ impl<'a> Loads<'a> {
             } = one;
             let axes = match condition {
                 FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => continue,
+                FaceCondition::BodyForce { force } => {
+                    body_force = add(body_force, *force);
+                    continue;
+                }
                 FaceCondition::Bolt { triangles, .. } => {
                     let stretch = spot.as_ref().map(|(spot, _)| spot);
                     holes(surface, triangles, stretch, cx)?
@@ -365,7 +372,7 @@ impl<'a> Loads<'a> {
                 }
                 _ => vec![],
             };
-            loads.push(Load {
+            on_faces.push(Load {
                 number: n,
                 condition: condition.clone(),
                 pieces: Pieces::new(shape, Some(&triangles), cx)?,
@@ -374,7 +381,7 @@ impl<'a> Loads<'a> {
                 belongs: together.iter().map(|load| load.contains(&n)).collect(),
             });
         }
-        Ok(Self(loads))
+        Ok(Self { on_faces, body_force })
     }
 
     /// What the turn makes of them; `None` if they and the supports do not fall onto themselves.
@@ -394,9 +401,12 @@ impl<'a> Loads<'a> {
 
     /// `None` if the image of one is no other of them. Two that are the same count twice.
     fn pairs(&self, turn: Turn, kind: Kind, cx: &Context<'_>) -> Result<Option<Pairs>, JobError> {
+        if !close(kind.of(turn.vector(self.body_force)), self.body_force) {
+            return Ok(None);
+        }
         let mut pairs = vec![];
-        let mut left: Vec<_> = self.0.iter().collect();
-        for one in &self.0 {
+        let mut left: Vec<_> = self.on_faces.iter().collect();
+        for one in &self.on_faces {
             let mut image = None;
             for (n, other) in left.iter().enumerate() {
                 if one.belongs == other.belongs

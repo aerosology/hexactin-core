@@ -205,6 +205,11 @@ impl Layers {
         })
     }
 
+    /// In which directions each face has springs, contacts included
+    pub fn directions(&self) -> impl Iterator<Item = [bool; 3]> {
+        self.layers.iter().map(|layer| layer.springs.map(|k| k > 0.0))
+    }
+
     pub fn update(&self, faces: &mut [Face<f64>], density: &[f64]) {
         for (face, layer) in faces.iter_mut().zip(&self.layers) {
             let stiffness = self.stiffness(layer, &face.nodes, density);

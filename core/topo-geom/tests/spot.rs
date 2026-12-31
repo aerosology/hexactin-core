@@ -89,7 +89,7 @@ fn on_grid(surface: &Surface, cell: f64, conditions: &[FaceCondition]) -> Result
 
 fn on_mesh(part: &Part, conditions: &[FaceCondition]) -> Result<Problem, JobError> {
     let volume = part.volume.as_ref().unwrap();
-    with(|cx| place_on_mesh(&part.surface, volume, STEEL, conditions, None, cx).map(|(problem, _)| problem))
+    with(|cx| place_on_mesh(&part.surface, volume, STEEL, conditions, None, false, cx).map(|(problem, _)| problem))
 }
 
 fn nodes(grid: &Grid) -> Vec<[f64; 3]> {

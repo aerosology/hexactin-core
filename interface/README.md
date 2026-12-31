@@ -78,5 +78,6 @@ From the core's memory to the page, measured in Chromium on 4 processors:
 ## Versions
 
 `INTERFACE` rises with every change that the other side would not understand: a message or field that is renamed, removed, newly
-required or means something else. What is only added and may be ignored leaves it as it is. A core says its number in `ready`; the client refuses another
+required or means something else. What is only added and may be ignored leaves it as it is, and so does a new kind of job or condition: a page that
+uses one needs a core of the version that brought it. A core says its number in `ready`; the client refuses another
 one with a message. The version of the core itself is independent of it.

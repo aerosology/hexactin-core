@@ -17,7 +17,7 @@ core/topo-core/src/
   symmetry.rs       mirrorings and quarter turns: half a grid of cubes, and designs that stay symmetric
                     (the share of a free mesh: mesh/folded.rs)
   opt.rs, opt/      the loop as a Job, Heaviside, optimality criteria, MMA (`asymptotes.rs`), uncertain directions,
-                    a limited displacement (`lightest.rs`)
+                    a limited displacement (`lightest.rs`), body forces (`weight.rs`)
 ```
 
 The optimizer knows only one trait, `Discretization` in `discretization.rs`, so both discretizations share filter logic, projection,
@@ -82,6 +82,26 @@ Python version. The compliance has degree two in the direction and its square de
 the exact means of both, so there is no sampling error. Several forces turn independently, which takes every combination, at most 12⁴.
 A mechanism cannot be computed this way yet, and neither can a bolt: where it pushes depends on the direction. `Optimization::solid`
 uses the directions as entered.
+
+## Body forces
+
+`Problem::body_force` is a force per volume of solid material (`opt/weight.rs`). It is added to every load just before a solve, so `Problem::load` stays what
+acts on the faces, and nothing changes in a run without it.
+
+- **The exponent p/2 of the weight** ended a trial of a deck fixed at both ends, 192 × 96 cells, 160 iterations, once with its own weight only and once with a
+  load as well. With the density itself down to 0.1 or 0.15 and less below, a thin arch that carries nothing but itself stayed. With 0.25
+  it stayed in one of two runs, too faint for the finished part to hold. With p/2 it never appeared. Compliance of the finished parts with the
+  weight only: 0.0385 (0.1), 0.0315 (0.3), 0.0309 (p/2), 0.0325 (exponent 1.75, which leaves gray); with a load as well, all within 1.5 %.
+- **MMA is as good as the optimality criteria**: the bracket in cells of 2.5 mm, 160 iterations, compliance 0.24862 with next to no weight and MMA, 0.24863 without.
+- **What nothing holds.** A crumb that the grid cuts off the part and that no spring reaches would fall without end: `Problem::weightless` are its cells
+  (`place/groups.rs`). A whole body of the part that is not held along x, y and z is refused, whatever the direction of its weight. In a
+  finished part, also when it is calculated once more, such a body weighs nothing (`bodies.rs`).
+- **The reactions** come from the stiffness of the cells (`Discretization::answer`), less the weight at the nodes, which no support has to be
+  asked for.
+- **As light as possible.** The full part need not be the stiffest one, so a run is not refused if that one moves too far; it starts from it and may end
+  beyond the limit without an error.
+- `Optimization::load` has the weight in it for a part from `place_density` only.
+- Boxes of cubes without a part (`optimize`) take no body force.
 
 ## Resuming a run, and external use
 

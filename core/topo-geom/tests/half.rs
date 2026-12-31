@@ -187,7 +187,7 @@ fn compare(unit: f64, cell: f64, halves: &[[Option<Loads>; 3]]) -> (f64, f64) {
         let all = |v: &Volumes| v.of_nodes.iter().sum::<f64>();
         assert!((copies * all(&found) / all(&volumes) - 1.0).abs() < 1e-9);
         // Its own share of the load, however that is across the plane
-        let load: f64 = run.job().load(0).unwrap().iter().sum();
+        let load: f64 = run.job().load(0).unwrap().unwrap().iter().sum();
         assert!((load * copies / -100.0 - 1.0).abs() < 1e-9);
 
         let force = share_of(&grid, *half, &force);

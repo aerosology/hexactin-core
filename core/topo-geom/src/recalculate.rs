@@ -174,7 +174,7 @@ fn faces_of(condition: &mut FaceCondition) -> Option<&mut Vec<u32>> {
         | FaceCondition::Output { triangles, .. }
         | FaceCondition::Spring { triangles, .. }
         | FaceCondition::Bolt { triangles, .. } => Some(triangles),
-        FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => None,
+        FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } | FaceCondition::BodyForce { .. } => None,
         FaceCondition::Within { condition, .. } => faces_of(condition),
     }
 }
@@ -385,14 +385,15 @@ impl Recalculation {
         let mut all = vec![];
         for (n, condition) in self.conditions.iter().enumerate() {
             let mut own = condition.clone();
-            let acts = faces_of(&mut own).is_some_and(|triangles| {
-                let mut there = std::mem::take(triangles);
-                there.sort_unstable();
-                let on = |t: &u32| self.of_part[*t as usize].is_some_and(|t| there.binary_search(&t).is_ok());
-                let lies_on = (0u32..).zip(&fitted.lies_on);
-                triangles.extend(lies_on.filter(|(_, t)| on(t)).map(|(own, _)| own));
-                !triangles.is_empty()
-            });
+            let acts = matches!(own, FaceCondition::BodyForce { .. })
+                || faces_of(&mut own).is_some_and(|triangles| {
+                    let mut there = std::mem::take(triangles);
+                    there.sort_unstable();
+                    let on = |t: &u32| self.of_part[*t as usize].is_some_and(|t| there.binary_search(&t).is_ok());
+                    let lies_on = (0u32..).zip(&fitted.lies_on);
+                    triangles.extend(lies_on.filter(|(_, t)| on(t)).map(|(own, _)| own));
+                    !triangles.is_empty()
+                });
             all.push(faces_of(&mut own).cloned().unwrap_or_default());
             if acts {
                 conditions.push(own);
@@ -472,7 +473,15 @@ impl Recalculation {
         let Some(volume) = &fitted.part.volume else {
             return bad("the mesh is missing");
         };
-        let (problem, acts) = place_on_mesh(surface, volume, self.material, &on.conditions, folded.as_ref(), cx)?;
+        let (problem, acts) = place_on_mesh(
+            surface,
+            volume,
+            self.material,
+            &on.conditions,
+            folded.as_ref(),
+            true,
+            cx,
+        )?;
         let parameters = Parameters {
             volume_fraction: 1.0,
             penalty: 1.0,

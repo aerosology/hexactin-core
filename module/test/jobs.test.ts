@@ -388,6 +388,7 @@ describe('a part in a grid', () => {
       { type: 'void', triangles: one, depth: 0.25 },
       { type: 'solid', body: { kind: 'box', min: [1, 2, 3], max: [4, 5, 6] } },
       { type: 'void', body: { kind: 'cylinder', from: [1, 2, 3], to: [1, 2, 7], radius: 5 } },
+      { type: 'body-force', force: [1, 2, 4] },
       { type: 'fixed', triangles: two, components: [true, true, true], within: { center: [1, 2, 3], radius: 4 } },
       { type: 'bolt', triangles: two, head: null, ends: [true, false], within: { from: [1, 2, 3], to: [1, 2, 5] } },
     ];
@@ -410,6 +411,7 @@ describe('a part in a grid', () => {
       ['void', one, 0.25, false],
       ['box', true, new Float64Array([1, 2, 3]), new Float64Array([4, 5, 6])],
       ['cylinder', false, new Float64Array([1, 2, 3]), new Float64Array([1, 2, 7]), 5],
+      ['body-force', new Float64Array([1, 2, 4])],
       ['fix', two, true, true, true],
       ['within', new Float64Array([1, 2, 3]), 4],
       ['bolt', two, undefined, true, false],

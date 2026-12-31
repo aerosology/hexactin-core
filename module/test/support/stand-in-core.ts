@@ -119,6 +119,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       this.use();
       given.push(call);
     }
+    body_force(...a: unknown[]) { this.add('body-force', ...a); }
     fix(...a: unknown[]) { this.add('fix', ...a); }
     within(...a: unknown[]) { this.add('within', ...a); }
     between(...a: unknown[]) { this.add('between', ...a); }

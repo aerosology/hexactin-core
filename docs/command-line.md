@@ -56,20 +56,24 @@ bit for bit on every number of threads, and the same design as in the browser.
 | `spring` | `stiffness` along x, y, z, `per` |
 | `bolt` | `head`: diameter or `null`, `ends`: `[true, true]` |
 | `output` | `direction`: what a mechanism is to move |
+| `body-force` | `force` along x, y, z per volume of solid material, on the whole part, without `faces` |
 | `solid`, `void` | `depth`; `straight`, optional: `true` for only what lies along the normals of the faces, not beside their rim; or, without `faces`, `body`: `{"kind": "box", "min": [0, 0, 0], "max": [5, 5, 5]}` or `{"kind": "cylinder", "from": [0, 0, 0], "to": [0, 0, 5], "radius": 2}` |
 
-All but `bolt` take `"within": { "center": [20, 25, 10], "radius": 6 }` as well: the condition then acts only on what lies that close to the center, on a
+All but `bolt` and `body-force` take `"within": { "center": [20, 25, 10], "radius": 6 }` as well: the condition then acts only on what lies that close to the center, on a
 flat face a circle. Several can lie on one face.
 
-All take `"within": { "from": [50, 13, 0], "to": [50, 13, 10] }`, then only what lies between the planes through both points, across the line between
+All but `body-force` take `"within": { "from": [50, 13, 0], "to": [50, 13, 10] }`, then only what lies between the planes through both points, across the line between
 them, counts: in a hole, some of its depth. For a `bolt` the line has to run along the hole. Where the stretch ends inside of it, head or nut sit
 there, and the room for them up to the end of the hole stays empty.
 
-[fixtures/jobs/](../fixtures/jobs) has six complete jobs.
+[fixtures/jobs/](../fixtures/jobs) has seven complete jobs.
 
 **What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold),
 computes stress and deformation, and recalculates a result on a mesh that follows its surface. The surface from the command line may reach up to one
 cell beyond the part where material lies at its sides.
+
+**Weight.** `body-force` is the density of the material times the acceleration, in the units of the file: with millimeters and newtons in N/mm³. Steel with
+7.85 g/cm³ under gravity along −z has `"force": [0, 0, -7.7e-5]`.
 
 ## `hexactine mesh <file> <size> <result.msh|result.vtu>`
 

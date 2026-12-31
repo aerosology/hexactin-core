@@ -14,7 +14,7 @@ use crate::accelerator::{Accelerator, System, Weights};
 use crate::discretization::{Discretization, Grid, VOID, Volumes, number, place, stiffness_above};
 use crate::faces::{Face, Layers, Place};
 use crate::gradients::{Gradients, LIMIT, Preconditioner, TOLERANCE};
-use crate::job::{Context, JobError, room_for, try_vec};
+use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::math;
 use crate::pool::Pool;
 use crate::problem::{Parameters, Problem};
@@ -58,6 +58,8 @@ pub struct Cubes {
     filter: Filter,
     filtered: Vec<f64>,
     shares: Vec<f64>,
+    /// As [`Problem::weightless`]
+    weightless: Vec<usize>,
     /// The axes at whose end the grid is mirrored, as only half of the whole is computed.
     mirrored: [Option<Loads>; 3],
     gradients: Gradients<3>,
@@ -318,6 +320,7 @@ impl Cubes {
             )?,
             filtered: try_vec(0.0, layout.len)?,
             shares,
+            weightless: try_collect(problem.weightless.iter().copied())?,
             mirrored,
             gradients: Gradients::new(layout.len)?,
             r32: field(0.0, layout.len)?,
@@ -543,7 +546,15 @@ impl Discretization for Cubes {
     }
 
     fn solid_volumes(&self, physical: &[f64], level: f64, load: &[f64]) -> Result<Volumes, JobError> {
-        solid::volumes(self, physical, level, load)
+        solid::volumes(self, physical, level, Some(load))
+    }
+
+    fn node_volumes(&self) -> Result<Vec<f64>, JobError> {
+        solid::node_volumes(self)
+    }
+
+    fn solid_node_volumes(&self, physical: &[f64], level: f64) -> Result<Vec<f64>, JobError> {
+        Ok(solid::volumes(self, physical, level, None)?.of_nodes)
     }
 
     fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError> {

@@ -6,6 +6,7 @@ mod filter;
 mod folded;
 mod multigrid;
 mod sheet;
+mod solid;
 mod sorted;
 mod sparse;
 #[cfg(test)]
@@ -70,6 +71,8 @@ pub struct Free {
     /// By node of the file.
     shares: Vec<f64>,
     volume: f64,
+    /// As from [`solid::supported`]
+    supported: Vec<[bool; 3]>,
     physical: Vec<f64>,
     matrix: Vec<[[f64; 3]; 3]>,
     /// For a single layer of cells; see [`Free::solve_on_sheet`].
@@ -360,6 +363,7 @@ impl Free {
         for (held, node) in held.iter_mut().zip(&mesh.node) {
             *held = std::array::from_fn(|c| problem.fixed[3 * *node as usize + c]);
         }
+        let supported = solid::supported(&held, &springs, &faces, &layers)?;
         let planes = Planes::new(planes, &mesh.place, &mut held);
         let layer = Layer::new(&mesh, &graph).map(Arc::new);
         let sheet = layer.as_ref().and_then(|layer| {
@@ -400,6 +404,7 @@ impl Free {
             integrals,
             shares,
             volume,
+            supported,
         })
     }
 
@@ -743,6 +748,14 @@ impl Discretization for Free {
             self.estimates = Some(multigrid.forget()?);
         }
         self.update(cx, physical, Some(level))
+    }
+
+    fn node_volumes(&self) -> Result<Vec<f64>, JobError> {
+        solid::volumes(self, &try_vec(1.0, self.nodes())?, 0.5)
+    }
+
+    fn solid_node_volumes(&self, physical: &[f64], level: f64) -> Result<Vec<f64>, JobError> {
+        solid::volumes(self, physical, level)
     }
 
     fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError> {
