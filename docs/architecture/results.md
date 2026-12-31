@@ -64,8 +64,8 @@ grows without limit as the mesh is refined and has no physical significance.
 For STL and STEP the isosurface is intersected with the original part, so faces such as bores keep their shape, and bodies that connect no load
 with a support are removed.
 
-The command line writes STL, Gmsh and VTK files. It performs neither the intersection with the original part nor the stress analysis, and retains
-unconnected bodies.
+The command line writes STL, Gmsh and VTK files. Its STL file is not intersected with the original part and retains unconnected bodies; for a
+recalculation it performs the same intersection as the browser. See [Stress and displacement](../command-line.md#stress-and-displacement).
 
 ---
 

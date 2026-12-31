@@ -7,7 +7,8 @@ as the browser, bit for bit, on any number of threads.
 
 ## Installation
 
-The program is built from the source code with [rustup](https://rustup.rs):
+The program is built from the source code with [rustup](https://rustup.rs), [CMake](https://cmake.org), Git and a C++ compiler. The first
+build downloads the C++ library Manifold from GitHub, which trims the result for a [recalculation](#stress-and-displacement).
 
 ```bash
 cd core
@@ -17,7 +18,7 @@ cargo build --release -p topo-cli        # creates core/target/release/hexactine
 | Command | Purpose |
 |---|---|
 | [`hexactine faces`](#listing-the-faces-of-a-part) | Lists the faces of a part with their numbers |
-| [`hexactine optimize`](#running-an-optimization) | Runs an optimization and writes the result as STL |
+| [`hexactine optimize`](#running-an-optimization) | Runs an optimization, writes the result as STL, and on request its stress and displacement |
 | [`hexactine mesh`](#creating-a-body-fitted-mesh) | Creates a body-fitted mesh |
 | [`hexactine check`, `hexactine run`](#tests-and-reference-cases) | Tests and speed comparisons |
 
@@ -46,11 +47,16 @@ faces are only valid for this angle.
 ## Running an optimization
 
 ```
-hexactine optimize <job.json> <result.stl> [--threads N]
+hexactine optimize <job.json> <result.stl> [--evaluate <values.vtu>] [--recalculate <values.vtu>] [--threads N]
 ```
 
 Prints one line per iteration and writes the surface of the result as a binary STL file. The surface encloses the region with a density above 0.5.
-Without `--threads` all logical processors are used.
+
+| Option | Meaning |
+|---|---|
+| `--evaluate` | Writes stress and displacement of the result on the cells of the run, see [Stress and displacement](#stress-and-displacement) |
+| `--recalculate` | Calculates the result again on a body-fitted mesh and writes its stress and displacement |
+| `--threads` | Number of threads, default: all logical processors |
 
 ### Job file
 
@@ -162,6 +168,40 @@ All of these are required. Further parameters apply to certain problems:
 
 A mesh file has to have the symmetry itself.
 
+### Stress and displacement
+
+```bash
+core/target/release/hexactine optimize fixtures/jobs/bracket.json result.stl --evaluate cells.vtu --recalculate surface.vtu
+```
+
+Both options analyze the finished, solid part under the loads of the job file. They can be used alone or together.
+
+| | `--evaluate` | `--recalculate` |
+|---|---|---|
+| Mesh | Cells of the run; a mesh file keeps its own cells | Hexahedra along the surface of the result, on two meshes with different cell sizes |
+| Shape | Densities above 0.5 count as solid, after a very short run those above half of the largest density | The surface of the result, intersected with the original part, without unconnected bodies |
+| Effort | About one iteration | Meshing and analysis for two meshes, from seconds to several minutes |
+| Accuracy | Peak stress typically 7 to 20 % too low | More accurate, with a second value for comparison |
+
+The methods and their limits are described in [Evaluation and export](architecture/results.md).
+
+**Files.** The files are written in the VTK format and open in [ParaView](https://www.paraview.org). At each node they contain the von Mises stress
+and the displacement, the file of `--evaluate` also the density. The latter includes the whole original part. The stress outside the result has no
+physical significance and can be much higher than inside; the filter *Threshold* in ParaView with a density of at least 0.5 hides it.
+
+**Output of the program.** For each evaluation the program prints the largest stress inside the result and one line for each load, support and output
+with its number in the job file: the mean displacement of the faces for loads and outputs, and for supports the force and the moment about the
+center of the faces that they exert on the part. A support that the result does not touch "does not act on the result".
+For a recalculation all values belong to the mesh with the smaller cells, and the largest stress is also given for the larger cells. At sharp
+inner corners and at the edges of supports the stress grows with every finer mesh, so the largest value alone can be misleading.
+
+**File names.** Each result needs a file of its own in an existing folder; the program checks this before the run.
+
+**No values.** If the result does not connect its loads with its supports yet, or if no mesh follows its surface, the program states the reason and
+ends with an error code. The STL file and the values that could be calculated are written nevertheless. An older file with the name of values that
+could not be calculated stays unchanged. More iterations give the result a clearer
+shape; smaller cells help with thin walls.
+
 ## Creating a body-fitted mesh
 
 ```
@@ -188,10 +228,10 @@ The following functions are only available in the module for the browser:
 
 - Reading and writing of STEP files
 - Rotation of a part in steps of 90° when it is opened
-- Trimming of the result exactly at the original surface of the part. The surface from the command line can extend beyond the part by up to one
-  cell where material lies at its boundary.
-- Stress and deformation of the result
-- Recalculation of the result on a body-fitted mesh
+- Trimming of the STL file exactly at the original surface of the part. The STL file from the command line can extend beyond the part by up to one
+  cell where material lies at its boundary. A recalculation uses the trimmed shape.
+
+Stress and displacement from the command line equal those of the module for the browser.
 
 ## Tests and reference cases
 

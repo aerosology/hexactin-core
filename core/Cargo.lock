@@ -62,6 +62,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "manifold3d"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "489b7262b730312aa29a59fe5579f6be72ededf7a86eb6e6a5e3c13b9f95f793"
+dependencies = [
+ "manifold3d-sys",
+ "thiserror",
+]
+
+[[package]]
+name = "manifold3d-sys"
+version = "4.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b54e1f2a8ec66f3e4b2930458dde366148c5295edfd0b99fd33141ec7b5cc14"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -173,9 +198,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "topo-cli"
-version = "0.21.0"
+name = "thiserror"
+version = "2.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dc5c747d4823c24c0773989248e657999da4f3e6eba09d54d797c5f3f74dced"
 dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "285a655135c72c8fd80c76908cedb9aeff76faef0b3dc113efee16578a50aa0d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
+ "unicode-ident",
+]
+
+[[package]]
+name = "topo-cli"
+version = "0.22.0"
+dependencies = [
+ "manifold3d",
  "serde",
  "serde_json",
  "topo-core",
@@ -184,11 +231,11 @@ dependencies = [
 
 [[package]]
 name = "topo-core"
-version = "0.21.0"
+version = "0.22.0"
 
 [[package]]
 name = "topo-geom"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "miniz_oxide",
  "serde_json",
@@ -197,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "topo-wasm"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "js-sys",
  "topo-core",

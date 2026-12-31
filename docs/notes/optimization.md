@@ -51,28 +51,39 @@ minimized.
 ## Minimum volume under a stress limit
 
 **Projection threshold.** A threshold of 0.52 in place of 0.5 was tried as well. It makes the parts heavier: in a plane beam and an L-shaped
-bracket the volume rose by 10 to 45 %, while the stress of the recalculated surface stayed about the same.
+bracket the volume rose by 10 to 45 %, while the stress of the recalculated surface stayed about the same. To analyze the finished part at the
+density 0.7 in place of 0.5 has a similar effect: plane beams became 10 to 25 % heavier.
 
 **Damping.** The volume follows the measured stress, and with it the weight of the stress constraint. The update asks for at most 0.5 % less
 stress per iteration (`EXCESS` in `opt/update.rs`). A larger demand cannot be met within the move limit. The update then sacrifices the stiffness
 completely, and the volume oscillates.
+
+**Cut cells.** At a curved surface some nodes touch only slivers of cells, and the strain there grows without a limit as the sliver gets thinner.
+A full plate with holes showed 2.6 to 4.8 at cell sizes from 2 to 0.75, against 1.8 to 1.9 on a body-fitted mesh, and its lightest part kept
+0.86 of the volume. Nodes without an eighth of a cell that lies at least half inside the part are therefore not limited (`spare_slivers`). The
+full plate then has 1.38, 1.54, 1.72 and 1.82 with decreasing cell size, and the lightest part keeps 0.58 to 0.63.
 
 **Scatter.** The problem has many local minima, and the maximum of the stress is a value at one point. After 200 iterations the same plane beam
 therefore ends at a volume fraction between 0.25 and 0.39, depending on the cell size. A comparison of two variants needs several problems and
 cell sizes; one run says nothing.
 
 **Accuracy of the limit.** The optimization limits the stress of the cells. The smoothed surface, recalculated on a body-fitted mesh, deviates
-from it in both directions. Largest von Mises stress of the recalculated part, farther than one filter radius from supports and forces:
+from it in both directions. A caller that needs the limit on the recalculated part recalculates it, continues the run with the limit reduced by
+the excess, and recalculates again. The page hexactine.de does this up to three times with 40 iterations each and reduces the limit by a factor
+of at most 1.5 at once. Its examples, 200 iterations, safety as the yield strength divided by the largest von Mises stress farther than one filter
+radius from supports and forces:
 
-| Part (3D) | Limit | Recalculated | Volume fraction |
-|---|---|---|---|
-| Cantilever | 80 | 84.3 | 0.254 |
-| L-shaped bracket | 80 | 91.8 | 0.358 |
-| L-shaped bracket | 160 | 184 | 0.169 |
+| Example | Safety required | Recalculated | Volume fraction | Corrections |
+|---|--:|--:|--:|--:|
+| Beam 2D | 2 | 2.3 | 0.128 | 0 |
+| Beam 2D | 4 | 4.2 | 0.165 | 0 |
+| Beam 3D | 2 | 2.8 | 0.054 | 1 |
+| Bracket | 3.9 | 3.9 | 0.042 | 0 |
+| Bracket | 8 | 8.0 | 0.069 | 1 |
 
-These values were measured with the threshold 0.52. A caller that needs the limit to hold on the recalculated part recalculates it, continues the
-run with the limit reduced by the excess, and recalculates again. For the first two parts two such corrections of 40 iterations gave 72 and 79 for
-a limit of 80.
+**Limitations.** If the limit allows struts thinner than cell size and filter can represent, a strut can disappear from one iteration to the next,
+also in a correction. The volume then varies by several percent, and the part may not carry the load at the end. In the example "Beam 2D" this
+happens with a safety of 1.2: the struts are about one cell thick, and the recalculated surface has necks with ten times the permitted stress.
 
 ## Loads of uncertain direction
 

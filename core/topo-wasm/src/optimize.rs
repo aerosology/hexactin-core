@@ -506,7 +506,8 @@ impl OptimizationJob {
 
     /// The same at the nodes of the mesh of the part; nothing on a grid.
     pub fn mesh_density(&self) -> Result<Option<Float32Array>, Failure> {
-        let density = self.running()?.mesh_density()?;
+        let run = self.running()?;
+        let density = run.on_mesh(run.job().physical().as_chunks::<1>().0)?;
         density.map(|d| float32(&d)).transpose()
     }
 

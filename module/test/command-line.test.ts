@@ -1,0 +1,112 @@
+/** The command line and the module write the same bytes for the same job. */
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { shownFrom, type FaceCondition, type JobKind, type JobResult, type JobSpec, type OptimizeParameters, type Pocket, type Symmetry } from '../../interface/protocol';
+import * as api from '../src/wasm/single/topo_wasm';
+import { startEngine } from './support/start-engine';
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 300_000 }); // builds the command line if it is not there yet
+vi.mock('manifold-3d/manifold.wasm?url', () => ({ default: `${process.cwd()}/../node_modules/manifold-3d/manifold.wasm` }));
+
+const pathOf = (from: string) => fileURLToPath(new URL(`../../${from}`, import.meta.url));
+const bytesOf = (path: string) => new Uint8Array(readFileSync(path));
+
+type OnFaces<C> = C extends { readonly triangles: Uint32Array } ? Omit<C, 'triangles'> & { readonly faces: readonly number[] } : C;
+interface Job {
+  readonly cell: number;
+  readonly angle: number;
+  readonly material: { readonly young: number; readonly poisson: number };
+  readonly symmetry?: readonly Symmetry[];
+  readonly conditions: readonly OnFaces<FaceCondition>[];
+  readonly parameters: OptimizeParameters;
+}
+
+let folder: string;
+let memory: WebAssembly.Memory;
+let engine: Awaited<ReturnType<typeof startEngine>>;
+beforeAll(() => {
+  folder = mkdtempSync(join(tmpdir(), 'hexactine-'));
+  execFileSync('cargo', ['build', '--quiet', '--profile', 'test', '--package', 'topo-cli'], { cwd: pathOf('core') });
+  ({ memory } = api.initSync({ module: readFileSync(new URL('../src/wasm/single/topo_wasm_bg.wasm', import.meta.url)) }));
+});
+beforeEach(async () => {
+  engine = await startEngine({ api, memory, build: 'single', threads: 1, cancelWord: null });
+});
+afterAll(() => {
+  rmSync(folder, { recursive: true });
+});
+
+let id = 0;
+async function run<K extends JobKind>(spec: JobSpec<K> & { readonly kind: K }): Promise<JobResult<K>> {
+  // An optimization waits until its densities were looked at.
+  engine.whilePausing(() => {
+    engine.send({ type: 'density-read', id });
+  });
+  const end = await engine.finish(++id, { type: 'start', id, spec });
+  if (end?.type !== 'done') throw new Error(JSON.stringify(end));
+  return end.result;
+}
+
+const fixture = (name: string) => JSON.parse(readFileSync(pathOf(`fixtures/jobs/${name}.json`), 'utf8')) as Job;
+const symmetric = fixture('bracket-symmetric');
+/** Large cells, so that one thread is enough. */
+const coarse = (job: Job, cell: number): Job => ({ ...job, cell, parameters: { ...job.parameters, filterRadius: 1.5 * cell } });
+const jobs: readonly (readonly [string, Job])[] = [
+  ['with a bolt, springs and zones', coarse(fixture('bracket'), 4)],
+  ['with a symmetry', coarse(symmetric, 4)],
+  ['under its own weight', coarse({
+    ...symmetric, conditions: [...symmetric.conditions, { type: 'body-force', force: [0, 0, -1e-3] }, { type: 'solid', faces: [4], depth: 8 }],
+  }, 5)],
+  ['with the head of a bolt inside of its hole', coarse({
+    ...symmetric, symmetry: [], parameters: { ...symmetric.parameters, volumeFraction: 0.6 }, conditions: [
+      { type: 'fixed', faces: [8], components: [true, true, true] },
+      { type: 'bolt', faces: [9], head: 16, ends: [true, true], within: { from: [50, 37, 0], to: [50, 37, 40] } },
+      { type: 'force', faces: [0], force: [100, 0, 20], per: 'total' },
+      { type: 'solid', faces: [0, 8, 9], depth: 8 },
+    ],
+  }, 6)],
+];
+
+describe('a job', () => {
+  it.each(jobs)('%s has the same stress and displacement in the browser and on the command line', async (name, job) => {
+    const [file, stl, evaluated, recalculated] = ['json', 'stl', 'evaluated.vtu', 'recalculated.vtu'].map((end) => join(folder, `${name}.${end}`)) as [string, string, string, string];
+    writeFileSync(file, JSON.stringify({ ...job, file: pathOf('fixtures/geometry/bracket.stl') }));
+    const natively = promisify(execFile)(pathOf('core/target/debug/hexactine'), ['optimize', file, stl, '--evaluate', evaluated, '--recalculate', recalculated, '--threads', '2']);
+
+    const bytes = bytesOf(pathOf('fixtures/geometry/bracket.stl')).buffer;
+    const { surface, faces: { ofTriangle } } = await run({ kind: 'open-file', name: 'bracket.stl', bytes, angle: job.angle });
+    const trianglesOf = (faces: readonly number[]) => Uint32Array.from([...ofTriangle.keys()].filter((t) => faces.includes(ofTriangle[t] ?? NaN)));
+    const symmetry = job.symmetry ?? [];
+    const { grid } = await run({ kind: 'plan-grid', cellSize: job.cell, symmetry });
+    const conditions = job.conditions.map((c) => ('faces' in c ? (({ faces, ...rest }) => ({ ...rest, triangles: trianglesOf(faces) }))(c) : c)) as FaceCondition[];
+    const { material, parameters } = job;
+    const { density, deformation } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters });
+    if (typeof deformation !== 'object') throw new Error(deformation);
+    const { stress, displacement } = deformation;
+    const onGrid = await run({ kind: 'save-mesh', format: 'vtu', surface, grid, density, stress, displacement });
+    await natively;
+    expect(Buffer.compare(onGrid.bytes, bytesOf(evaluated))).toBe(0);
+
+    const pockets: Pocket[] = [];
+    for (const c of conditions) {
+      if (c.type !== 'bolt' || !c.within || !('from' in c.within) || c.head === null) continue;
+      const { holes: [hole] } = await run({ kind: 'find-holes', surface, triangles: c.triangles, within: c.within });
+      if (!hole) throw new Error('the bolt has a hole');
+      const [x, y] = hole.center;
+      pockets.push({ from: [x, y, hole.ends[1]], to: [x, y, hole.whole[1]], radius: c.head / 2 });
+    }
+    const weighs = conditions.some((c) => c.type === 'body-force');
+    const on = (...types: FaceCondition['type'][]) => Uint32Array.from(conditions.flatMap((c) => ('triangles' in c && types.includes(c.type) ? [...c.triangles] : [])));
+    const again = await run({
+      kind: 'recalculate', surface, grid, density, level: shownFrom(density), deviation: 0.025 * job.cell, held: on('fixed', 'spring', 'bolt'), loaded: on('force', ...(weighs ? ['solid' as const] : [])), moved: [],
+      ...(pockets.length && { pockets }), material, conditions, cellSize: job.cell,
+    });
+    const alongSurface = await run({ kind: 'save-mesh', format: 'vtu', mesh: again.mesh.cells, stress: again.mesh.stress, displacement: again.mesh.displacement });
+    expect(Buffer.compare(alongSurface.bytes, bytesOf(recalculated))).toBe(0);
+  });
+});

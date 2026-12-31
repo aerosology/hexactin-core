@@ -17,7 +17,8 @@ still right is for whoever changes the file and for the review.
 | the solver for a single layer | `core/topo-core/src/fronts.rs`, `core/topo-core/src/grid/plane.rs`, `core/topo-core/src/mesh/sheet.rs` |
 | the graphics card | `core/topo-core/src/accelerator.rs`, `core/topo-wasm/src/graphics.rs`, `module/src/graphics.ts`, `module/src/graphics-worker.ts`, `module/src/graphics-shaders.ts` |
 | loads, supports, zones and bolts on faces | `core/topo-geom/src/place.rs` and the files in `place/`; on a mesh `core/topo-geom/src/place/on_mesh.rs`; their way in: `FaceCondition` in `interface/protocol.ts`, `module/src/jobs.ts`, `core/topo-wasm/src/part.rs`, `core/topo-cli/src/part.rs` |
-| stress and what a support holds | `Optimization::solid` in `core/topo-core/src/opt.rs`, `core/topo-core/src/stress.rs`; `core/topo-geom/src/place/acts.rs` |
+| stress and what a support holds | `Optimization::solid` in `core/topo-core/src/opt.rs`, `core/topo-core/src/stress.rs`; `core/topo-geom/src/place/acts.rs`; for the command line `core/topo-cli/src/evaluate.rs` |
+| cutting a result with the part | `module/src/result-mesh.ts`, `module/src/result-tidy.ts`, `module/src/pockets.ts`, and the same in Rust: `core/topo-cli/src/cut.rs`, `core/topo-cli/src/tidy.rs`, `core/topo-cli/src/pockets.rs` |
 | reading a file | `Format` and `recognize` in `core/topo-geom/src/lib.rs`; the readers `core/topo-geom/src/stl.rs` and `core/topo-geom/src/mesh/`; STEP: `module/src/step-file.ts` |
 | finding or mending faces | `core/topo-geom/src/surface.rs`; `core/topo-geom/src/repair.rs` |
 | meshes that follow the surface | `core/topo-geom/src/fitted/mod.rs` |
@@ -206,6 +207,10 @@ What the module calls.
 |---|---|
 | `main.rs` | The commands of `hexactine`. |
 | `part.rs` | Own parts: `faces`, `optimize` a job file, `mesh_file`. |
+| `evaluate.rs` | Stress and displacement of a result: `evaluate` on the cells of the run, `recalculate` along its surface. |
+| `cut.rs` | `cut`: the surface of a result cut with the part, as `result-mesh.ts` does; `bodies_of`. |
+| `tidy.rs` | `tidy`, as `result-tidy.ts`. |
+| `pockets.rs` | `up_to_pockets`, `pocket_in`, as `pockets.ts`. |
 | `case.rs` | `Case`: the reference cases, and how far a result is from them. |
 
 ## Tests and the rest

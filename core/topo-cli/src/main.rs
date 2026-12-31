@@ -1,5 +1,6 @@
 //! `hexactine faces <file> [--angle A]`: the faces of a part with their numbers. `hexactine optimize <job.json> <result.stl>
-//! [--threads N]`: computes a job on them. `docs/command-line.md` describes both.
+//! [--evaluate <values.vtu>] [--recalculate <values.vtu>] [--threads N]`: computes a job on them, and on request
+//! stress and displacement of the result. `docs/command-line.md` describes both.
 //!
 //! `hexactine mesh <file> <size> <result.msh|result.vtu> [--angle A] [--layer]`: hexahedra that follow the faces of a part.
 //!
@@ -11,7 +12,11 @@
 //! the planes normal to these axes.
 
 mod case;
+mod cut;
+mod evaluate;
 mod part;
+mod pockets;
+mod tidy;
 
 use case::Case;
 use std::error::Error;
@@ -24,7 +29,7 @@ use topo_core::pool::NativePool;
 use topo_core::symmetry::{Symmetry, Turn};
 
 const USAGE: &str = "usage: hexactine faces <file> [--angle A]
-       hexactine optimize <job.json> <result.stl> [--threads N]
+       hexactine optimize <job.json> <result.stl> [--evaluate <values.vtu>] [--recalculate <values.vtu>] [--threads N]
        hexactine mesh <file> <size> <result.msh|result.vtu> [--angle A] [--layer]
        hexactine check [--cells N] [--threads N]
        hexactine run <case.json> [--free] [--threads N] [--iterations N] [--half AXES]";
@@ -182,11 +187,18 @@ fn mesh(path: &str, size: &str, result: &str, options: &[String]) -> Result<(), 
 }
 
 fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn Error>> {
-    let threads = match options {
-        [] => std::thread::available_parallelism()?.get(),
-        [name, value] if name == "--threads" => value.parse()?,
-        _ => return Err(USAGE.into()),
-    };
+    let mut threads = std::thread::available_parallelism()?.get();
+    let (mut evaluated, mut recalculated) = (None, None);
+    for pair in options.chunks(2) {
+        match pair {
+            [name, value] if name == "--threads" => threads = value.parse()?,
+            [name, value] if name == "--evaluate" => evaluated = Some(value),
+            [name, value] if name == "--recalculate" => recalculated = Some(value),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    // Before the run, which may take hours
+    writable(result, [evaluated, recalculated].into_iter().flatten())?;
     let pool = NativePool::new(threads)?;
     let cancel = CancelWord::new();
     let cx = Context {
@@ -195,7 +207,7 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
         id: 1,
     };
     println!("iteration     beta         compliance     volume   change");
-    let out = part::optimize(Path::new(job), &cx, |i| {
+    let mut out = part::optimize(Path::new(job), &cx, |i| {
         let limited = match (i.displacement, i.stress) {
             (Some(u), _) => format!("  moves {u:.6}"),
             (_, Some(stress)) => format!("  stress {stress:.6}"),
@@ -206,7 +218,10 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
             i.number, i.beta, i.compliance, i.volume, i.change
         );
     })?;
-    std::fs::write(result, part::stl(&out.surface)).map_err(|e| format!("{result}: {e}"))?;
+    let write = |name: &str, bytes: Vec<u8>| std::fs::write(name, bytes).map_err(|e| format!("{name}: {e}"));
+    let solid = out.part.solid(&cx)?;
+    // None of the files depends on another one.
+    let mut failed: Vec<String> = write(result, part::stl(&solid)).err().into_iter().collect();
     println!(
         "{}, checksum of the design {:016x}",
         if out.run.converged() {
@@ -216,6 +231,54 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
         },
         out.checksum()
     );
+    let mut finish = |what: &str, name: &str, values: part::Result<evaluate::Values>| {
+        let written = values.map_err(|e| e.to_string()).and_then(|values| {
+            print!("\n{}", values.report);
+            write(name, values.file)
+        });
+        failed.extend(written.err().map(|e| format!("{what}: {e}; {name} was not written")));
+    };
+    if let Some(name) = evaluated {
+        finish("evaluation", name, evaluate::evaluate(&mut out, &cx));
+    }
+    let part::Outcome { part, run } = out;
+    drop(run); // the recalculation may need its memory
+    if let Some(name) = recalculated {
+        finish("recalculation", name, evaluate::recalculate(part, solid, &cx));
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n").into())
+    }
+}
+
+/// Refuses files of an optimization that cannot be written or would replace each other.
+fn writable<'a>(result: &'a str, values: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    let place = |name: &str| {
+        let folder = match Path::new(name).parent() {
+            Some(folder) if folder != Path::new("") => folder,
+            _ => Path::new("."),
+        };
+        let folder = folder
+            .canonicalize()
+            .map_err(|e| format!("{name}: its folder cannot be used: {e}"))?;
+        let file = Path::new(name)
+            .file_name()
+            .ok_or(format!("{name}: not the name of a file"))?;
+        Ok::<_, String>(folder.join(file))
+    };
+    let mut places = vec![place(result)?];
+    for name in values {
+        if !name.to_ascii_lowercase().ends_with(".vtu") {
+            return Err(format!("{name}: stress and displacement can be written as .vtu"));
+        }
+        let own = place(name)?;
+        if places.contains(&own) {
+            return Err(format!("{name}: each result needs a file of its own"));
+        }
+        places.push(own);
+    }
     Ok(())
 }
 
@@ -235,5 +298,28 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_that_cannot_be_written_are_refused_before_the_run() {
+        let folder = std::env::temp_dir();
+        let at = |name: &str| folder.join(name).to_str().unwrap().to_string();
+        let check = |result: &str, values: &[String]| writable(result, values.iter());
+        assert_eq!(check(&at("r.stl"), &[at("a.vtu"), at("b.VTU")]), Ok(()));
+        assert_eq!(check("r.stl", &["a.vtu".into()]), Ok(()));
+        let refused = |result: &str, values: &[String], why: &str| {
+            let error = check(result, values).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        refused(&at("r.stl"), &[at("a.txt")], "as .vtu");
+        refused(&at("r.stl"), &[at("a.vtu"), at("./a.vtu")], "a file of its own");
+        refused(&at("a.vtu"), &[at("a.vtu")], "a file of its own");
+        refused(&at("r.stl"), &[at("no such folder/a.vtu")], "folder");
+        refused(&at("no such folder/r.stl"), &[], "folder");
     }
 }

@@ -466,7 +466,7 @@ fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<On
             };
         };
         let compliances = go(&mut run, cx, 8).iter().map(|i| i.compliance).collect();
-        let own = run.mesh_density()?.unwrap();
+        let own = run.on_mesh(run.job().physical().as_chunks::<1>().0)?.unwrap();
         assert_eq!(own.len(), nodes);
         Ok((compliances, state(&run).design.len(), density(&run), own))
     })
