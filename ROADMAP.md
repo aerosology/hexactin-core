@@ -16,6 +16,11 @@ Each item links to an issue with the details. Comments and ideas are welcome the
 
 Not part of version 1.0.
 
+### Command line
+
+- **Finished programs to download** ([#65](https://github.com/aerosology/hexactine-core/issues/65)): the command line for Windows, macOS and
+  Linux, so that nobody has to build it from the source code.
+
 ### 3D printing
 
 Today the core assumes solid material with the same properties in all directions. Parts from filament printers (FDM) differ from this in
