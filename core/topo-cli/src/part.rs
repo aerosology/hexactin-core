@@ -81,7 +81,11 @@ impl From<PerEntry> for Per {
 }
 
 #[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(
+    rename_all = "lowercase",
+    deny_unknown_fields,
+    expecting = "`aim` needs \"any\", or `normal` and `angle` and nothing else"
+)]
 enum AimEntry {
     Any,
     #[serde(untagged)]
@@ -549,5 +553,22 @@ mod tests {
             aim("{\"normal\": 2, \"angle\": 15}"),
             AimEntry::Around { normal: 2, .. }
         ));
+    }
+
+    #[test]
+    fn a_misspelled_name_is_refused_in_an_uncertain_direction() {
+        let aimed = |name, aim: serde_json::Value| {
+            refusal(name, |job| {
+                job["conditions"] = serde_json::json!([
+                    {"type": "fixed", "faces": [8], "components": [true, true, true]},
+                    {"type": "force", "faces": [0], "force": [100, 0, 20], "per": "total", "aim": aim},
+                ]);
+                job["parameters"]["conservatism"] = 1.into();
+                job["parameters"]["maxIterations"] = 1.into();
+            })
+        };
+        assert_eq!(aimed("aim-right", serde_json::json!({"normal": 1, "angle": 15})), "");
+        let refused = aimed("aim-extra", serde_json::json!({"normal": 1, "angle": 15, "spread": 1}));
+        assert!(refused.contains("`aim` needs"), "{refused}");
     }
 }
