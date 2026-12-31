@@ -120,5 +120,6 @@ Transfer from the core to the page, measured in Chromium with 4 processors:
 ## Versions
 
 `INTERFACE` is increased with every change that the other side would not understand: a message or field that is renamed, removed, newly required
-or changed in meaning. Additions that can be ignored do not increase it. The core states its number in `ready`, and the client refuses a different
+or changed in meaning. Additions that can be ignored do not increase it, nor do new kinds of jobs or
+conditions: a page that uses one needs a core of the version that introduced it. The core states its number in `ready`, and the client refuses a different
 one with an error message. The version of the core is independent of this number.

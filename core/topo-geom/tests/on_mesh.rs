@@ -52,7 +52,9 @@ fn placed(part: &Part, conditions: &[FaceCondition]) -> Problem {
 }
 
 fn try_placed(part: &Part, conditions: &[FaceCondition]) -> Result<Problem, JobError> {
-    with(|cx| place_on_mesh(&part.surface, volume(part), STEEL, conditions, None, cx).map(|(problem, _)| problem))
+    with(|cx| {
+        place_on_mesh(&part.surface, volume(part), STEEL, conditions, None, false, cx).map(|(problem, _)| problem)
+    })
 }
 
 fn volume(part: &Part) -> &Volume {
@@ -269,7 +271,7 @@ fn no_force_acts_where_the_image_of_a_zone_is_void() {
         let own = volume(&part);
         let images = images(&part.surface, &all, &[], &[Turn::mirror(0)], cx)?;
         let folded = Folded::new(&own.mesh, &images, cx)?;
-        place_on_mesh(&part.surface, own, STEEL, &all, Some(&folded), cx)
+        place_on_mesh(&part.surface, own, STEEL, &all, Some(&folded), false, cx)
     })
     .unwrap()
     .0
@@ -453,7 +455,7 @@ fn what_does_not_fit_together_is_refused() {
     let refusal = |change: fn(&mut Volume, &mut Surface)| {
         let (mut own, mut surface) = (volume(&part).clone(), part.surface.clone());
         change(&mut own, &mut surface);
-        with(|cx| place_on_mesh(&surface, &own, STEEL, &all, None, cx).map(|(problem, _)| problem))
+        with(|cx| place_on_mesh(&surface, &own, STEEL, &all, None, false, cx).map(|(problem, _)| problem))
             .err()
             .map(|e| e.to_string())
     };

@@ -212,6 +212,8 @@ describe('what belongs to the result', () => {
     expect(await save({ ...both, held: left, loaded: right })).toMatchObject({ bodies: 2, loose: 0, joined: false });
     expect(await save({ ...both, held: left, loaded: left })).toMatchObject({ bodies: 1, loose: 1, joined: true });
     expect(await save(both)).toMatchObject({ bodies: 2, loose: 0, joined: true });
+    // Nothing but its weight acts.
+    expect(await save({ ...both, held: left })).toMatchObject({ bodies: 1, loose: 1, joined: true });
     // A mechanism that has come apart between its actuator and its effector
     expect(await save({ ...both, held: left, loaded: left, moved: [right] })).toMatchObject({ bodies: 2, loose: 0, joined: false });
     expect(await save({ ...both, held: left, loaded: left, moved: [left, right] })).toMatchObject({ bodies: 2, loose: 0, joined: false });

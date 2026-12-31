@@ -74,13 +74,17 @@ The computations.
 | File | Task |
 |---|---|
 | `lib.rs` | The modules. |
+| `bodies.rs` | `Bodies`: what hangs together. |
 | `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
 | `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
 | `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `evaluate`, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
 | `opt/criteria.rs` | Optimality criteria, the update of stiff parts. |
-| `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms and of the lightest part. |
+| `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms, of the lightest part and with a body force. |
+| `opt/contact.rs` | Finds which contacts hold. |
 | `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement. |
 | `opt/directions.rs` | `Directions`: forces of uncertain direction. |
+| `opt/update.rs` | One update of the design, by the criteria or the asymptotes. |
+| `opt/weight.rs` | `Weight`: a body force, which follows the density. |
 | `opt/projection.rs` | `project`: pushes densities to 0 and 1. |
 | `grid.rs` | `Cubes`: a grid of cubes as a `Discretization`. |
 | `grid/elasticity.rs` | `Elasticity`: stiffness times displacement without a matrix. |
@@ -97,6 +101,7 @@ The computations.
 | `mesh/filter.rs` | `Filter` of the density. |
 | `mesh/sheet.rs` | `Sheet`: a single layer of cells, solved directly. |
 | `mesh/folded.rs` | `Folded`: the share of a symmetric mesh that is enough. |
+| `mesh/solid.rs` | `supported`, `volumes`: what of a mesh is held, and solid above a level. |
 | `mesh/sorted.rs` | `Sorted`: the mesh checked and in an order good for memory. |
 | `mesh/sparse.rs` | `Pattern`, `Graph`: sparse matrices on the nodes. |
 | `mesh/tests.rs` | Tests of the mesh. |

@@ -16,7 +16,7 @@ export interface Body {
 export interface CutResult {
   readonly surface: Surface;
   readonly kept: readonly Body[];
-  /** Bodies that join no force with a support, or do not reach what a mechanism moves, unlike the ones that are kept. */
+  /** Bodies that join no force with a support, or without any force touch no support, or do not reach what a mechanism moves, unlike the ones that are kept. */
   readonly loose: readonly Body[];
   readonly joined: boolean;
   readonly faces: { readonly ofResult: number; readonly ofPart: number };
@@ -191,7 +191,7 @@ export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, h
     const touches = (some: readonly Body[], faces: ReadonlySet<number> = new Set()) =>
       some.some(({ shells }) => shells.some((shell) => shell.some((t) => from[t] === id + 1 && faces.has(numbers[t] ?? -1))));
     const carries = [...groups.values()]
-      .filter((group) => touches(group, isHeld) && touches(group, isLoaded) && (effectors.length === 0 || effectors.some((faces) => touches(group, faces))))
+      .filter((group) => touches(group, isHeld) && (loaded.length === 0 || touches(group, isLoaded)) && (effectors.length === 0 || effectors.some((faces) => touches(group, faces))))
       .flat();
     const complete = carries.length > 0 && effectors.every((faces) => touches(carries, faces));
     const kept = complete ? carries : bodies;
@@ -205,7 +205,7 @@ export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, h
       surface,
       kept,
       loose: bodies.filter((body) => !kept.includes(body)),
-      joined: complete || held.length === 0 || loaded.length === 0,
+      joined: complete || held.length === 0,
       faces: { ofResult: left[0].size, ofPart: left[1].size },
       uncut,
     };

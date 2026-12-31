@@ -22,9 +22,9 @@ oriented inconsistently. Cut cells and body-fitted meshes require a closed surfa
 along one side only, joins nearly coincident points of open edges, fills holes with a surface of minimal area and separates bodies that touch
 along an edge. Every change is reported. Defects without a unique solution, such as self-intersections, remain.
 
-**Orientation.** The import can rotate the part about the origin in steps of 90°, for example so that a direction of gravity or the layer of a plane
-problem fits the part. Such a rotation only exchanges coordinates and their signs. It therefore causes no rounding error, and triangles, faces and cells
-keep their numbers.
+**Orientation.** The import can rotate the part about the origin in steps of 90°, for example so that a direction of gravity or the layer of a
+plane problem fits the part. Such a rotation only exchanges coordinates and their signs. It therefore causes no rounding error, and triangles,
+faces and cells keep their numbers.
 
 ## Face detection
 
@@ -43,10 +43,11 @@ A boundary condition stores the triangles it applies to rather than the number o
 | Elastic support | Distributed springs with a given stiffness |
 | Bolt | Loose bolt with clearance: head and nut as [unilateral contact](optimization.md#unilateral-contact) |
 | Solid zone, void zone | Prescribed density of 1 or 0, behind a face or within a box or cylinder |
+| Body force | Force per volume of solid material on the whole part: mass density times acceleration, see [body forces](optimization.md#body-forces) |
 | Output | Face and direction of the displacement to be maximized, see [compliant mechanisms](optimization.md#compliant-mechanisms) |
 
-A condition can be restricted to a circular region of a face or to a section of the depth of a hole. The triangles are cut exactly at the limits
-of the region, so its size does not depend on the mesh.
+A body force belongs to no face. Every other condition can be restricted to a circular region of a face or to a section of the depth of a hole.
+The triangles are cut exactly at the limits of the region, so its size does not depend on the mesh.
 
 **Integration on grids.** The surface of the part generally runs through the interior of the cells. A traction $`\mathbf t`$ on the surface
 $`\Gamma`$ is converted into equivalent nodal forces by exact integration over the triangles within each cell:

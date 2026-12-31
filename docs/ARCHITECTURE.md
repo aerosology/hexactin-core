@@ -31,7 +31,8 @@ material density: 0 denotes void, 1 solid material. The standard problem is
 with the compliance $`c`$, the nodal displacements $`\mathbf u`$ and forces $`\mathbf f`$, the stiffness matrix $`\mathbf K`$, the volume $`V`$ of
 the material, the volume $`V_0`$ of the design domain and the admissible volume fraction $`v_{\max}`$. The physical densities
 $`\bar{\boldsymbol\rho}`$ result from the design variables by filtering and projection. [Optimization](architecture/optimization.md) derives each
-step.
+step. With [body forces](architecture/optimization.md#body-forces), such as the weight of the part itself, $`\mathbf f`$ depends on
+$`\bar{\boldsymbol\rho}`$ as well.
 
 ## Process
 
@@ -93,7 +94,8 @@ flowchart TD
 
 The material is homogeneous, isotropic and linearly elastic, and displacements are small. The only nonlinearity is the unilateral contact of
 bolts. Plasticity, large deformations and friction are not modeled. An optimization takes one load, which may consist of any number of forces
-acting together.
+acting together, including the weight of the part or its inertia under a uniform acceleration. Centrifugal forces, whose acceleration varies from
+place to place, are not modeled.
 
 ## Notation
 
@@ -102,6 +104,7 @@ acting together.
 | $`\rho`$, $`\tilde\rho`$, $`\bar\rho`$ | Design variable, filtered density, physical (projected) density |
 | $`\mathbf K`$, $`\mathbf u`$, $`\mathbf f`$ | Stiffness matrix, nodal displacements, nodal forces |
 | $`c`$, $`V`$ | Compliance, volume |
+| $`\mathbf b`$ | Body force: force per volume of solid material |
 | $`E_0`$, $`\nu`$ | Young's modulus and Poisson's ratio of the solid material |
 | $`p`$, $`\varepsilon`$ | Penalization exponent, relative stiffness of the void |
 | $`R`$ | Length parameter of the filter |

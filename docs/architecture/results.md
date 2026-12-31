@@ -14,8 +14,8 @@ run has not yet produced densities near 1, half of the largest density is used i
 
 At the end of a run the solid part, not the density field, is analyzed under the same loads: material above the threshold has the full stiffness,
 everything else a relative stiffness of $`10^{-6}`$. Places where loads act count as solid to a depth of about half a cell, so that a gap in the
-design does not leave a load without material. In cells crossed by the isosurface, each integration point is weighted with the share of material
-around it. The analysis takes about as long as one iteration.
+design does not leave a load without material. [Body forces](optimization.md#body-forces) act on the solid material only. In cells crossed by the
+isosurface, each integration point is weighted with the share of material around it. The analysis takes about as long as one iteration.
 
 **Stress recovery.** In linear elements the strain is most accurate at the integration points, whereas the largest stress usually occurs at the
 surface. For each node a linear function is therefore fitted to the strains at the surrounding integration points by weighted least squares and
@@ -28,7 +28,9 @@ influence. The result is the von Mises stress
 ```
 
 **Reactions.** For each condition the core reports the mean displacement of its faces, or the force and moment by which it holds the part. All
-reactions balance the loads within the tolerance of the solver.
+reactions balance the loads, including body forces, within the tolerance of the solver.
+
+**Unconnected bodies.** Bodies of the solid part that are connected to no support have no weight, since they are not part of the structure.
 
 **Parts that carry no load.** If the void accounts for more than 1 % of the work of the loads, no continuous load path exists, for example because
 the run was stopped too early. No values are reported in this case.

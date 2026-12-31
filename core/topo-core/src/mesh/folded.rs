@@ -382,6 +382,9 @@ impl Folded {
         }
         problem.load = all;
         problem.output = mean(&problem.output, &|image, f| image.vector(f))?;
+        let turned = self.images.iter().map(|image| image.vector(problem.body_force));
+        let sum = turned.fold([0.0; 3], |sum, f| std::array::from_fn(|c| sum[c] + f[c]));
+        problem.body_force = sum.map(|f| f / self.images.len() as f64);
         problem.springs = mean(&problem.springs, &|image, k| image.turn.along_axes(k))?;
         let mut fixed = try_vec([false; 3], nodes)?;
         for (own, (node, image)) in problem.fixed.as_chunks::<3>().0.iter().zip(&self.nodes) {

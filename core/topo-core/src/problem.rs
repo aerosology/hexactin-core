@@ -124,6 +124,12 @@ pub struct Problem {
     /// Forces beside `load`. With one the goal is the mean compliance over their directions and how much it varies, see
     /// [`Parameters::conservatism`].
     pub turning: Vec<Turning>,
+    /// Force per volume of solid material, its density times an acceleration: the weight of the part. It follows the
+    /// density of the design, acts together with every load, and counts as a load itself.
+    pub body_force: [f64; 3],
+    /// Cells of a grid that it does not act on, in rising order: what hangs on the part by an edge or a corner would turn
+    /// around it like a hinge.
+    pub weightless: Vec<usize>,
     /// Held at zero, three per node.
     pub fixed: Vec<bool>,
     /// Stiffness against the ground (force per length), three per node; empty without springs.
@@ -150,6 +156,8 @@ impl Problem {
             material,
             load: try_vec(0.0, 3 * nodes)?,
             turning: vec![],
+            body_force: [0.0; 3],
+            weightless: vec![],
             fixed: try_vec(false, 3 * nodes)?,
             springs: vec![],
             face_springs: vec![],
@@ -222,19 +230,28 @@ impl Problem {
             1 => what.to_string(),
             _ => format!("load {}: {what}", n + 1),
         };
+        require(self.body_force.iter().all(|f| f.is_finite()), || {
+            "the force per volume is not a number".into()
+        })?;
+        let weighs = self.body_force != [0.0; 3];
         for (n, load) in self.load.chunks_exact(3 * nodes).enumerate() {
-            require(load.iter().any(|f| *f != 0.0) || !self.turning.is_empty(), || {
-                of_load(n, "there is no load: add a force")
-            })?;
+            require(
+                load.iter().any(|f| *f != 0.0) || !self.turning.is_empty() || weighs,
+                || of_load(n, "there is no load: add a force"),
+            )?;
         }
         let moves = |turning: &Turning| {
             let mut held = turning.spread.iter().zip(self.fixed.as_chunks::<3>().0);
             let axes = turning.aim.axes();
             held.any(|(spread, fixed)| *spread != 0.0 && (0..3).any(|c| axes[c] && !fixed[c]))
         };
+        let mut components = self.fixed.iter().zip(self.body_force.iter().cycle());
+        let sags = components.any(|(fixed, force)| *force != 0.0 && !fixed);
         for (n, load) in self.load.chunks_exact(3 * nodes).enumerate() {
             require(
-                load.iter().zip(&self.fixed).any(|(f, fixed)| *f != 0.0 && !fixed) || self.turning.iter().any(moves),
+                load.iter().zip(&self.fixed).any(|(f, fixed)| *f != 0.0 && !fixed)
+                    || self.turning.iter().any(moves)
+                    || sags,
                 || of_load(n, "all loads act on fixed places, where they do nothing"),
             )?;
         }

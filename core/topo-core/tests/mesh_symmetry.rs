@@ -185,6 +185,17 @@ fn a_share_with_loads_that_are_kept_or_reversed_agrees_with_the_whole() {
     compare(&mesh, &twisted, bent, &all, 8);
 }
 
+#[test]
+fn a_share_with_weight_agrees_with_the_whole() {
+    let mesh = ring(1.0);
+    let mut ovals = problem(&mesh, 1.0, oval);
+    ovals.body_force = [0.0, 0.03, -0.05];
+    compare(&mesh, &ovals, PARAMETERS, &[image(Turn::mirror(0), Loads::Kept)], 2);
+    let mut twisted = problem(&mesh, 1.0, twist);
+    twisted.body_force = [0.04, -0.04, 0.0];
+    compare(&mesh, &twisted, PARAMETERS, &[image(diagonal(), Loads::Reversed)], 2);
+}
+
 /// Springs at nodes and over faces, contacts and zones, also with small units.
 #[test]
 fn springs_contacts_and_zones_are_shared_as_well() {

@@ -125,7 +125,7 @@ fn on_grid(surface: &Surface, cell: f64, conditions: &[FaceCondition]) -> Result
 
 fn on_mesh(part: &Part, conditions: &[FaceCondition]) -> Result<Problem, JobError> {
     let volume = part.volume.as_ref().unwrap();
-    with(|cx| place_on_mesh(&part.surface, volume, STEEL, conditions, None, cx).map(|(problem, _)| problem))
+    with(|cx| place_on_mesh(&part.surface, volume, STEEL, conditions, None, false, cx).map(|(problem, _)| problem))
 }
 
 /// The plain plate with 24 n × 4 n × 4 n bricks.

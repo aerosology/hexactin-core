@@ -425,8 +425,8 @@ fn a_finished_part_moves_under_any_force_as_under_its_load() {
     let solid = with(4, |cx| job.solid(cx, 0.3, 1)).unwrap().unwrap().displacement;
     placed(&mut job, &density, 0.3);
     let force = beam(&grid, &[ASIDE]).load;
-    assert_eq!(job.load(1), Some(&force[..]));
-    assert_eq!(job.load(2), None);
+    assert_eq!(job.load(1).unwrap().as_deref(), Some(&force[..]));
+    assert!(job.load(2).unwrap().is_none());
     let moved = with(4, |cx| job.displace(cx, 0, &force, false)).unwrap().unwrap();
     let largest = solid.iter().fold(0.0, |most: f64, u| most.max(u.abs()));
     assert!(farthest(&moved, &solid) < 1e-6 * largest);

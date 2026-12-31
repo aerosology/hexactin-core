@@ -22,7 +22,7 @@ pub(crate) mod zone;
 use crate::Surface;
 use crate::memory::{CHUNK, make_room, room_for};
 use crate::scan::bad;
-use crate::vector::{Vec3, cross, length, sub};
+use crate::vector::{Vec3, add, cross, length, sub};
 use acts::On;
 pub(crate) use acts::Solved;
 pub use acts::{Acts, Effect};
@@ -107,6 +107,10 @@ pub enum FaceCondition {
     },
     /// The cells of the part with their center in the body, wherever it lies. The last zone on a cell counts.
     ZoneIn { body: Body, zone: Zone },
+    /// A force per volume of solid material on the whole part: its density times an acceleration, its weight above all.
+    /// Several add up, and with several loads it acts together with each. Refused on a body that is not held along x, y
+    /// and z; crumbs as with [`FaceCondition::Force`] weigh nothing.
+    BodyForce { force: [f64; 3] },
     /// Any other on triangles, on what lies in the spot only. Refused if it has nothing of the triangles. A bolt takes a
     /// [`Spot::Stretch`] of its hole only. Where that ends inside the hole, a head or nut sits in a pocket as wide as
     /// itself, which stays empty up to the end of the hole, whatever the zones say.
@@ -334,6 +338,7 @@ pub fn place(
                     add_contacts(&mut problem, springs, head.push)?;
                 }
             }
+            FaceCondition::BodyForce { force } => problem.body_force = add(problem.body_force, *force),
             // They need to know what is held.
             FaceCondition::Force { .. } | FaceCondition::Output { .. } => {}
             FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
@@ -389,6 +394,9 @@ pub fn place(
         symmetry.join_zones(grid, &mut problem.zones)?;
     }
     add_loads(&spread, &conditions, &shape, &mut problem, &mut acts, cx)?;
+    if problem.body_force != [0.0; 3] {
+        problem.weightless = Groups::new(grid, &inside, &problem, cx)?.weightless(&inside)?;
+    }
     if grid.cells[2] == 1 && problem.contacts.is_empty() && is_held_along_z(&shape, &conditions) {
         problem
             .fixed
@@ -565,15 +573,7 @@ fn add_loads(
     }
 
     let grid = spread.grid;
-    let groups = Groups::new(
-        grid,
-        spread.inside,
-        problem
-            .face_springs
-            .iter()
-            .chain(problem.contacts.iter().map(|c| &c.spring)),
-        cx,
-    )?;
+    let groups = Groups::new(grid, spread.inside, problem, cx)?;
     let nodes = grid.cells.map(|c| c + 1);
     if loads(true).next().is_some() {
         problem.output = try_vec(0.0, problem.load.len())?;
@@ -710,13 +710,23 @@ impl<'a> Checked<'a> {
                 FaceCondition::Within { spot, condition } => (&**condition, Some(*spot)),
                 whole => (whole, None),
             };
-            if let FaceCondition::ZoneIn { body, .. } = condition {
-                let place = format!("condition {} (zone)", number + 1);
+            let without_faces = match condition {
+                FaceCondition::ZoneIn { body, .. } => {
+                    Some(("zone", body.is_sound(), "its body needs a place and a size"))
+                }
+                FaceCondition::BodyForce { force } => {
+                    let is_sound = force.iter().all(|f| f.is_finite());
+                    Some(("body force", is_sound, "the force is not a number"))
+                }
+                _ => None,
+            };
+            if let Some((what, is_sound, wrong)) = without_faces {
+                let place = format!("condition {} ({what})", number + 1);
                 if spot.is_some() {
                     return bad(format!("{place}: a spot needs faces"));
                 }
-                if !body.is_sound() {
-                    return bad(format!("{place}: its body needs a place and a size"));
+                if !is_sound {
+                    return bad(format!("{place}: {wrong}"));
                 }
                 return Ok(Self {
                     condition,
@@ -768,7 +778,9 @@ impl<'a> Checked<'a> {
                 FaceCondition::Within { .. } => {
                     return bad(format!("condition {}: a spot in a spot", number + 1));
                 }
-                FaceCondition::ZoneIn { .. } => unreachable!("has no faces and is done"),
+                FaceCondition::ZoneIn { .. } | FaceCondition::BodyForce { .. } => {
+                    unreachable!("has no faces and is done")
+                }
             };
             let place = format!("condition {} ({what})", number + 1);
             let wrong = wrong.or(spot.and_then(|spot| match (condition, spot) {

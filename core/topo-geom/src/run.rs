@@ -228,7 +228,7 @@ impl Stage {
                         Some(Folded::new(&volume.mesh, &images, cx)?)
                     };
                     let (mut problem, mut acts) =
-                        place_on_mesh(&surface, &volume, material, &conditions, folded.as_ref(), cx)?;
+                        place_on_mesh(&surface, &volume, material, &conditions, folded.as_ref(), false, cx)?;
                     acts.split(&mut problem, &together)?;
                     let on_mesh = OnMesh {
                         surface,

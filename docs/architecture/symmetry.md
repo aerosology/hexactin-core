@@ -66,7 +66,9 @@ mirrored cells into account.
 
 The second case is admissible because the strain energy is quadratic in the displacement: reversing the load changes the sign of $`\mathbf u`$ but
 not the sensitivities, so the optimal design remains symmetric. An example is a cantilever with a transverse force at its end, with respect to its
-horizontal center plane. Bolts exclude this case, since unilateral contact is not invariant under load reversal.
+horizontal center plane. A [body force](optimization.md#body-forces) is reflected like any other force: the weight is symmetric with respect to
+vertical planes and antisymmetric with respect to horizontal ones. Bolts exclude this case, since unilateral contact is not invariant under load
+reversal.
 
 Loads of [uncertain direction](optimization.md#loads-of-uncertain-direction) do not permit a reduced model, as most of their directions are not
 symmetric.

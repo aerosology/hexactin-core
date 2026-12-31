@@ -134,6 +134,10 @@ impl Turn {
                 turned(*value).iter().zip(there).all(|(a, b)| (a - b).abs() <= near)
             })
         };
+        let same_vector = |a: [f64; 3], b: [f64; 3]| {
+            let near = SAME_VALUE * b.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
+            a.iter().zip(b).all(|(a, b)| (a - b).abs() <= near)
+        };
         let fixed = problem.fixed.as_chunks::<3>().0;
         let held = same(&problem.springs, &|k| self.along_axes(k))
             && fixed
@@ -143,7 +147,9 @@ impl Turn {
         let become_of = |loads: &Loads| {
             let turned = |f| loads.of(self.vector(f));
             let mut loads = problem.load.chunks_exact(3 * grid.node_count());
-            loads.all(|load| same(load, &turned)) && same(&problem.output, &turned)
+            loads.all(|load| same(load, &turned))
+                && same(&problem.output, &turned)
+                && same_vector(turned(problem.body_force), problem.body_force)
         };
         [Loads::Kept, Loads::Reversed]
             .into_iter()
@@ -489,6 +495,13 @@ fn halve(
     }
     problem.load = halves;
     problem.output = halved(&problem.output)?;
+    let image = loads.of(mirror.vector(problem.body_force));
+    problem.body_force = std::array::from_fn(|c| 0.5 * (problem.body_force[c] + image[c]));
+    problem.weightless.retain_mut(|cell| {
+        let at = place(grid.cells, *cell);
+        *cell = number(cells, at);
+        at[axis] < cells[axis]
+    });
     let mut fixed = try_vec([false; 3], nodes)?;
     let mut springs = try_vec([0.0; 3], if problem.springs.is_empty() { 0 } else { nodes })?;
     for (node, fixed) in fixed.iter_mut().enumerate() {

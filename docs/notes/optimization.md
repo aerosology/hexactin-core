@@ -53,6 +53,40 @@ minimized.
 Several uncertain forces vary independently of each other, so all combinations of their twelve quadrature directions are evaluated, at most
 $`12^4`$. The analysis of the solid part at the end of a run uses the nominal directions.
 
+## Body forces
+
+The method is described under [Body forces](../architecture/optimization.md#body-forces). The body force (`Problem::body_force`, `opt/weight.rs`)
+is added to every load immediately before each solution. `Problem::load` therefore contains only the forces on faces. For a part from
+`place_density`, `Optimization::load` returns both.
+
+**Choice of the interpolation.** Several interpolations of the weight were compared for a deck fixed at both ends (192 × 96 cells, 160
+iterations), with the weight only and with an additional load. The linear interpolation was used down to a threshold of the density, below which
+the weight decreases faster.
+
+| Interpolation | Compliance of the solid part, weight only | Observation |
+|---|--:|---|
+| Linear above a density of 0.1 | 0.0385 | A thin arch remains that carries nothing but itself; the same at 0.15 |
+| Linear above a density of 0.3 | 0.0315 | At 0.25 such an arch remained in one of two runs |
+| Exponent $`p/2`$ = 1.5 | 0.0309 | No such arch |
+| Exponent 1.75 | 0.0325 | Intermediate densities remain |
+
+With an additional load the compliances differ by at most 1.5 %. The exponent $`p/2`$ was therefore adopted.
+
+**Update.** The method of moving asymptotes gives practically the same result as the optimality criteria: for the bracket with cells of 2.5 mm the
+compliance after 160 iterations is 0.24862 with a negligible weight and 0.24863 without weight.
+
+**Unsupported cells and bodies.**
+
+- Cutting the part by the grid can produce groups of cells that are connected to nothing. They would move without limit under their weight and are
+  therefore treated as weightless (`Problem::weightless`, `place/groups.rs`).
+- A body of the original part that is not held along x, y and z is refused, whatever the direction of its weight.
+- An unsupported body of the solid part has no weight (`bodies.rs`).
+
+**Minimum volume.** With a body force the full part is not necessarily the stiffest one. A run is therefore not refused if the full part exceeds
+the limit on the displacement. In this case it starts from the full part and can end with the limit violated, without an error.
+
+A box of cubes without a part (job `optimize`) does not accept a body force.
+
 ## External optimizers
 
 A page can use its own optimizer and let the core analyze each design, see the [interface](../../interface/README.md). The underlying functions of

@@ -1,11 +1,14 @@
 mod asymptotes;
+mod contact;
 mod criteria;
 mod directions;
 mod lightest;
 mod projection;
+mod update;
+mod weight;
 
 use crate::accelerator::Accelerator;
-use crate::discretization::{Discretization, Grid, LOOSE, Mesh, Volumes};
+use crate::discretization::{Discretization, Grid, Mesh, Volumes};
 use crate::grid::{Cubes, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, room_for, try_collect, try_vec};
 use crate::mesh::{self, Folded, Free};
@@ -15,6 +18,8 @@ use crate::vector::{change, dot, lanes, sum};
 use directions::Directions;
 use lightest::{Largest, Lightest};
 use projection::project;
+use std::borrow::Cow;
+use weight::Weight;
 
 /// Frees the nodes that no cell uses: what holds only them holds nothing. Refuses a load on one with the message for
 /// its number, counted from 1.
@@ -47,8 +52,9 @@ pub struct State {
     /// Which [contacts](Problem::contacts) hold in the next iteration; empty without any, and until the first steps
     /// have found it. A run that goes on without it finds it anew. With several loads one after another.
     pub contact: Vec<bool>,
-    /// What the update of a [mechanism](Problem::output) or with a [limited displacement](Parameters::most_displacement) keeps, four values per cell: the design before, the one before
-    /// that, and the lower and upper asymptotes. Empty otherwise, and before the first iteration.
+    /// What the update of a [mechanism](Problem::output), with a [limited displacement](Parameters::most_displacement) or
+    /// with a [body force](Problem::body_force) keeps, four values per cell: the design before, the one before that, and
+    /// the lower and upper asymptotes. Empty otherwise, and before the first iteration.
     pub asymptotes: Vec<f64>,
     /// With a [limited displacement](Parameters::most_displacement) how many times as far as the design the finished part
     /// moves, see [`Optimization::follow_finished`]. 1 otherwise, and at the start.
@@ -77,10 +83,6 @@ pub struct Iteration {
 
 /// If more rounds than this are needed, the contact does not settle.
 const MOST_ROUNDS: usize = 20;
-
-/// The contact is found once the force on contacts that hold and pull, or push and do not hold, is at most this share
-/// of the force on all contacts and of the load. A last few may go to and fro for ever.
-const SETTLED: f64 = 0.01;
 
 /// From this β on a [limited displacement](Parameters::most_displacement) is that of the finished part. At its walls the
 /// density of a design is in between, which makes it softer: the more, the larger the cells. Before, there is no part yet.
@@ -114,6 +116,8 @@ struct Finished {
     level: f64,
     /// The load whose contacts the solver has now
     load: Option<usize>,
+    /// What a [body force](Problem::body_force) does to it, three values per node
+    weight: Option<Vec<f64>>,
 }
 
 /// Void that takes up more than this share of the work of the load stands in for material that is missing.
@@ -136,7 +140,7 @@ pub struct Solid {
     pub stress: Vec<f64>,
     /// Per node, as it was solved: with what was made solid under the load.
     pub density: Vec<f64>,
-    /// As from [`Discretization::answer`]
+    /// As from [`Discretization::answer`], less the [body force](Problem::body_force) on the node
     pub answer: Vec<f64>,
     /// Movement of the [output](Problem::output) of a mechanism.
     pub output: Option<f64>,
@@ -146,6 +150,8 @@ pub struct Solid {
 struct Carried {
     density: Vec<f64>,
     displacement: Vec<f64>,
+    /// What a [body force](Problem::body_force) does to it
+    weight: Option<Vec<f64>>,
 }
 
 /// What [`Optimization::evaluate`] returns, of the whole part.
@@ -166,6 +172,8 @@ pub struct Optimization {
     on: Box<dyn Discretization>,
     /// As entered, also where the direction is uncertain. Several stand one after another.
     load: Vec<f64>,
+    /// Comes on top of each load.
+    weight: Option<Weight>,
     directions: Option<Directions>,
     springs: Vec<f64>,
     /// Until the contact is found.
@@ -387,6 +395,7 @@ impl Optimization {
     ) -> Result<Self, JobError> {
         let started = from.as_ref().is_some_and(|state| state.iterations > 0);
         let lightest = Lightest::new(&problem, &parameters, started)?;
+        let weight = Weight::new(&problem, parameters.penalty, &*on)?;
         let Problem {
             mut load,
             turning,
@@ -450,7 +459,7 @@ impl Optimization {
                 return Err(JobError::BadInput("an uncertain direction needs a conservatism".into()));
             }
             (false, Some(conservatism)) => {
-                let directions = Directions::new(&load, &turning, conservatism)?;
+                let directions = Directions::new(&load, &turning, conservatism, weight.is_some())?;
                 directions.add_entered(&mut load);
                 Some(directions)
             }
@@ -464,6 +473,7 @@ impl Optimization {
             solid: on.nodes_inside(&|cell| zones[cell] == Zone::Solid)?,
             void: on.nodes_inside(&|cell| zones[cell] == Zone::Void)?,
             load,
+            weight,
             directions,
             springs,
             search,
@@ -524,9 +534,12 @@ impl Optimization {
         self.load.len() / (3 * self.on.nodes())
     }
 
-    /// Three values per node
-    pub fn load(&self, number: usize) -> Option<&[f64]> {
-        self.load.chunks_exact(3 * self.on.nodes()).nth(number)
+    /// Three values per node; for a part from [`Optimization::place_density`] with what a
+    /// [body force](Problem::body_force) does to it.
+    pub fn load(&self, number: usize) -> Result<Option<Cow<'_, [f64]>>, JobError> {
+        let load = self.load.chunks_exact(3 * self.on.nodes()).nth(number);
+        let weight = self.placed.as_ref().and_then(|placed| placed.weight.as_deref());
+        load.map(|load| weight::with(load, weight)).transpose()
     }
 
     /// One per cell of the design. What lies outside of a part is void.
@@ -566,7 +579,7 @@ impl Optimization {
         }
         if self.search.is_some() {
             self.find_physical(cx, beta)?;
-            self.find_contacts(cx)?;
+            self.find_contacts(cx, None)?;
         }
         let analysis = self.analyze(cx, beta)?;
         self.state.contact = analysis.contact;
@@ -596,14 +609,22 @@ impl Optimization {
     /// not carry it. Under all loads the part is solid everywhere, about half a cell deep, or a load would have nothing
     /// to act on in a gap. A run that goes on after this gives the same as without.
     pub fn solid(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Solid>, JobError> {
-        let Some(Carried { density, displacement }) = self.carry(cx, level, number)? else {
+        let Some(Carried {
+            density,
+            displacement,
+            weight,
+        }) = self.carry(cx, level, number)?
+        else {
             return Ok(None);
         };
         let mut stress = try_vec(0.0, self.on.nodes())?;
         self.on.von_mises(cx, &displacement, &mut stress)?;
         let output = self.mechanism.as_ref();
         let output = output.map(|m| self.copies * dot(cx.pool, &m.output, &displacement));
-        let answer = self.on.answer(&displacement)?;
+        let mut answer = self.on.answer(&displacement)?;
+        if let Some(weight) = &weight {
+            answer.iter_mut().zip(weight).for_each(|(to, f)| *to -= f);
+        }
         Ok(Some(Solid {
             displacement,
             stress,
@@ -625,7 +646,8 @@ impl Optimization {
             }
         }
         let own = size * number..size * (number + 1);
-        let load = &self.load[own.clone()];
+        let weight = self.weight_of_solid(&density, level)?;
+        let load = &weight::with(&self.load[own.clone()], weight.as_deref())?;
         self.on
             .set_contact(contact_of(&self.state.contact, self.loads(), number));
         self.on.set_solid(cx, &density, level)?;
@@ -639,7 +661,16 @@ impl Optimization {
         if in_void > MOST_IN_VOID * work {
             return Ok(None);
         }
-        Ok(Some(Carried { density, displacement }))
+        Ok(Some(Carried {
+            density,
+            displacement,
+            weight,
+        }))
+    }
+
+    fn weight_of_solid(&self, density: &[f64], level: f64) -> Result<Option<Vec<f64>>, JobError> {
+        let of = |weight: &Weight| weight.of_solid(&self.on.solid_node_volumes(density, level)?);
+        self.weight.as_ref().map(of).transpose()
     }
 
     /// Takes a finished part instead of a design: solid where `density`, one value per node, exceeds `level`. Bodies
@@ -655,8 +686,9 @@ impl Optimization {
                 "a finished part has to be placed without symmetry".into(),
             ));
         }
+        let weight = self.weight_of_solid(&density, level)?;
         let mut loaded = try_vec(0.0, 3 * density.len())?;
-        for load in self.load.chunks_exact(loaded.len()) {
+        for load in self.load.chunks_exact(loaded.len()).chain(weight.as_deref()) {
             let largest = load.iter().fold(0.0, |most: f64, f| most.max(f.abs()));
             for (to, f) in loaded
                 .iter_mut()
@@ -684,9 +716,13 @@ impl Optimization {
                 settled: vec![false; self.loads()],
                 rounds: 0,
             });
-            self.find_contacts(cx)?;
+            self.find_contacts(cx, weight.as_deref())?;
         }
-        self.placed = Some(Finished { level, load: None });
+        self.placed = Some(Finished {
+            level,
+            load: None,
+            weight,
+        });
         Ok(volumes)
     }
 
@@ -776,58 +812,10 @@ impl Optimization {
                 slope[node] = 0.0;
             }
         }
-        Ok(())
-    }
-
-    fn find_contacts(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
-        while let Some(search) = self.search.take() {
-            self.search = self.find_contact(cx, search)?;
+        if let Some(weight) = &mut self.weight {
+            weight.follow(cx.pool, physical);
         }
         Ok(())
-    }
-
-    /// One round to find which contacts hold, for the physical densities the run starts with: solve, then keep those that the part
-    /// pushes on. All hold at first, and each load has its own. Returns what is left to do.
-    fn find_contact(&mut self, cx: &Context<'_>, mut search: Search) -> Result<Option<Search>, JobError> {
-        search.rounds += 1;
-        let (size, contacts) = (3 * self.physical.len(), search.holds.len() / search.settled.len());
-        let loads = search.holds.chunks_exact_mut(contacts).zip(&mut search.settled);
-        for (n, (holds, settled)) in loads.enumerate().filter(|(_, (_, settled))| !**settled) {
-            let load = &self.load[size * n..][..size];
-            let displacement = &mut self.displacement[size * n..][..size];
-            self.on.set_contact(holds);
-            self.on.set_density(cx, &self.physical)?;
-            self.on.solve(cx, load, displacement)?;
-            let forces = self.on.contact_forces(displacement)?;
-            // The load counts as well: pulled across its bolts, a part hardly pushes on them.
-            let load: f64 = load.iter().map(|f| f.abs()).sum();
-            // What the contacts that let go still carry: next to nothing, unless nothing else holds the part.
-            let mut left = 0.0;
-            let (mut wrong, mut all) = (0.0, load);
-            for (holds, force) in holds.iter().zip(&forces) {
-                wrong += if *holds == (*force > 0.0) { 0.0 } else { force.abs() };
-                all += if *holds { force.abs() } else { 0.0 };
-                left += if *holds { 0.0 } else { LOOSE * force.abs() };
-            }
-            *settled = wrong <= SETTLED * all;
-            if !*settled {
-                for (holds, force) in holds.iter_mut().zip(&forces) {
-                    *holds = *force > 0.0;
-                }
-            } else if left > SETTLED * load {
-                return Err(let_go("the forces pull it off them"));
-            }
-        }
-        if !search.settled.contains(&false) {
-            self.state.contact = search.holds;
-            return Ok(None);
-        }
-        if search.rounds >= MOST_ROUNDS {
-            return Err(let_go(&format!(
-                "where it pushes on them still changes after {MOST_ROUNDS} rounds"
-            )));
-        }
-        Ok(Some(search))
     }
 
     /// Solves for the full part, which the design is until then, and gives the free cells the even density the run starts with.
@@ -835,14 +823,15 @@ impl Optimization {
         self.find_physical(cx, self.state.beta)?;
         self.on.set_contact(&self.state.contact);
         self.on.set_density(cx, &self.physical)?;
-        self.on.solve(cx, &self.load, &mut self.displacement)?;
+        let load = Weight::on_design(self.weight.as_ref(), &self.load)?;
+        self.on.solve(cx, &load, &mut self.displacement)?;
         let Some(lightest) = &mut self.lightest else {
             return Ok(());
         };
         let mut unused = try_vec(0.0, self.physical.len())?;
         let shares = self.on.volume_shares();
         let full = lightest.largest(cx.pool, shares, &self.physical, &self.displacement, &mut unused)?;
-        let even = lightest::start(full.value, lightest.most, &self.parameters)?;
+        let even = lightest::start(full.value, lightest.most, self.weight.is_some(), &self.parameters)?;
         for (x, zone) in self.state.design.iter_mut().zip(&self.zones) {
             *x = if *zone == Zone::Free { even } else { *x };
         }
@@ -859,6 +848,7 @@ impl Optimization {
         let Some(Carried {
             density,
             displacement: u,
+            ..
         }) = self.carry(cx, level, 0)?
         else {
             // Struts too thin to be part of it: more material until it carries the load
@@ -883,9 +873,13 @@ impl Optimization {
         if let Some(directions) = &mut self.directions {
             self.on.set_density(cx, &self.physical)?;
             let mut change = try_vec(0.0, nodes)?;
+            if let Some(weight) = &self.weight {
+                directions.set_weight(weight.acting());
+            }
             let (loads, displacements) = directions.equations();
             solver_iterations = self.on.solve(cx, loads, displacements)?;
-            compliances.push((directions.goal(cx, &*self.on, &mut change)?, change));
+            let weight = self.weight.as_ref().map(|weight| (weight, &self.physical[..]));
+            compliances.push((directions.goal(cx, &*self.on, weight, &mut change)?, change));
         } else {
             let (size, loads) = (3 * nodes, self.loads());
             for n in 0..loads {
@@ -896,10 +890,14 @@ impl Optimization {
                 }
                 let mut change = try_vec(0.0, nodes)?;
                 let u = &mut self.displacement[size * n..][..size];
-                let iterations = self.on.solve(cx, &self.load[size * n..][..size], u)?;
+                let load = Weight::on_design(self.weight.as_ref(), &self.load[size * n..][..size])?;
+                let iterations = self.on.solve(cx, &load, u)?;
                 solver_iterations = solver_iterations.max(iterations);
                 let u = &*u;
                 let mut compliance = self.on.add_energy(cx, -1.0, u, u, &mut change)?;
+                if let Some(weight) = &self.weight {
+                    weight.add_change(cx.pool, 2.0, &self.physical, u, &mut change);
+                }
                 if !self.springs.is_empty() {
                     compliance += sum(cx.pool, u.len(), |piece| {
                         let (u, springs) = (&u[piece.clone()], &self.springs[piece]);
@@ -929,6 +927,9 @@ impl Optimization {
             solver_iterations = solver_iterations.max(self.on.solve(cx, output, adjoint)?);
             let mut change = try_vec(0.0, nodes)?;
             self.on.add_energy(cx, -1.0, &self.displacement, adjoint, &mut change)?;
+            if let Some(weight) = &self.weight {
+                weight.add_change(cx.pool, 1.0, &self.physical, adjoint, &mut change);
+            }
             let mut back = try_vec(0.0, nodes)?;
             multiply(cx, &change, &self.slope, &mut back);
             let mut change = try_vec(0.0, cells)?;
@@ -943,6 +944,9 @@ impl Optimization {
             let iterations = self.on.solve(cx, &found.pull, &mut lightest.adjoint)?;
             solver_iterations = solver_iterations.max(iterations);
             self.on.add_energy(cx, -1.0, u, &lightest.adjoint, &mut change)?;
+            if let Some(weight) = &self.weight {
+                weight.add_change(cx.pool, 1.0, &self.physical, &lightest.adjoint, &mut change);
+            }
             let mut back = try_vec(0.0, nodes)?;
             multiply(cx, &change, &self.slope, &mut back);
             let mut change = try_vec(0.0, cells)?;
@@ -972,74 +976,6 @@ impl Optimization {
             solver_iterations,
             contact: next,
         })
-    }
-
-    /// Material that is no longer strained would go as well where a part has come `apart`. So its displacement then is the
-    /// goal until it holds together again.
-    fn update(
-        &mut self,
-        cx: &Context<'_>,
-        number: usize,
-        analysis: &mut Analysis,
-        apart: bool,
-    ) -> Result<f64, JobError> {
-        let Parameters {
-            volume_fraction,
-            move_limit,
-            ..
-        } = self.parameters;
-        let Analysis {
-            compliances,
-            volume,
-            volume_change,
-            movement,
-            largest,
-            ..
-        } = analysis;
-        let (compliance, compliance_change) = &mut compliances[0];
-        let State { design, asymptotes, .. } = &mut self.state;
-        let scale = |values: &mut [f64], factor: f64| {
-            change(cx.pool, [values], |_, [values]| {
-                values.iter_mut().for_each(|x| *x *= factor);
-            });
-        };
-        if let (Some(lightest), Some((Largest { value, .. }, value_change))) = (&self.lightest, largest) {
-            let share = *value / lightest.most;
-            scale(value_change, share);
-            return asymptotes::Update {
-                goal: if apart { value_change } else { volume_change },
-                limited: [volume_change, value_change],
-                excess: [*volume - volume_fraction, share - 1.0],
-                zones: &self.zones,
-                move_limit,
-                iteration: number,
-            }
-            .apply(cx.pool, design, asymptotes);
-        }
-        let (Some(mechanism), Some((_, movement_change))) = (&self.mechanism, movement) else {
-            return Ok(criteria::Update {
-                compliance: compliance_change,
-                volume: volume_change,
-                zones: &self.zones,
-                excess: *volume - volume_fraction,
-                move_limit,
-            }
-            .apply(cx.pool, design));
-        };
-        // What is computed may use its share of the limit.
-        let most = mechanism.most_compliance / self.copies;
-        // The update makes its goal small.
-        scale(movement_change, -1.0);
-        scale(compliance_change, 1.0 / most);
-        asymptotes::Update {
-            goal: movement_change,
-            limited: [volume_change, compliance_change],
-            excess: [*volume - volume_fraction, *compliance / most - 1.0],
-            zones: &self.zones,
-            move_limit,
-            iteration: number,
-        }
-        .apply(cx.pool, design, asymptotes)
     }
 }
 
@@ -1078,12 +1014,6 @@ fn contact_of(contact: &[bool], loads: usize, n: usize) -> &[bool] {
     &contact[own * n..own * (n + 1)]
 }
 
-fn let_go(why: &str) -> JobError {
-    JobError::BadInput(format!(
-        "the bolts do not hold the part, because head and nut only push: {why}. Add a support or another bolt"
-    ))
-}
-
 fn check_saved(
     from: Option<&State>,
     cells: usize,
@@ -1095,7 +1025,7 @@ fn check_saved(
     let contacts = problem.contacts.len() * (problem.load.len() / (3 * nodes));
     // By the method of moving asymptotes after its first iteration
     let kept = |iterations| {
-        if (!problem.output.is_empty() || limited) && iterations > 0 {
+        if (!problem.output.is_empty() || limited || problem.body_force != [0.0; 3]) && iterations > 0 {
             asymptotes::KEPT_ARRAYS * cells
         } else {
             0
@@ -1157,7 +1087,7 @@ impl Job for Optimization {
             if search.rounds == 0 {
                 self.find_physical(cx, self.state.beta)?;
             }
-            self.search = self.find_contact(cx, search)?;
+            self.search = self.find_contact(cx, search, None)?;
             return Ok(Status::Running);
         }
         if self.state.iterations >= self.parameters.max_iterations {
@@ -1165,6 +1095,13 @@ impl Job for Optimization {
                 self.find_physical(cx, self.state.beta)?;
             }
             return Ok(Status::Done);
+        }
+        let is_loaded = self.directions.is_some() || self.load.iter().any(|f| *f != 0.0);
+        if !is_loaded && !self.zones.contains(&Zone::Solid) {
+            return Err(JobError::BadInput(
+                "the part has nothing to carry but its own weight, so the best one is none: add a force or a zone that stays solid"
+                    .into(),
+            ));
         }
         if self.lightest.as_ref().is_some_and(|l| !l.started) {
             self.start_light(cx)?;
@@ -1311,30 +1248,38 @@ mod tests {
     /// Against differences, through projection, filter and pinned zones; the references have no zones.
     #[test]
     fn the_derivatives_hold_beside_zones() {
-        check_derivatives(Part::Box, 3.0);
+        check_derivatives(Part::Box, 3.0, [0.0; 3]);
     }
 
     #[test]
     fn the_derivatives_hold_with_cut_cells_and_springs() {
-        check_derivatives(Part::Cut, 3.0);
-        check_derivatives(Part::Cut, 2.5);
+        check_derivatives(Part::Cut, 3.0, [0.0; 3]);
+        check_derivatives(Part::Cut, 2.5, [0.0; 3]);
     }
 
     #[test]
     fn the_derivatives_hold_with_uncertain_directions() {
-        check_derivatives(Part::Turning, 3.0);
+        check_derivatives(Part::Turning, 3.0, [0.0; 3]);
     }
 
     /// The stiffness of these springs follows the density on the face.
     #[test]
     fn the_derivatives_hold_with_springs_over_faces() {
-        check_derivatives(Part::OnFace, 3.0);
-        check_derivatives(Part::OnFace, 2.5);
+        check_derivatives(Part::OnFace, 3.0, [0.0; 3]);
+        check_derivatives(Part::OnFace, 2.5, [0.0; 3]);
     }
 
     #[test]
     fn the_derivatives_hold_with_contacts() {
-        check_derivatives(Part::Touched, 3.0);
+        check_derivatives(Part::Touched, 3.0, [0.0; 3]);
+    }
+
+    /// The force is about as large as the others, so the derivative of the weight counts.
+    #[test]
+    fn the_derivatives_hold_with_weight() {
+        for part in [Part::Box, Part::Turning, Part::Cut, Part::OnFace, Part::Touched] {
+            check_derivatives(part, 3.0, [0.05, -0.2, 0.1]);
+        }
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -1347,7 +1292,7 @@ mod tests {
         Touched,
     }
 
-    fn job(part: Part, penalty: f64) -> Optimization {
+    fn job(part: Part, penalty: f64, body_force: [f64; 3]) -> Optimization {
         let grid = Grid {
             cells: [8, 4, 3],
             size: [1.0; 3],
@@ -1372,6 +1317,7 @@ mod tests {
             zone(block([2.0, 1.0, 0.0], [4.0, 3.0, 3.0]), Zone::Void),
         ];
         let mut problem = grid.problem(material, &conditions).unwrap();
+        problem.body_force = body_force;
         let parameters = Parameters {
             penalty,
             most_compliance: Some(1.0),
@@ -1516,7 +1462,7 @@ mod tests {
 
     #[test]
     fn a_contact_that_never_settles_is_refused() {
-        let mut job = job(Part::Touched, 3.0);
+        let mut job = job(Part::Touched, 3.0, [0.0; 3]);
         let (pool, cancel) = (Pool::new(), CancelWord::new());
         let cx = Context {
             pool: &pool,
@@ -1529,8 +1475,8 @@ mod tests {
         assert!(message.contains("still changes after 20 rounds"), "{message}");
     }
 
-    fn check_derivatives(part: Part, penalty: f64) {
-        let mut job = job(part, penalty);
+    fn check_derivatives(part: Part, penalty: f64, body_force: [f64; 3]) {
+        let mut job = job(part, penalty, body_force);
         let (pool, cancel) = (Pool::new(), CancelWord::new());
         let cx = Context {
             pool: &pool,
