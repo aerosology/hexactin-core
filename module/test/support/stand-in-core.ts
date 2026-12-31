@@ -24,6 +24,8 @@ export interface StandInOptions {
   readonly placeMs?: number;
   /** The memory suffices for the design, but not for its stress. */
   readonly noRoom?: boolean;
+  /** The solver finds no solution for the finished part. */
+  readonly unsolved?: boolean;
   /** Free to choose among so many threads, which change nothing here. */
   readonly mostThreads?: number;
   /** Solves on a graphics card that takes so many milliseconds for each system. They count as waited, but the step takes no longer. */
@@ -33,7 +35,7 @@ export interface StandInOptions {
 }
 
 /** `rest` fills in what the stand-in does not replace: a real core, or nothing. */
-export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false, mostThreads, cardMs, cardGivesUp = false }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
+export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false, unsolved = false, mostThreads, cardMs, cardGivesUp = false }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 1000, shared });
   const cancelWord = new Int32Array(memory.buffer, 0, 1);
   let used = 16;
@@ -333,6 +335,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       if (load > 1) return undefined;
       this.solve();
       if (noRoom) throw error('out-of-memory', 'not enough memory');
+      if (unsolved) throw error('not-converged', 'no convergence within 1000 iterations');
       return this.done > 1 ? new SolidPart(new Float32Array(this.count).fill(this.done), new Float32Array(3 * this.count).fill(-level - load), this.mechanism ? this.done / 20 : undefined, this.effects) : undefined;
     }
     design() { this.running(); return this.values.slice(); }

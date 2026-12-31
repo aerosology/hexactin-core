@@ -543,7 +543,7 @@ export interface Iteration {
   readonly output?: number;
   /**
    * With `mostDisplacement`: how far the place moves that moves farthest; once β has reached 8, in the finished part, and left out while
-   * that does not carry the load.
+   * that does not carry the load, or the solver gave up on it.
    */
   readonly displacement?: number;
   readonly volume: number;
@@ -610,8 +610,8 @@ export interface OptimizeResult {
   readonly density: Float32Array;
   /** Only with `mesh`, and if there is memory for it: the same at the nodes of that. */
   readonly meshDensity?: Float32Array;
-  /** `not-carried`: the solid part is in pieces, or a load acts beside it. */
-  readonly deformation: Deformation | 'not-carried' | 'no-memory';
+  /** `not-carried`: the solid part is in pieces, or a load acts beside it. `not-converged`: the solver gave up, so nobody knows whether it carries the load. */
+  readonly deformation: Deformation | 'not-carried' | 'not-converged' | 'no-memory';
   readonly state: DesignState;
 }
 

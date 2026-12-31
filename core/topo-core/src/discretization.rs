@@ -172,6 +172,9 @@ pub trait Discretization {
     /// would fall.
     fn solid_node_volumes(&self, physical: &[f64], level: f64) -> Result<Vec<f64>, JobError>;
 
+    /// What is solid as in [`Discretization::set_solid`]; see [`around`](crate::bodies::around).
+    fn around_bodies(&self, physical: &[f64], level: f64, at: &dyn Fn(usize) -> bool) -> Result<Vec<bool>, JobError>;
+
     /// uᵀ K u if all of the material were the [`VOID`] around a solid part.
     fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError>;
 
