@@ -26,7 +26,7 @@ In the browser the graphics card (WebGPU) can be used as an experimental option.
 
 ## Getting started
 
-Required are Node 22 or newer and [rustup](https://rustup.rs).
+Required are Node 22 or newer, [rustup](https://rustup.rs), and for the command line also [CMake](https://cmake.org), Git and a C++ compiler.
 
 ```bash
 scripts/setup.sh              # installs the tools and packages and builds the WebAssembly

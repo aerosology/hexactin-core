@@ -18,3 +18,5 @@ topo-core = { path = "../topo-core" }
 topo-geom = { path = "../topo-geom" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Builds Manifold 4.0.0, which has to be the version of `manifold-3d` in package.json: then the same cut gives the same triangles.
+manifold3d = { version = "=0.5.1", default-features = false }

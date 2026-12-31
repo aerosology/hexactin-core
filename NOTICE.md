@@ -16,4 +16,5 @@ under the MIT license ([interface/LICENSE](interface/LICENSE)), so that any page
   writes STEP files in the browser. The WebAssembly is delivered unchanged, as a file of its own; `module/config/occt-without-eval.ts` changes
   two functions of the JavaScript around it.
 - **Manifold** ([elalish/manifold](https://github.com/elalish/manifold), package `manifold-3d` 4.0.0, Apache-2.0) cuts the surface of a result
-  at the sides of the part.
+  at the sides of the part. The command line links the same version through the crates `manifold3d` 0.5.1 and `manifold3d-sys` 4.0.1 of
+  [manifold-csg](https://github.com/zmerlynn/manifold-csg) (Apache-2.0).
