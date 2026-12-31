@@ -376,6 +376,7 @@ refused where a single layer is asked for, and otherwise get the next one.
    Over a ledge up to a few cells wide (`ledges.rs`) there are no cubes at all, but rows from the wall below it to the wall beyond.
 3. `smooth.rs`: the points are moved until the sides lie on their faces and the cells are close to cubes. Cells turned inside out are turned back. Where a
    cell stays bad, its points may leave the face a little. Of a mirrored part only one side is moved; the other becomes its image.
+   Cells that are nearly cubes, more than six cells away from any point that has to move, stay as they are.
 
 Faces narrower than a cell, such as chamfers, are left out. So are roundings finer than a cell that join two faces into one
 (`Links::without_blends`): the mesh gets an edge there. Where walls are too thin for the rows or for these edges, the mesh is made without them.
