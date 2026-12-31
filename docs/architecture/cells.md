@@ -54,9 +54,10 @@ generated. The generator chooses a procedure by the shape of the part:
 For flat parts the quadrilaterals follow a cross field that is aligned with the outline [[2]](#references). A parametrization with integer jumps
 [[3]](#references) turns the field into rows of cells with few irregular nodes.
 
-In the general procedure the points of the layer are projected onto the faces of the part and smoothed until the cells are well shaped. Faces
-narrower than about 0.6 cells, such as small chamfers, are omitted. A mesh is refused if its volume deviates by more than 3 % from that of the
-part, if it misses a face, if more than 1 % of its sides are farther than half a cell from the surface, or if a cell is nearly degenerate.
+In the general procedure the points of the layer are projected onto the faces of the part and smoothed until the cells are well shaped. Regular
+cells far from the surface stay unchanged. Faces narrower than about 0.6 cells, such as small chamfers, are omitted. A mesh is refused if its
+volume deviates by more than 3 % from that of the part, if it misses a face, if more than 1 % of its sides are farther than half a cell from the
+surface, or if a cell is nearly degenerate.
 
 ## Incompatible modes
 

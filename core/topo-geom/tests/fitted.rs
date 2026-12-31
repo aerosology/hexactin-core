@@ -763,6 +763,74 @@ fn borders_between_cells_lie_on_the_mirror_planes_of_the_part() {
     }
 }
 
+/// A cube of 40 without its last corner.
+fn cut_cube() -> Vec<Triangle> {
+    let [a, b, c] = [[30.0, 40.0, 40.0], [40.0, 26.0, 40.0], [40.0, 40.0, 28.0]];
+    let at = |x: u8, y: u8, z: u8| [x, y, z].map(|i| 40.0 * f64::from(i));
+    let faces = [
+        vec![at(0, 0, 0), at(0, 1, 0), at(1, 1, 0), at(1, 0, 0)],
+        vec![at(0, 0, 0), at(1, 0, 0), at(1, 0, 1), at(0, 0, 1)],
+        vec![at(0, 0, 0), at(0, 0, 1), at(0, 1, 1), at(0, 1, 0)],
+        vec![at(0, 0, 1), at(1, 0, 1), b, a, at(0, 1, 1)],
+        vec![at(1, 0, 0), at(1, 1, 0), c, b, at(1, 0, 1)],
+        vec![at(0, 1, 0), at(0, 1, 1), a, c, at(1, 1, 0)],
+        vec![a, b, c],
+    ];
+    let fan = |face: &Vec<[f64; 3]>| -> Vec<Triangle> { face[1..].windows(2).map(|p| [face[0], p[0], p[1]]).collect() };
+    faces.iter().flat_map(fan).collect()
+}
+
+#[test]
+fn cubes_far_from_a_slanted_face_stay_as_they_are() {
+    for (size, unit) in [(1.0, 1.0), (1.0, 1e-3), (0.5, 1.0)] {
+        let part = open("cut.stl", &binary(&moved(&cut_cube(), |p| p.map(|x| x * unit)))).unwrap();
+        let fitted = fit(&part, size * unit);
+        assert!(fitted.worst > 0.3, "{size} {unit}: {}", fitted.worst);
+        let points = &fitted.part.volume.as_ref().unwrap().mesh.points;
+        let lines = points.iter().map(|p| p.map(|x| x / unit / size));
+        // The slanted face begins at 26. Cells move up to six cells from the ones that touch it.
+        let far: Vec<_> = lines
+            .filter(|p| p.iter().any(|x| x * size < 26.0 - 9.0 * size))
+            .collect();
+        let off = far.iter().flatten().map(|x| (x - x.round()).abs()).fold(0.0, f64::max);
+        assert!(far.len() > 10_000 && off < 1e-6, "{size} {unit}: {} {off}", far.len());
+    }
+}
+
+/// A cube of 40 with all edges rounded by 6.
+fn rounded_cube() -> Vec<Triangle> {
+    let rounded = |p: [f64; 3]| {
+        let inner = p.map(|x| x.clamp(6.0, 34.0));
+        let out: [f64; 3] = std::array::from_fn(|d| p[d] - inner[d]);
+        let long = out.iter().map(|x| x * x).sum::<f64>().sqrt();
+        std::array::from_fn(|d| inner[d] + 6.0 * out[d] / long)
+    };
+    moved(&support::cuboid([0.0; 3], [40.0; 3], 40), rounded)
+}
+
+#[test]
+fn rows_along_a_flat_face_are_even_far_from_its_rounded_rim() {
+    for (size, unit) in [(1.0, 1.0), (1.0, 1e-3), (0.7, 1.0)] {
+        let part = open("rounded.stl", &binary(&moved(&rounded_cube(), |p| p.map(|x| x * unit)))).unwrap();
+        let fitted = fit(&part, size * unit);
+        let mesh = &fitted.part.volume.as_ref().unwrap().mesh;
+        let uneven = mesh.nodes.as_chunks::<8>().0.iter().filter(|cell| {
+            let long = |a: usize, b: usize| {
+                let [a, b] = [cell[a], cell[b]].map(|n| mesh.points[n as usize]);
+                (0..3).map(|d| (a[d] - b[d]).powi(2)).sum::<f64>().sqrt()
+            };
+            let edges: [f64; 12] = std::array::from_fn(|i| match i / 4 {
+                0 => long(i, (i + 1) % 4),
+                1 => long(i, 4 + (i + 1) % 4),
+                _ => long(i - 8, i - 4),
+            });
+            edges.into_iter().fold(0.0, f64::max) > 2.0 * edges.into_iter().fold(f64::INFINITY, f64::min)
+        });
+        let share = uneven.count() as f64 / mesh.kinds.len() as f64;
+        assert!(share < 0.002, "{size} {unit}: {share}");
+    }
+}
+
 #[test]
 fn what_cannot_be_meshed_is_refused_with_the_reason() {
     assert!(refusal(&ring(), 9.0).contains("smaller"));
