@@ -86,7 +86,7 @@ Without `--threads` all logical processors are used.
 **Units.** The program does not assume any units. Force, material and stiffness have to be consistent with the length unit of the file. With
 millimeters and newtons, Young's modulus is given in N/mm².
 
-An unknown name in the job file causes an error message, except within `aim`.
+An unknown name in the job file causes an error message.
 
 ### Conditions
 
