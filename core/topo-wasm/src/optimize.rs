@@ -140,6 +140,8 @@ pub struct OptimizationParameters {
     pub most_compliance: Option<f64>,
     /// The part then becomes as light as possible, and nothing in it moves farther than this.
     pub most_displacement: Option<f64>,
+    /// The same with the von Mises stress, except close to supports and loads of a part.
+    pub most_stress: Option<f64>,
     /// With forces of uncertain direction only, and needed there.
     pub conservatism: Option<f64>,
     /// For a free mesh only.
@@ -204,6 +206,7 @@ impl OptimizationParameters {
             tolerance: self.tolerance,
             most_compliance: self.most_compliance,
             most_displacement: self.most_displacement,
+            most_stress: self.most_stress,
             conservatism: self.conservatism,
             bending_modes: self.bending_modes,
         };
@@ -293,6 +296,7 @@ pub struct OptimizationIteration {
     pub compliance: f64,
     pub output: Option<f64>,
     pub displacement: Option<f64>,
+    pub stress: Option<f64>,
     pub volume: f64,
     pub change: f64,
     pub beta: f64,
@@ -473,6 +477,7 @@ impl OptimizationJob {
             compliance: i.compliance,
             output: i.output,
             displacement: i.displacement,
+            stress: i.stress,
             volume: i.volume,
             change: i.change,
             beta: i.beta,
@@ -548,7 +553,7 @@ impl OptimizationJob {
         float64(&run.per_cell(&run.job().state().asymptotes)?)
     }
 
-    /// Of the state; 1 without a limited displacement.
+    /// Of the state; 1 without a limited displacement or stress.
     pub fn finished(&self) -> Result<f64, Failure> {
         Ok(self.running()?.job().state().finished)
     }

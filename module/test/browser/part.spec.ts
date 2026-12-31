@@ -139,6 +139,22 @@ test('the bracket as light as possible is the same here and natively', async ({ 
   expect(seen.last?.displacement).toBeGreaterThan(0);
 });
 
+test('the bracket as light as safe is the same here and natively, and says where the stress may be higher', async ({ page }) => {
+  test.setTimeout(180_000);
+  const seen = await page.evaluate(async (cellSize) => {
+    const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
+    const opened = (await geometry.run(await topo.bracket('stl'))).result;
+    const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
+    const part = topo.bracketPart(opened, grid, cellSize, 25);
+    const { state, iterations } = (await engine.run({ ...part, parameters: { ...part.parameters, volumeFraction: 1, mostStress: 1, betaInterval: 5 } })).result;
+    return { design: [...state.design], finished: state.finished, last: iterations.at(-1) };
+  }, CELL);
+  expect(checksum(seen.design)).toBe(await natively(path('fixtures/jobs/bracket-safe.json')));
+  expect(seen.finished).not.toBe(1);
+  expect(seen.last?.stress).toBeGreaterThan(0);
+  expect(seen.last?.displacement).toBeUndefined();
+});
+
 test('hexahedra with bending modes give the same design here and natively, and another one than without', async ({ page }) => {
   test.setTimeout(180_000);
   // A bar of 12 × 3 × 2 that gets thinner towards its end, so that no cell is a brick

@@ -11,8 +11,9 @@ use crate::discretization::range_of;
 use crate::job::{JobError, try_vec};
 use crate::math;
 use crate::pool::{Parts, Pool};
+use crate::stress::square_of;
 use crate::vector::{change, slices_mut};
-use std::simd::f64x4;
+use std::simd::{Select, cmp::SimdPartialOrd, f64x4};
 use std::sync::Arc;
 
 /// Weights of the near and the far corner at a Gauss point.
@@ -218,6 +219,23 @@ impl<L: Lanes> Elasticity<L> {
         [along(0, [0, 2, 4, 6]), along(1, [0, 1, 4, 5]), along(2, [0, 1, 2, 3])]
     }
 
+    /// The transpose of [`Elasticity::gradient`], for one component.
+    #[inline(always)]
+    fn spread(&self, s: [[L; 4]; 3]) -> [L; 8] {
+        let [x, y, z]: [[L; 4]; 3] =
+            std::array::from_fn(|axis| face(self.near, self.far, s[axis]).map(|s| s * self.slope[axis]));
+        [
+            -x[0] - y[0] - z[0],
+            x[0] - y[1] - z[1],
+            y[0] - x[1] - z[2],
+            x[1] + y[1] - z[3],
+            z[0] - x[2] - y[2],
+            x[2] - y[3] + z[1],
+            y[2] - x[3] + z[2],
+            x[3] + y[3] + z[3],
+        ]
+    }
+
     /// f = K u, as if no component were fixed.
     pub fn apply(
         &self,
@@ -264,24 +282,38 @@ impl<L: Lanes> Elasticity<L> {
                     s[2][1][xz] += shear;
                 }
                 for (f, s) in f.iter().zip(s) {
-                    let [x, y, z]: [[L; 4]; 3] =
-                        std::array::from_fn(|axis| face(self.near, self.far, s[axis]).map(|s| s * self.slope[axis]));
-                    let sums = [
-                        -x[0] - y[0] - z[0],
-                        x[0] - y[1] - z[1],
-                        y[0] - x[1] - z[2],
-                        x[1] + y[1] - z[3],
-                        z[0] - x[2] - y[2],
-                        x[2] - y[3] + z[1],
-                        y[2] - x[3] + z[2],
-                        x[3] + y[3] + z[3],
-                    ];
                     // SAFETY: as above, and `cell_rows` gives the four rows to nobody else at the same time.
-                    unsafe { layout.add_to_corners(sums, f.as_ptr(), &around, i) };
+                    unsafe { layout.add_to_corners(self.spread(s), f.as_ptr(), &around, i) };
                 }
             }
         });
     }
+}
+
+/// Those of the cells from `i` on, 0 behind the end of the row
+fn lane_of(weights: &[f64], layout: &Layout, j: usize, k: usize, i: usize) -> f64x4 {
+    let [nx, ny, _] = layout.cells;
+    let row = &weights[nx * (j + ny * k)..][..nx];
+    f64x4::from_array(std::array::from_fn(|lane| row.get(i + lane).copied().unwrap_or(0.0)))
+}
+
+/// 1 where at least half of the eighth of a cell around the Gauss point `q` lies in the part, otherwise 0: the strain of
+/// a cell reaches beyond the part, where it says nothing about the stress.
+#[inline(always)]
+fn filled(shares: &Option<[f64x4; 8]>, q: usize) -> f64x4 {
+    let (none, one) = (f64x4::splat(0.0), f64x4::splat(1.0));
+    shares.map_or(one, |shares| shares[q].simd_ge(f64x4::splat(0.5)).select(one, none))
+}
+
+/// The square of the von Mises stress at the Gauss point `q` for a shear modulus of 1, and its derivatives with respect to
+/// those of each component along each axis, `d` as from [`Elasticity::gradient`].
+#[inline(always)]
+fn stress_square(d: &[[[f64x4; 4]; 3]; 3], q: usize) -> (f64x4, [[f64x4; 3]; 3]) {
+    let (a, b, c) = (q & 1, q >> 1 & 1, q >> 2);
+    let places = [b + 2 * c, a + 2 * c, a + 2 * b];
+    square_of(std::array::from_fn(|component| {
+        std::array::from_fn(|axis| d[component][axis][places[axis]])
+    }))
 }
 
 impl Elasticity<f64x4> {
@@ -324,6 +356,125 @@ impl Elasticity<f64x4> {
                 }
             }
         });
+    }
+
+    /// For a design with nodal densities ρ: the largest value of ρ σ² at the Gauss points of the cells that `count`, with
+    /// the von Mises stress σ of solid material under the strain of `u` for a shear modulus of 1.
+    pub fn largest_stress(
+        &self,
+        pool: &Pool,
+        layout: &Layout,
+        density: &Density<f64>,
+        weights: &[f64],
+        u: &Field<f64>,
+    ) -> f64 {
+        let [nx, ny, nz] = layout.cells;
+        assert!(weights.len() == nx * ny * nz && density.nodal.len() == layout.len);
+        assert!(u.iter().all(|values| values.len() == layout.len));
+        let mut rows = vec![0.0; ny * nz];
+        let largest_of = Parts::new(&mut rows);
+        layout.cell_rows(pool, 60, &|j, k| {
+            let around = layout.around(j, k);
+            let mut most = f64x4::splat(0.0);
+            for i in (0..nx).step_by(4) {
+                let own = lane_of(weights, layout, j, k, i);
+                if density.is_empty::<f64x4>(layout, j, k, i) {
+                    continue;
+                }
+                // SAFETY: the lengths are checked above, and `i` lies in the row.
+                let d = u
+                    .each_ref()
+                    .map(|u| self.gradient(unsafe { layout.corners(u.as_ptr(), &around, i) }));
+                // SAFETY: as above.
+                let rho = self.interpolate(unsafe { layout.corners(density.nodal.as_ptr(), &around, i) });
+                let shares = density.shares::<f64x4>(layout, j, k, i);
+                for (q, rho) in rho.into_iter().enumerate() {
+                    let (square, _) = stress_square(&d, q);
+                    let relaxed = own * filled(&shares, q) * rho.positive() * square;
+                    most = relaxed.simd_gt(most).select(relaxed, most);
+                }
+            }
+            let most = most.to_array().into_iter().fold(0.0, |a, b| if b > a { b } else { a });
+            // SAFETY: every row of cells has its own value.
+            unsafe { largest_of.part(j + ny * k, 1)[0] = most };
+        });
+        rows.into_iter().fold(0.0, |a, b| if b > a { b } else { a })
+    }
+
+    /// Returns ∫ t⁶ dV for t = ρ σ² / `largest` as in [`Elasticity::largest_stress`], over the cells that count, in cubed
+    /// longest edges, and adds its derivatives with respect to `u` and to the nodal densities.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stress_mean(
+        &self,
+        pool: &Pool,
+        layout: &Layout,
+        density: &Density<f64>,
+        weights: &[f64],
+        largest: f64,
+        u: &Field<f64>,
+        by_u: &mut Field<f64>,
+        by_density: &mut [f64],
+    ) -> f64 {
+        let [nx, ny, nz] = layout.cells;
+        assert!(weights.len() == nx * ny * nz && density.nodal.len() == layout.len && by_density.len() == layout.len);
+        assert!(u.iter().chain(&*by_u).all(|values| values.len() == layout.len));
+        let [a, b, c] = self.slope.map(|s| s.to_array()[0]);
+        let volume = f64x4::splat(1.0 / (8.0 * a * b * c));
+        let by = f64x4::splat(1.0 / largest);
+        let mut sums = vec![0.0; ny * nz];
+        let (sums_of, by_density) = (Parts::new(&mut sums), Parts::new(by_density));
+        let by_u = slices_mut(by_u).map(Parts::new);
+        layout.cell_rows(pool, 90, &|j, k| {
+            let around = layout.around(j, k);
+            let mut sum = f64x4::splat(0.0);
+            for i in (0..nx).step_by(4) {
+                let own = lane_of(weights, layout, j, k, i) * by;
+                let volume = f64x4::first(nx - i) * volume;
+                if density.is_empty::<f64x4>(layout, j, k, i) {
+                    continue;
+                }
+                // SAFETY: the lengths are checked above, and `i` lies in the row.
+                let d = u
+                    .each_ref()
+                    .map(|u| self.gradient(unsafe { layout.corners(u.as_ptr(), &around, i) }));
+                // SAFETY: as above.
+                let rho = self.interpolate(unsafe { layout.corners(density.nodal.as_ptr(), &around, i) });
+                let shares = density.shares::<f64x4>(layout, j, k, i);
+                let zero = f64x4::splat(0.0);
+                let mut s = [[[zero; 4]; 3]; 3];
+                let at_points: [f64x4; 8] = std::array::from_fn(|q| {
+                    let rho = rho[q].positive();
+                    let weight = shares.map_or(volume, |shares| volume * shares[q]);
+                    let (square, slopes) = stress_square(&d, q);
+                    let own = own * filled(&shares, q);
+                    let square = square * own;
+                    let t = rho * square;
+                    let power = t * t * (t * t) * t * weight;
+                    sum += power * t;
+                    let factor = f64x4::splat(6.0) * power;
+                    let places = [
+                        (q >> 1 & 1) + 2 * (q >> 2),
+                        (q & 1) + 2 * (q >> 2),
+                        (q & 1) + 2 * (q >> 1 & 1),
+                    ];
+                    for (s, slopes) in s.iter_mut().zip(slopes) {
+                        for ((s, slope), place) in s.iter_mut().zip(slopes).zip(places) {
+                            s[place] += factor * rho * own * slope;
+                        }
+                    }
+                    factor * square
+                });
+                for (f, s) in by_u.iter().zip(s) {
+                    // SAFETY: as above, and `cell_rows` gives the four rows to nobody else at the same time.
+                    unsafe { layout.add_to_corners(self.spread(s), f.as_ptr(), &around, i) };
+                }
+                // SAFETY: as before.
+                unsafe { layout.add_to_corners(self.interpolate(at_points), by_density.as_ptr(), &around, i) };
+            }
+            // SAFETY: every row of cells has its own sum.
+            unsafe { sums_of.part(j + ny * k, 1)[0] = sum.total() };
+        });
+        sums.iter().sum()
     }
 
     /// Returns uᵀ K v and adds `weight` times its derivative with respect to the nodal densities to `derivative`.

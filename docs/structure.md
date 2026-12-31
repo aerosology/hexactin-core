@@ -81,7 +81,7 @@ The computations.
 | `opt/criteria.rs` | Optimality criteria, the update of stiff parts. |
 | `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms, of the lightest part and with a body force. |
 | `opt/contact.rs` | Finds which contacts hold. |
-| `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement. |
+| `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement or stress. |
 | `opt/directions.rs` | `Directions`: forces of uncertain direction. |
 | `opt/update.rs` | One update of the design, by the criteria or the asymptotes. |
 | `opt/weight.rs` | `Weight`: a body force, which follows the density. |
@@ -104,6 +104,7 @@ The computations.
 | `mesh/solid.rs` | `supported`, `volumes`: what of a mesh is held, and solid above a level; `around_bodies`. |
 | `mesh/sorted.rs` | `Sorted`: the mesh checked and in an order good for memory. |
 | `mesh/sparse.rs` | `Pattern`, `Graph`: sparse matrices on the nodes. |
+| `mesh/stressed.rs` | `stress_mean`: the mean of the stress with its derivatives, for a limit of the stress. |
 | `mesh/tests.rs` | Tests of the mesh. |
 | `gradients.rs` | `Gradients`: conjugate gradients for both. |
 | `fronts.rs` | `Fronts`: the direct solver for nodes in a plane. |
@@ -151,6 +152,7 @@ Parts, their files and conditions.
 | `place/spread.rs` | `Spread`: triangles cut at the borders of cells, for loads and springs. |
 | `place/clip.rs` | `Polygon`: cutting one triangle. |
 | `place/spot.rs` | `Spot`: a condition on a circle or a stretch of its faces. |
+| `place/spared.rs` | `Held`: what lies close to supports and loads, where a limit of the stress lets it be higher. |
 | `place/zone.rs` | `Body`, `Reach`: the cells of a zone. |
 | `place/straight.rs` | `Straight`: what lies along the normals of faces, for a zone. |
 | `place/bolt.rs` | `holes` for bolts, and where head and nut push. |

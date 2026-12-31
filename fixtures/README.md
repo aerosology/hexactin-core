@@ -8,7 +8,7 @@ The values are never changed to make a test pass.
 | `system-check.json` | Result of the system check, identical bit for bit natively and in every browser |
 | `reference/` | Problems with their reference results: [cases of the Python version](#reference-cases) and [solid parts](#solid-parts) |
 | `geometry/` | [Parts](#geometry) as STL and STEP files |
-| `jobs/` | Six jobs for the [command line](../docs/command-line.md#job-file) with the bracket and the tube. The browser tests compute them as well. |
+| `jobs/` | Eight jobs for the [command line](../docs/command-line.md#job-file) with the bracket and the tube. The browser tests compute them as well. |
 | `examples/` | Example problems of the Python version, unchanged |
 
 ## Geometry

@@ -1,7 +1,7 @@
 # Working notes: optimization
 
-These notes supplement [Optimization](../architecture/optimization.md). They describe the interface between optimizer and solver, how the limit on
-the displacement is met reliably, and functions of the core for external optimizers.
+These notes supplement [Optimization](../architecture/optimization.md). They describe the interface between optimizer and solver, how the limits on
+displacement and stress are met, and functions of the core for external optimizers.
 
 ## Optimizer and discretization
 
@@ -47,6 +47,32 @@ minimized.
 - On coarse grids thin struts can appear and disappear until the end. The displacement of single iterations then exceeds the limit several times.
 - Without solid zones at the loads, runs are less steady.
 - The displacement jumps by a few percent when $`\beta`$ doubles. A run should not end immediately afterwards.
+
+## Minimum volume under a stress limit
+
+**Projection threshold.** A threshold of 0.52 in place of 0.5 was tried as well. It makes the parts heavier: in a plane beam and an L-shaped
+bracket the volume rose by 10 to 45 %, while the stress of the recalculated surface stayed about the same.
+
+**Damping.** The volume follows the measured stress, and with it the weight of the stress constraint. The update asks for at most 0.5 % less
+stress per iteration (`EXCESS` in `opt/update.rs`). A larger demand cannot be met within the move limit. The update then sacrifices the stiffness
+completely, and the volume oscillates.
+
+**Scatter.** The problem has many local minima, and the maximum of the stress is a value at one point. After 200 iterations the same plane beam
+therefore ends at a volume fraction between 0.25 and 0.39, depending on the cell size. A comparison of two variants needs several problems and
+cell sizes; one run says nothing.
+
+**Accuracy of the limit.** The optimization limits the stress of the cells. The smoothed surface, recalculated on a body-fitted mesh, deviates
+from it in both directions. Largest von Mises stress of the recalculated part, farther than one filter radius from supports and forces:
+
+| Part (3D) | Limit | Recalculated | Volume fraction |
+|---|---|---|---|
+| Cantilever | 80 | 84.3 | 0.254 |
+| L-shaped bracket | 80 | 91.8 | 0.358 |
+| L-shaped bracket | 160 | 184 | 0.169 |
+
+These values were measured with the threshold 0.52. A caller that needs the limit to hold on the recalculated part recalculates it, continues the
+run with the limit reduced by the excess, and recalculates again. For the first two parts two such corrections of 40 iterations gave 72 and 79 for
+a limit of 80.
 
 ## Loads of uncertain direction
 

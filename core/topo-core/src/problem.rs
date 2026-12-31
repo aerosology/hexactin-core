@@ -137,6 +137,9 @@ pub struct Problem {
     /// A cell may have several; they add up.
     pub face_springs: Vec<FaceSpring>,
     pub contacts: Vec<Contact>,
+    /// Nodes at which a [limited stress](Parameters::most_stress) may be higher, one flag per node, or empty for none: at
+    /// the edges of supports and loads the stress has no value of its own, it grows with every finer mesh.
+    pub spared: Vec<bool>,
     /// One per cell.
     pub zones: Vec<Zone>,
     /// Empty, or the part is a mechanism: instead of its compliance becoming small, its output moves as far as it can.
@@ -162,6 +165,7 @@ impl Problem {
             springs: vec![],
             face_springs: vec![],
             contacts: vec![],
+            spared: vec![],
             zones: try_vec(Zone::Free, cells)?,
             output: vec![],
         })
@@ -190,6 +194,9 @@ impl Problem {
             size("springs", self.springs.len(), 3 * nodes)?;
         }
         size("zones", self.zones.len(), cells)?;
+        if !self.spared.is_empty() {
+            size("spared nodes", self.spared.len(), nodes)?;
+        }
 
         require(self.load.iter().all(|f| f.is_finite()), || {
             "a load is not a number".into()
@@ -523,6 +530,9 @@ pub struct Parameters {
     /// The part becomes as light as possible instead of as stiff as possible, and no place in it moves farther than this
     /// length. The volume fraction then has to be 1. The run finds its own even density to start with.
     pub most_displacement: Option<f64>,
+    /// The part becomes as light as possible, and nowhere in it is the von Mises stress higher than this, except where the
+    /// problem [spares](Problem::spared) it. As for the displacement, of which only one can be limited.
+    pub most_stress: Option<f64>,
     /// With [`Problem::turning`], and needed there, 0 to 1: weight of the standard deviation of the compliance beside
     /// its mean.
     pub conservatism: Option<f64>,
@@ -561,6 +571,8 @@ impl Parameters {
             .map_or(Ok(()), |most| positive("limit of the compliance", most))?;
         self.most_displacement
             .map_or(Ok(()), |most| positive("limit of the displacement", most))?;
+        self.most_stress
+            .map_or(Ok(()), |most| positive("limit of the stress", most))?;
         require(self.conservatism.is_none_or(|x| (0.0..=1.0).contains(&x)), || {
             "the conservatism must be between 0 and 1".into()
         })
@@ -879,6 +891,7 @@ mod tests {
             tolerance: 1e-5,
             most_compliance: None,
             most_displacement: None,
+            most_stress: None,
             conservatism: None,
             bending_modes: false,
         };

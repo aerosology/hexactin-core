@@ -161,6 +161,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     tolerance = 0;
     most_compliance: number | undefined;
     most_displacement: number | undefined;
+    most_stress: number | undefined;
     conservatism: number | undefined;
     bending_modes = false;
     coarse_iterations: number | undefined;
@@ -175,7 +176,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     readonly volume = 0.5;
     readonly change: number;
     readonly solver_iterations = 10;
-    constructor(readonly number: number, readonly beta: number, tolerance: number, readonly output: number | undefined, readonly displacement: number | undefined) {
+    constructor(readonly number: number, readonly beta: number, tolerance: number, readonly output: number | undefined, readonly displacement: number | undefined, readonly stress: number | undefined) {
       super();
       this.compliance = 1 + 1 / number;
       this.change = number >= 1000 ? tolerance / 2 : 1;
@@ -215,6 +216,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     private effects = new Float64Array();
     private readonly mechanism: boolean;
     private readonly light: boolean;
+    private readonly safe: boolean;
     private readonly softer: number;
     private solve: () => void = () => undefined;
     static on_part(id: number, problem: PartProblem, p: OptimizationParameters) {
@@ -235,11 +237,12 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       if (!problem.loads) throw noLoad();
       if (Boolean(problem.turning) !== (p.conservatism !== undefined)) throw error('bad-input', 'forces of uncertain direction need a conservatism');
       if (problem.outputs > 0 !== (p.most_compliance !== undefined)) throw error('bad-input', 'a mechanism needs a limit of its compliance');
-      if ((asymptotes?.length ?? 0) !== ((problem.outputs || p.most_displacement !== undefined) && iterations ? 4 * problem.cells : 0)) throw error('bad-input', 'the saved design does not fit');
+      if ((asymptotes?.length ?? 0) !== ((problem.outputs || p.most_displacement !== undefined || p.most_stress !== undefined) && iterations ? 4 * problem.cells : 0)) throw error('bad-input', 'the saved design does not fit');
       super();
       this.mechanism = problem.outputs > 0;
       this.light = p.most_displacement !== undefined;
-      this.softer = finished ?? (this.light ? 0.8 : 1);
+      this.safe = p.most_stress !== undefined;
+      this.softer = finished ?? (this.light || this.safe ? 0.8 : 1);
       this.values = design?.slice() ?? new Float64Array(problem.cells).fill(p.volume_fraction);
       this.done = iterations;
       this.b = beta;
@@ -318,7 +321,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     }
     last() {
       this.use();
-      return this.own ? new OptimizationIteration(this.done, this.b, this.tolerance, this.mechanism ? this.done / 10 : undefined, this.light ? 1 / this.done : undefined) : undefined;
+      return this.own ? new OptimizationIteration(this.done, this.b, this.tolerance, this.mechanism ? this.done / 10 : undefined, this.light ? 1 / this.done : undefined, this.safe ? 1 / this.done : undefined) : undefined;
     }
     converged() { this.running(); return this.done >= 1000; }
     /** Every node shows the number of iterations done. */
@@ -342,7 +345,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     iterations() { this.running(); return this.done; }
     beta() { this.running(); return this.b; }
     contact() { this.running(); return this.holds.slice(); }
-    asymptotes() { this.running(); return new Float64Array(this.mechanism || this.light ? 4 * this.values.length : 0).fill(this.done); }
+    asymptotes() { this.running(); return new Float64Array(this.mechanism || this.light || this.safe ? 4 * this.values.length : 0).fill(this.done); }
     finished() { this.running(); return this.softer; }
     override free() {
       this.shown().fill(POISON);

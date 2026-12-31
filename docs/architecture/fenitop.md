@@ -88,6 +88,7 @@ These differences affect computing time and memory, but the result only within t
 |---|---|---|
 | Minimum compliance, compliant mechanisms | Yes | Yes |
 | [Minimum volume under a displacement limit](optimization.md#minimum-volume-under-a-displacement-limit) | No | Yes |
+| [Minimum volume under a stress limit](optimization.md#minimum-volume-under-a-stress-limit) | No | Yes |
 | [Loads of uncertain direction](optimization.md#loads-of-uncertain-direction) | No, added in the fork | Yes |
 | [Symmetry](symmetry.md) | No, added in the fork | Yes |
 | [Import of STL and STEP files, detection of faces](parts.md) | No, regions are defined by functions of the coordinates | Yes |

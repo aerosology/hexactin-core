@@ -2,7 +2,7 @@
 
 Hexactine Core performs density-based topology optimization of linearly elastic parts. Given a design domain, supports, loads and an admissible
 amount of material, it computes the material distribution that minimizes the compliance of the part, that is, maximizes its stiffness. Two further
-objectives are available: minimum volume under a displacement limit, and maximum output displacement of a compliant mechanism.
+objectives are available: minimum volume under a limit on displacement or stress, and maximum output displacement of a compliant mechanism.
 
 The formulation follows FEniTop [[1]](#references); [Relation to FEniTop](architecture/fenitop.md) states what both have in common and where they
 differ. Discretization, linear solvers and mesh generation are implementations of its own in Rust, which run natively and, compiled to

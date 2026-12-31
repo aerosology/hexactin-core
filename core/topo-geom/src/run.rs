@@ -4,7 +4,7 @@ mod refined;
 
 use crate::place::Solved;
 use crate::place::{
-    Acts, Effect, FaceCondition, Placed, Sampling, coarser, half_alone, images, place, place_on_mesh, symmetry,
+    Acts, Effect, FaceCondition, Held, Placed, Sampling, coarser, half_alone, images, place, place_on_mesh, symmetry,
     symmetry_of_box,
 };
 use crate::scan::bad;
@@ -168,6 +168,27 @@ impl Solved for Shared<'_> {
     }
 }
 
+/// Lets a limited stress be higher up to one radius of the filter away from supports and loads, see [`Problem::spared`].
+fn spare(
+    problem: &mut Problem,
+    surface: &Surface,
+    volume: Option<&Volume>,
+    grid: &Grid,
+    conditions: &[FaceCondition],
+    parameters: &Parameters,
+    cx: &Context<'_>,
+) -> Result<(), JobError> {
+    if parameters.most_stress.is_some() {
+        let held = Held::new(surface, conditions, cx)?;
+        let reach = parameters.filter_radius;
+        problem.spared = match volume {
+            Some(volume) => held.near(&volume.mesh.points, reach, cx)?,
+            None => held.near_nodes(grid, reach, cx)?,
+        };
+    }
+    Ok(())
+}
+
 fn single(from: &[f64], to: &mut [f32]) {
     to.iter_mut().zip(from).for_each(|(to, x)| *to = *x as f32);
 }
@@ -230,6 +251,15 @@ impl Stage {
                     let (mut problem, mut acts) =
                         place_on_mesh(&surface, &volume, material, &conditions, folded.as_ref(), false, cx)?;
                     acts.split(&mut problem, &together)?;
+                    spare(
+                        &mut problem,
+                        &surface,
+                        Some(&volume),
+                        &grid,
+                        &conditions,
+                        &start.parameters,
+                        cx,
+                    )?;
                     let on_mesh = OnMesh {
                         surface,
                         volume,
@@ -253,7 +283,17 @@ impl Stage {
                 } else {
                     symmetry(&surface, &conditions, &together, &chosen, cx)?
                 };
-                let placed = place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?.split(&together)?;
+                let mut placed =
+                    place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?.split(&together)?;
+                spare(
+                    &mut placed.problem,
+                    &surface,
+                    None,
+                    &grid,
+                    &conditions,
+                    &start.parameters,
+                    cx,
+                )?;
                 Ok(Self::Placed(grid, placed, symmetry, start))
             }
             Self::Placed(grid, placed, symmetry, Start { parameters, from, .. }) => {
@@ -354,7 +394,16 @@ impl Run {
             cx,
         )
         .and_then(|placed| {
-            let placed = placed.split(&part.together)?;
+            let mut placed = placed.split(&part.together)?;
+            spare(
+                &mut placed.problem,
+                &part.surface,
+                None,
+                &coarse,
+                &part.conditions,
+                parameters,
+                cx,
+            )?;
             Optimization::on_symmetric_grid(
                 &coarse,
                 Some(placed.inside),
@@ -408,7 +457,11 @@ impl Run {
             asymptotes: self.per_cell(&self.job.state().asymptotes)?.into_owned(),
             finished: self.job.state().finished,
         };
-        let Placed { inside, problem, acts } = place(
+        let Placed {
+            inside,
+            mut problem,
+            acts,
+        } = place(
             &part.surface,
             &part.grid,
             part.material,
@@ -418,6 +471,15 @@ impl Run {
         )?
         .split(&part.together)?;
         let (inside, parameters) = (Some(inside), finer.parameters);
+        spare(
+            &mut problem,
+            &part.surface,
+            None,
+            &part.grid,
+            &part.conditions,
+            &parameters,
+            cx,
+        )?;
         let mut job = Optimization::on_symmetric_grid(&part.grid, inside, problem, symmetry, parameters, Some(state))?;
         if let Some(accelerator) = self.job.release() {
             job.accelerate(accelerator);

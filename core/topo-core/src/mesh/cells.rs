@@ -11,6 +11,7 @@
 
 use crate::discretization::{range_of, share_above, stiffness_above};
 use crate::math::pow;
+use crate::stress::square_of;
 
 /// On the reference cell, with `N` nodes and `Q` quadrature points.
 pub struct Shape<const N: usize, const Q: usize> {
@@ -281,6 +282,16 @@ impl Stiffness {
     }
 }
 
+/// The derivatives of each component along the axes at the point `q`, from the displacement of the nodes
+fn slopes_at<const N: usize, const Q: usize>(
+    gradients: &[[[f64; Q]; 3]; N],
+    u: &[[f64; 3]; N],
+    q: usize,
+) -> [[f64; 3]; 3] {
+    let slope = |c: usize, d: usize| (0..N).map(|a| u[a][c] * gradients[a][d][q]).sum();
+    std::array::from_fn(|c| std::array::from_fn(|d| slope(c, d)))
+}
+
 impl<const N: usize, const Q: usize> Shape<N, Q> {
     /// `point(q)` is a quadrature point with its weight, `function(a, x)` the shape function of node `a` with its
     /// slopes.
@@ -486,6 +497,45 @@ impl<const N: usize, const Q: usize> Shape<N, Q> {
             }
             add(weight[q], place, slopes);
         }
+    }
+
+    /// The largest value of ρ σ² at the quadrature points, with the von Mises stress σ of solid material for a shear modulus of
+    /// 1 under the displacement `u` of the nodes. The bending modes do not count.
+    pub fn largest_stress(&self, points: &[[f64; 3]], cell: &[u32], nodal: &[f64], u: &[[f64; 3]; N]) -> f64 {
+        let (gradients, _) = self.geometry(points, cell);
+        let density = self.density(nodal, cell);
+        let at = |q: usize| density[q].max(0.0) * square_of(slopes_at(&gradients, u, q)).0;
+        (0..Q).map(at).fold(0.0, |a, b| if b > a { b } else { a })
+    }
+
+    /// Returns ∫ t⁶ dV for t = ρ σ² / `largest` as in [`Shape::largest_stress`], and writes its derivatives with respect to
+    /// `u` and to the densities of the nodes.
+    pub fn stress_mean(
+        &self,
+        points: &[[f64; 3]],
+        cell: &[u32],
+        nodal: &[f64],
+        largest: f64,
+        u: &[[f64; 3]; N],
+    ) -> (f64, [[f64; 3]; N], [f64; N]) {
+        let (gradients, volume) = self.geometry(points, cell);
+        let density = self.density(nodal, cell);
+        let (mut sum, mut by_u, mut by_density) = (0.0, [[0.0; 3]; N], [0.0; N]);
+        for q in 0..Q {
+            let (square, slopes) = square_of(slopes_at(&gradients, u, q));
+            let (rho, square) = (density[q].max(0.0), square / largest);
+            let t = rho * square;
+            let power = volume[q] * (t * t * (t * t) * t);
+            sum += power * t;
+            for a in 0..N {
+                by_density[a] += 6.0 * power * square * self.values[a][q];
+                for (to, slopes) in by_u[a].iter_mut().zip(&slopes) {
+                    let along: f64 = (0..3).map(|d| slopes[d] * gradients[a][d][q]).sum();
+                    *to += 6.0 * power * rho / largest * along;
+                }
+            }
+        }
+        (sum, by_u, by_density)
     }
 
     /// Hands K u of the cell to `add`, node by node.

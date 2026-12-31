@@ -11,7 +11,7 @@ mod solid;
 mod tests;
 
 use crate::accelerator::{Accelerator, System, Weights};
-use crate::discretization::{Discretization, Grid, VOID, Volumes, number, place, stiffness_above};
+use crate::discretization::{Discretization, Grid, StressMean, VOID, Volumes, number, place, stiffness_above};
 use crate::faces::{Face, Layers, Place};
 use crate::gradients::{Gradients, LIMIT, Preconditioner, TOLERANCE};
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
@@ -58,6 +58,8 @@ pub struct Cubes {
     filter: Filter,
     filtered: Vec<f64>,
     shares: Vec<f64>,
+    /// Of the part, in cubed longest edges
+    volume: f64,
     /// As [`Problem::weightless`]
     weightless: Vec<usize>,
     /// The axes at whose end the grid is mirrored, as only half of the whole is computed.
@@ -320,6 +322,7 @@ impl Cubes {
             )?,
             filtered: try_vec(0.0, layout.len)?,
             shares,
+            volume: total / 8.0 * size[0] * size[1] * size[2],
             weightless: try_collect(problem.weightless.iter().copied())?,
             mirrored,
             gradients: Gradients::new(layout.len)?,
@@ -737,6 +740,48 @@ impl Discretization for Cubes {
             }
         });
         cx.check_cancelled()
+    }
+
+    fn cells_beside(&self, spared: &[bool]) -> Result<Vec<bool>, JobError> {
+        let cells = self.layout.cells;
+        try_collect((0..self.cells()).map(|cell| corners(cells, cell).iter().any(|node| !spared[*node])))
+    }
+
+    fn stress_mean(
+        &self,
+        cx: &Context<'_>,
+        weights: &[f64],
+        u: &[f64],
+        by_u: &mut [f64],
+        by_density: &mut [f64],
+    ) -> Result<Option<StressMean>, JobError> {
+        let (pool, layout) = (cx.pool, &self.layout);
+        let u = self.padded(pool, u)?;
+        let square = self.elasticity.largest_stress(pool, layout, &self.density, weights, &u);
+        if !(square > 0.0 && square < f64::INFINITY) {
+            return Ok(None);
+        }
+        let mut forces = field(0.0, layout.len)?;
+        let mut change = try_vec(0.0, layout.len)?;
+        let all = self.elasticity.stress_mean(
+            pool,
+            layout,
+            &self.density,
+            weights,
+            square,
+            &u,
+            &mut forces,
+            &mut change,
+        );
+        // Of (all)^(1/12)
+        let factor = 1.0 / (12.0 * all);
+        for (c, force) in forces.iter().enumerate() {
+            layout.scatter(pool, 3, c, factor, force, by_u, true);
+        }
+        layout.scatter(pool, 1, 0, factor, &change, by_density, true);
+        let largest = self.shear * square.sqrt();
+        let mean = largest * math::pow(all / self.volume, 1.0 / 12.0);
+        Ok(Some(StressMean { largest, mean }))
     }
 
     fn volume_shares(&self) -> &[f64] {

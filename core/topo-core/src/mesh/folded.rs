@@ -393,6 +393,13 @@ impl Folded {
             }
         }
         problem.fixed = fixed.into_flattened();
+        if !problem.spared.is_empty() {
+            let mut spared = try_vec(false, nodes)?;
+            for (own, (node, _)) in problem.spared.iter().zip(&self.nodes).filter(|(_, n)| n.0 != NONE) {
+                spared[*node as usize] |= *own;
+            }
+            problem.spared = spared;
+        }
         for turning in &mut problem.turning {
             let mut spread = try_vec(0.0, nodes)?;
             for (own, (node, _)) in turning.spread.iter().zip(&self.nodes).filter(|(_, n)| n.0 != NONE) {

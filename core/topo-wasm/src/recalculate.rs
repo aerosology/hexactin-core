@@ -4,7 +4,7 @@ use crate::optimize::packed;
 use crate::part::{PartProblem, surface};
 use crate::{Failure, context, step};
 use topo_core::job::try_vec;
-use topo_geom::place::Effect;
+use topo_geom::place::{Effect, Held};
 use topo_geom::recalculate::{Recalculated, Recalculation};
 use wasm_bindgen::prelude::*;
 
@@ -12,15 +12,17 @@ use wasm_bindgen::prelude::*;
 pub struct RecalculationJob {
     id: u32,
     job: Recalculation,
+    held: Option<(Held, f64)>,
 }
 
 #[wasm_bindgen]
-pub struct RecalculatedResult(Recalculated);
+pub struct RecalculatedResult(Recalculated, Option<Vec<bool>>);
 
 #[wasm_bindgen]
 impl RecalculationJob {
     /// `points` and `triangles` are the surface of the result. Takes the part it was cut with and its conditions out of
-    /// `problem`, whose grid is that of the density.
+    /// `problem`, whose grid is that of the density. The result says which of its points are at most `reach` away from a
+    /// support or load.
     #[wasm_bindgen(constructor)]
     pub fn new(
         id: u32,
@@ -28,9 +30,14 @@ impl RecalculationJob {
         triangles: &js_sys::Uint32Array,
         problem: &mut PartProblem,
         size: f64,
+        reach: Option<f64>,
     ) -> Result<Self, Failure> {
         let part = problem.take()?;
         let result = surface(points, triangles)?;
+        let held = match reach {
+            Some(reach) => Some((Held::new(&part.surface, &part.conditions, &context(id))?, reach)),
+            None => None,
+        };
         let job = Recalculation::new(
             result,
             &part.surface,
@@ -40,7 +47,7 @@ impl RecalculationJob {
             part.grid,
             &context(id),
         )?;
-        Ok(Self { id, job })
+        Ok(Self { id, job, held })
     }
 
     pub fn step(&mut self) -> Result<bool, Failure> {
@@ -51,8 +58,13 @@ impl RecalculationJob {
         self.job.fraction()
     }
 
-    pub fn take(&mut self) -> Option<RecalculatedResult> {
-        self.job.take().map(RecalculatedResult)
+    pub fn take(&mut self) -> Result<Option<RecalculatedResult>, Failure> {
+        let Some(result) = self.job.take() else {
+            return Ok(None);
+        };
+        let near = |(held, reach): &(Held, f64)| held.near(&result.surface.points, *reach, &context(self.id));
+        let near = self.held.as_ref().map(near).transpose()?;
+        Ok(Some(RecalculatedResult(result, near)))
     }
 }
 
@@ -68,6 +80,12 @@ impl RecalculatedResult {
 
     pub fn stress(&self) -> Result<Float32Array, Failure> {
         single(&self.0.stress)
+    }
+
+    /// 1 for a point close to a support or load
+    pub fn near(&self) -> Option<Vec<u8>> {
+        let near = self.1.as_ref()?;
+        Some(near.iter().map(|near| u8::from(*near)).collect())
     }
 
     pub fn displacement(&self) -> Result<Float32Array, Failure> {

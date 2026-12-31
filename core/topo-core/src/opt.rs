@@ -57,7 +57,8 @@ pub struct State {
     /// the lower and upper asymptotes. Empty otherwise, and before the first iteration.
     pub asymptotes: Vec<f64>,
     /// With a [limited displacement](Parameters::most_displacement) how many times as far as the design the finished part
-    /// moves, see [`Optimization::follow_finished`]. 1 otherwise, and at the start.
+    /// moves, with a [limited stress](Parameters::most_stress) how many times the mean stress of the design its highest one
+    /// is, see [`Optimization::follow_finished`]. 1 otherwise, and at the start.
     pub finished: f64,
 }
 
@@ -74,6 +75,9 @@ pub struct Iteration {
     /// How far the place moves that moves farthest, where this is [limited](Parameters::most_displacement). From β = 8 on
     /// in the finished part; `None` where that does not carry the load.
     pub displacement: Option<f64>,
+    /// The highest stress, where this is [limited](Parameters::most_stress) and not [spared](Problem::spared). As for the
+    /// displacement.
+    pub stress: Option<f64>,
     pub volume: f64,
     /// Of a cell density.
     pub change: f64,
@@ -90,12 +94,6 @@ const FORMED: f64 = 8.0;
 
 /// Where a part moves so many times as far as allowed, or as its design, a strut is missing.
 const APART: f64 = 1.5;
-
-/// So much of the way down, by its logarithm, [`State::finished`] goes in one iteration.
-const FALLS: f64 = 0.2;
-
-/// Its factor while the finished part does not carry the load.
-const RISES: f64 = 1.1;
 
 /// On the way to the contact: which ones hold in the next round, and the rounds done.
 struct Search {
@@ -396,7 +394,7 @@ impl Optimization {
         from: Option<State>,
     ) -> Result<Self, JobError> {
         let started = from.as_ref().is_some_and(|state| state.iterations > 0);
-        let lightest = Lightest::new(&problem, &parameters, started)?;
+        let lightest = Lightest::new(&problem, &parameters, &*on, started)?;
         let weight = Weight::new(&problem, parameters.penalty, &*on)?;
         let Problem {
             mut load,
@@ -844,52 +842,6 @@ impl Optimization {
         Ok(())
     }
 
-    /// Solves for the full part, which the design is until then, and gives the free cells the even density the run starts with.
-    fn start_light(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
-        self.find_physical(cx, self.state.beta)?;
-        self.on.set_contact(&self.state.contact);
-        self.on.set_density(cx, &self.physical)?;
-        let load = Weight::on_design(self.weight.as_ref(), &self.load)?;
-        self.on.solve(cx, &load, &mut self.displacement)?;
-        let Some(lightest) = &mut self.lightest else {
-            return Ok(());
-        };
-        let mut unused = try_vec(0.0, self.physical.len())?;
-        let shares = self.on.volume_shares();
-        let full = lightest.largest(cx.pool, shares, &self.physical, &self.displacement, &mut unused)?;
-        let even = lightest::start(full.value, lightest.most, self.weight.is_some(), &self.parameters)?;
-        for (x, zone) in self.state.design.iter_mut().zip(&self.zones) {
-            *x = if *zone == Zone::Free { even } else { *x };
-        }
-        lightest.started = true;
-        Ok(())
-    }
-
-    /// The next [`State::finished`], and how far the finished part moves where its design moves `design`. A thin strut may
-    /// be there in one iteration and be cut in the next. So the factor rises at once but falls slowly, or the part would
-    /// lose and gain the strut for ever.
-    fn follow_finished(&mut self, cx: &Context<'_>, design: f64) -> Result<(f64, Option<f64>), JobError> {
-        let before = self.state.finished;
-        let level = lightest::shown_from(&self.physical);
-        let Carried {
-            density,
-            displacement: u,
-            ..
-        } = match self.carry(cx, level, 0) {
-            // Struts too thin to be part of it: more material until it carries the load
-            Ok(None) | Err(JobError::NotConverged { .. }) => return Ok((RISES * before, None)),
-            Ok(Some(carried)) => carried,
-            Err(e) => return Err(e),
-        };
-        let moves = match &self.lightest {
-            Some(lightest) => lightest.farthest(self.on.volume_shares(), &density, &u),
-            None => design,
-        };
-        let now = (moves / design).min(APART);
-        let falls = before * crate::math::pow(now / before, FALLS);
-        Ok((if now > before { now } else { falls }, Some(moves)))
-    }
-
     fn analyze(&mut self, cx: &Context<'_>, beta: f64) -> Result<Analysis, JobError> {
         self.find_physical(cx, beta)?;
         let (cells, nodes) = (self.state.design.len(), self.physical.len());
@@ -966,8 +918,8 @@ impl Optimization {
         let mut largest = None;
         if let Some(lightest) = &mut self.lightest {
             let mut change = try_vec(0.0, nodes)?;
-            let (shares, u) = (self.on.volume_shares(), &self.displacement);
-            let found = lightest.largest(cx.pool, shares, &self.physical, u, &mut change)?;
+            let u = &self.displacement;
+            let found = lightest.largest(cx, &*self.on, &self.physical, u, &mut change)?;
             let iterations = self.on.solve(cx, &found.pull, &mut lightest.adjoint)?;
             solver_iterations = solver_iterations.max(iterations);
             self.on.add_energy(cx, -1.0, u, &lightest.adjoint, &mut change)?;
@@ -1048,7 +1000,7 @@ fn check_saved(
     problem: &Problem,
     parameters: &Parameters,
 ) -> Result<(), JobError> {
-    let limited = parameters.most_displacement.is_some();
+    let limited = parameters.most_displacement.is_some() || parameters.most_stress.is_some();
     let contacts = problem.contacts.len() * (problem.load.len() / (3 * nodes));
     // By the method of moving asymptotes after its first iteration
     let kept = |iterations| {
@@ -1156,15 +1108,16 @@ impl Job for Optimization {
                 average(&self.orbits, change)?;
             }
         }
-        let farthest = analysis.largest.as_ref().map_or(0.0, |(largest, _)| largest.value);
-        let apart = self.parameters.most_displacement;
-        let apart = apart.is_some_and(|most| farthest * self.state.finished > APART * most);
-        let displacement = match &mut analysis.largest {
-            Some((largest, _)) if beta >= FORMED => {
-                let (finished, moves) = self.follow_finished(cx, largest.value)?;
+        let formed = beta >= FORMED;
+        let steady = analysis.largest.as_ref().map_or(0.0, |(largest, _)| largest.steady);
+        let most = self.lightest.as_ref().map(|lightest| lightest.limit.most());
+        let apart = most.is_some_and(|most| steady * self.state.finished > APART * most);
+        let has = match &mut analysis.largest {
+            Some((largest, _)) if formed => {
+                let (finished, has) = self.follow_finished(cx, largest)?;
                 self.state.finished = finished;
-                largest.value *= finished;
-                moves
+                largest.value = largest.steady * finished;
+                has
             }
             largest => largest.as_ref().map(|(largest, _)| largest.value),
         };
@@ -1176,7 +1129,8 @@ impl Job for Optimization {
             number,
             compliance: self.copies * analysis.compliances[0].0,
             output: analysis.movement.map(|(output, _)| self.copies * output),
-            displacement,
+            displacement: has.filter(|_| self.parameters.most_displacement.is_some()),
+            stress: has.filter(|_| self.parameters.most_stress.is_some()),
             volume: analysis.volume,
             change,
             beta,
@@ -1209,6 +1163,7 @@ mod tests {
         tolerance: 1e-5,
         most_compliance: None,
         most_displacement: None,
+        most_stress: None,
         conservatism: None,
         bending_modes: false,
     };

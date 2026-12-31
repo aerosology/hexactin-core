@@ -59,6 +59,7 @@ struct ParametersEntry {
     tolerance: f64,
     most_compliance: Option<f64>,
     most_displacement: Option<f64>,
+    most_stress: Option<f64>,
     conservatism: Option<f64>,
     #[serde(default)]
     bending_modes: bool,
@@ -394,6 +395,7 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         tolerance,
         most_compliance,
         most_displacement,
+        most_stress,
         conservatism,
         bending_modes,
     } = file.parameters;
@@ -410,6 +412,7 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
             tolerance,
             most_compliance,
             most_displacement,
+            most_stress,
             conservatism,
             bending_modes,
         },
