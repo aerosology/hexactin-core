@@ -1,9 +1,9 @@
 # Working on Hexactine Core
 
 In a fresh checkout run `scripts/setup.sh` first. To find a file, a function or where a change starts:
-[docs/structure.md](docs/structure.md); a new or renamed file gets its line there. Methods and
-architecture, written for readers: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and its pages. Details, measurements and exceptions: [docs/notes/](docs/notes),
-and only there.
+[docs/structure.md](docs/structure.md); a new or renamed file gets its line there. Methods, measurements and limits:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and its pages. [docs/notes/](docs/notes) contains only what a change to the code needs beyond that.
+Both are written in complete sentences for readers, with the same terms.
 
 `npm run build:wasm` after every change in `core/`; `npm run build` for the module; `npm run check` runs all tests.
 

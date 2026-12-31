@@ -110,8 +110,8 @@ acting together.
 
 ## Further documentation
 
-[structure.md](structure.md) lists every source file and where a change starts. The [working notes](notes/) record implementation details,
-measurements and exceptions for these pages.
+[structure.md](structure.md) lists every source file and where a change starts. For changes to the code, the [working notes](notes/) supplement
+these pages with details, rules and measurements.
 
 ## References
 

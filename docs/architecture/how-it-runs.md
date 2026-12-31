@@ -52,4 +52,4 @@ Native and WebAssembly builds consequently yield bit-identical results. The [gra
 
 ---
 
-Implementation details and measurements: [working notes](../notes/browser.md)
+Rules for new code, threads and memory: [working notes](../notes/browser.md)

@@ -66,7 +66,7 @@ unconnected bodies.
 
 ---
 
-Implementation details and measurements: [working notes](../notes/results.md)
+Accuracy and recalculation in detail: [working notes](../notes/results.md)
 
 ## References
 

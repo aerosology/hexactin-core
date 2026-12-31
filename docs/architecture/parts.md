@@ -73,4 +73,4 @@ On imported and body-fitted meshes the same integrals are evaluated on the cell 
 
 ---
 
-Implementation details: [working notes](../notes/parts.md)
+Repair, bolts and zones in detail: [working notes](../notes/parts.md)
