@@ -24,7 +24,7 @@ struct JobFile {
     /// Between the triangles of two faces, in degrees.
     angle: f64,
     /// Edge of the cubes. A mesh file has its own cells and none of these.
-    cell: Option<f64>,
+    cell_size: Option<f64>,
     material: MaterialEntry,
     conditions: Vec<Entry>,
     #[serde(default)]
@@ -58,9 +58,9 @@ struct ParametersEntry {
     beta_max: f64,
     max_iterations: usize,
     tolerance: f64,
-    most_compliance: Option<f64>,
-    most_displacement: Option<f64>,
-    most_stress: Option<f64>,
+    max_compliance: Option<f64>,
+    max_displacement: Option<f64>,
+    max_stress: Option<f64>,
     conservatism: Option<f64>,
     #[serde(default)]
     bending_modes: bool,
@@ -398,11 +398,11 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         .map(turn)
         .collect::<std::result::Result<Vec<Turn>, _>>()?;
     let coarse_start = file.continuation.is_some();
-    let grid = match (&part.volume, file.cell) {
+    let grid = match (&part.volume, file.cell_size) {
         (Some(volume), None) => sampling_grid(&part.surface, volume)?,
         (None, Some(cell)) => plan(&part.surface, cell, &chosen, coarse_start, cx)?.grid,
-        (Some(_), Some(_)) => return Err("a mesh file is computed on its own cells: leave out \"cell\"".into()),
-        (None, None) => return Err("\"cell\", the edge of the cubes, is missing".into()),
+        (Some(_), Some(_)) => return Err("a mesh file is computed on its own cells: leave out \"cellSize\"".into()),
+        (None, None) => return Err("\"cellSize\", the edge of the cubes, is missing".into()),
     };
     let ParametersEntry {
         volume_fraction,
@@ -414,9 +414,9 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         beta_max,
         max_iterations,
         tolerance,
-        most_compliance,
-        most_displacement,
-        most_stress,
+        max_compliance,
+        max_displacement,
+        max_stress,
         conservatism,
         bending_modes,
     } = file.parameters;
@@ -431,9 +431,9 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
             beta_max,
             max_iterations,
             tolerance,
-            most_compliance,
-            most_displacement,
-            most_stress,
+            max_compliance,
+            max_displacement,
+            max_stress,
             conservatism,
             bending_modes,
         },
@@ -572,14 +572,81 @@ mod tests {
         assert_eq!(run(1), (checksum, file, iterations));
     }
 
+    /// Job files name faces by these numbers, so they are part of the format.
+    #[test]
+    fn the_faces_keep_their_numbers() {
+        let areas = |name: &str| {
+            let part = with(2, |cx| read(&fixture(name), cx)).unwrap();
+            let areas = part.faces(30.0).unwrap().areas;
+            areas.iter().map(|area| area.round() as u32).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            areas("geometry/bracket.stl"),
+            [879, 153, 2847, 4800, 3844, 3844, 4800, 3000, 1883, 1883]
+        );
+        assert_eq!(
+            areas("../core/topo-geom/tests/files/bracket.msh"),
+            [3847, 1875, 1875, 3847, 3000, 4800, 4800, 877, 2849, 151]
+        );
+    }
+
+    /// Every entry there is in version 1.0. This text only changes with version 2.0.
+    #[test]
+    fn a_job_file_of_version_1_0_is_read() {
+        let read = |job: &str| serde_json::from_str::<JobFile>(job).unwrap();
+        let all = read(
+            r#"{
+                "file": "part.stl", "angle": 30, "cellSize": 2.5, "material": {"young": 2000, "poisson": 0.3},
+                "symmetry": ["x", "y", "z", "x=y", "x=-y", "y=z", "y=-z", "z=x", "z=-x", "turn-x", "turn-y", "turn-z"],
+                "continuation": {"coarseIterations": 60},
+                "conditions": [
+                    {"type": "fixed", "faces": [8], "components": [true, false, true], "within": {"center": [1, 2, 3], "radius": 6}},
+                    {"type": "force", "faces": [0], "force": [100, 0, 20], "per": "total", "aim": "any"},
+                    {"type": "force", "faces": [0], "force": [1, 0, 2], "per": "area", "aim": {"normal": 1, "angle": 15}},
+                    {"type": "spring", "faces": [3], "stiffness": [1, 0, 3], "per": "area", "within": {"from": [1, 2, 3], "to": [1, 2, 6]}},
+                    {"type": "bolt", "faces": [9], "head": 22, "ends": [true, false], "within": {"from": [1, 2, 3], "to": [1, 2, 6]}},
+                    {"type": "bolt", "faces": [9], "head": null, "ends": [true, true]},
+                    {"type": "output", "faces": [1], "direction": [0, 0, 1], "within": {"center": [1, 2, 3], "radius": 6}},
+                    {"type": "body-force", "force": [0, 0, -7.7e-5]},
+                    {"type": "solid", "faces": [1], "depth": 5, "straight": true, "within": {"center": [1, 2, 3], "radius": 6}},
+                    {"type": "void", "faces": [7], "depth": 5},
+                    {"type": "void", "body": {"kind": "box", "min": [0, 0, 0], "max": [5, 5, 5]}},
+                    {"type": "solid", "body": {"kind": "cylinder", "from": [0, 0, 0], "to": [0, 0, 5], "radius": 2}}
+                ],
+                "parameters": {
+                    "volumeFraction": 0.4, "penalty": 3, "epsilon": 1e-6, "filterRadius": 3.75, "moveLimit": 0.05,
+                    "betaInterval": 10, "betaMax": 128, "maxIterations": 100, "tolerance": 1e-5,
+                    "maxCompliance": 1, "maxDisplacement": 0.1, "maxStress": 50, "conservatism": 1, "bendingModes": true
+                }
+            }"#,
+        );
+        assert!(all.symmetry.iter().all(|name| SYMMETRIES.contains(&name.as_str())));
+        assert!(all.parameters.bending_modes);
+        let least = read(
+            r#"{
+                "file": "part.msh", "angle": 30, "material": {"young": 2000, "poisson": 0.3},
+                "conditions": [{"type": "solid", "faces": [1], "depth": 5}],
+                "parameters": {
+                    "volumeFraction": 0.4, "penalty": 3, "epsilon": 1e-6, "filterRadius": 3.75, "moveLimit": 0.05,
+                    "betaInterval": 10, "betaMax": 128, "maxIterations": 100, "tolerance": 1e-5
+                }
+            }"#,
+        );
+        assert!(least.symmetry.is_empty() && !least.parameters.bending_modes);
+        assert!(matches!(
+            least.conditions[0],
+            Entry::Solid(ZoneEntry::Near { straight: false, .. })
+        ));
+    }
+
     #[test]
     fn a_job_that_cannot_be_meant_is_refused_by_name() {
         let face = refusal("face", |job| job["conditions"][0]["faces"][0] = 99.into());
         assert!(face.contains("no face 99"), "{face}");
         let typo = refusal("typo", |job| job["parameters"]["moveLimits"] = 1.into());
         assert!(typo.contains("moveLimits"), "{typo}");
-        let cell = refusal("cell", |job| job["cell"] = serde_json::Value::Null);
-        assert!(cell.contains("\"cell\""), "{cell}");
+        let cell = refusal("cell", |job| job["cellSize"] = serde_json::Value::Null);
+        assert!(cell.contains("\"cellSize\""), "{cell}");
         let symmetry = refusal("symmetry", |job| job["symmetry"] = serde_json::json!(["w"]));
         assert!(symmetry.contains("\"w\""), "{symmetry}");
     }

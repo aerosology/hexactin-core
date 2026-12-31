@@ -190,7 +190,7 @@ describe.each([
   it('goes on with a mechanism from what its optimizer remembers', async () => {
     const triangles = new Uint32Array([0]);
     const from = part(3);
-    const parameters = { ...from.parameters, mostCompliance: 0.7 };
+    const parameters = { ...from.parameters, maxCompliance: 0.7 };
     const spec = { ...from, parameters, conditions: [...from.conditions, { type: 'output', triangles, direction: [0, 1, 0] } as const] };
     readAtOnce(1);
     const { state, iterations, deformation } = resultOf('optimize', await run(1, spec));
@@ -203,7 +203,7 @@ describe.each([
     expect(resultOf('optimize', await run(2, { ...spec, parameters: { ...parameters, maxIterations: 5 }, from: state }))).toMatchObject({ state: { iterations: 5 } });
   });
 
-  it.each([['mostDisplacement', 'displacement'], ['mostStress', 'stress']] as const)('goes on with a part of limited %s from what its optimizer remembers', async (limit, value) => {
+  it.each([['maxDisplacement', 'displacement'], ['maxStress', 'stress']] as const)('goes on with a part of limited %s from what its optimizer remembers', async (limit, value) => {
     const from = part(3);
     const parameters = { ...from.parameters, [limit]: 0.5 };
     readAtOnce(1);
@@ -300,8 +300,8 @@ describe('a part for an optimizer outside', () => {
     expect(standIn.given.slice(-2)).toEqual([['together', Uint32Array.of(1)], ['together', Uint32Array.of(1)]]);
     for (const [id, beta] of [[2, 1], [3, 4]] as const) {
       const found = resultOf('evaluate', await run(id, { kind: 'evaluate', design, beta }));
-      expect(found.loads).toEqual([{ compliance: beta, change: design.map(() => -0.5) }, { compliance: 2 * beta, change: design.map(() => -1) }]);
-      expect(found.volumeChange).toEqual(design.map(() => 0.1));
+      expect(found.loads).toEqual([{ compliance: beta, complianceDerivative: design.map(() => -0.5) }, { compliance: 2 * beta, complianceDerivative: design.map(() => -1) }]);
+      expect(found.volumeDerivative).toEqual(design.map(() => 0.1));
       expect(found).toMatchObject({ volume: 0.5, solverIterations: 10, threads: 1, density: new Float32Array(NODES).fill(10 * beta) });
       expect(found.density.buffer).toBeInstanceOf(ArrayBuffer);
     }

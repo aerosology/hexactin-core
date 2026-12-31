@@ -131,7 +131,7 @@ test('the bracket as light as possible is the same here and natively', async ({ 
     const opened = (await geometry.run(await topo.bracket('stl'))).result;
     const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
     const part = topo.bracketPart(opened, grid, cellSize, 25);
-    const { state, iterations } = (await engine.run({ ...part, parameters: { ...part.parameters, volumeFraction: 1, mostDisplacement: 0.1, betaInterval: 5 } })).result;
+    const { state, iterations } = (await engine.run({ ...part, parameters: { ...part.parameters, volumeFraction: 1, maxDisplacement: 0.1, betaInterval: 5 } })).result;
     return { design: [...state.design], finished: state.finished, last: iterations.at(-1) };
   }, CELL);
   expect(checksum(seen.design)).toBe(await natively(path('fixtures/jobs/bracket-light.json')));
@@ -146,7 +146,7 @@ test('the bracket as light as safe is the same here and natively, and says where
     const opened = (await geometry.run(await topo.bracket('stl'))).result;
     const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
     const part = topo.bracketPart(opened, grid, cellSize, 25);
-    const { state, iterations } = (await engine.run({ ...part, parameters: { ...part.parameters, volumeFraction: 1, mostStress: 1, betaInterval: 5 } })).result;
+    const { state, iterations } = (await engine.run({ ...part, parameters: { ...part.parameters, volumeFraction: 1, maxStress: 1, betaInterval: 5 } })).result;
     return { design: [...state.design], finished: state.finished, last: iterations.at(-1) };
   }, CELL);
   expect(checksum(seen.design)).toBe(await natively(path('fixtures/jobs/bracket-safe.json')));
@@ -415,7 +415,7 @@ test('half of a flat plate in a single layer has the same design here and native
   const folder = await mkdtemp(join(tmpdir(), 'hexactine-'));
   await writeFile(join(folder, 'plate.stl'), stl);
   await writeFile(join(folder, 'plate.json'), JSON.stringify({
-    file: 'plate.stl', angle: 30, cell: 1, material, parameters, symmetry: ['y'],
+    file: 'plate.stl', angle: 30, cellSize: 1, material, parameters, symmetry: ['y'],
     conditions: [
       { type: 'fixed', faces: [seen.held], components: [true, true, true] },
       { type: 'fixed', faces: seen.flat, components: [false, false, true] },
@@ -526,7 +526,7 @@ test('an optimizer outside gets what the one in the core works with, and each lo
     return {
       cells: [zones.length, design.length], last: iterations.at(-1), compliance: same.loads[0]?.compliance, volume: same.volume, shown: farthest(same.density, density),
       moved: [moved.effects?.length, deformation.effects?.length],
-      pairs: both.loads.map((l, i) => [l.compliance, alone[i]?.compliance ?? NaN, farthest(l.change, alone[i]?.change ?? []) / most(l.change)]),
+      pairs: both.loads.map((l, i) => [l.compliance, alone[i]?.compliance ?? NaN, farthest(l.complianceDerivative, alone[i]?.complianceDerivative ?? []) / most(l.complianceDerivative)]),
       forces, found: found.map((f) => f.symmetry),
     };
   }, CELL);

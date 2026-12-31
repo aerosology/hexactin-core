@@ -137,11 +137,11 @@ pub struct OptimizationParameters {
     pub max_iterations: f64,
     pub tolerance: f64,
     /// For a mechanism only, and needed there.
-    pub most_compliance: Option<f64>,
+    pub max_compliance: Option<f64>,
     /// The part then becomes as light as possible, and nothing in it moves farther than this.
-    pub most_displacement: Option<f64>,
+    pub max_displacement: Option<f64>,
     /// The same with the von Mises stress, except close to supports and loads of a part.
-    pub most_stress: Option<f64>,
+    pub max_stress: Option<f64>,
     /// With forces of uncertain direction only, and needed there.
     pub conservatism: Option<f64>,
     /// For a free mesh only.
@@ -204,9 +204,9 @@ impl OptimizationParameters {
             beta_max: self.beta_max,
             max_iterations: count(self.max_iterations, "number of iterations")?,
             tolerance: self.tolerance,
-            most_compliance: self.most_compliance,
-            most_displacement: self.most_displacement,
-            most_stress: self.most_stress,
+            max_compliance: self.max_compliance,
+            max_displacement: self.max_displacement,
+            max_stress: self.max_stress,
             conservatism: self.conservatism,
             bending_modes: self.bending_modes,
         };

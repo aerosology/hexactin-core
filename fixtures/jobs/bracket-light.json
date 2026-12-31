@@ -1,7 +1,7 @@
 {
   "file": "../geometry/bracket.stl",
   "angle": 30,
-  "cell": 2.5,
+  "cellSize": 2.5,
   "material": {"young": 2000, "poisson": 0.3},
   "conditions": [
     {"type": "fixed", "faces": [8], "components": [true, true, true]},
@@ -13,5 +13,5 @@
     {"type": "solid", "faces": [1], "depth": 5},
     {"type": "void", "faces": [7], "depth": 5}
   ],
-  "parameters": {"volumeFraction": 1, "mostDisplacement": 0.1, "penalty": 3, "epsilon": 1e-06, "filterRadius": 3.75, "moveLimit": 0.05, "betaInterval": 5, "betaMax": 128, "maxIterations": 25, "tolerance": 1e-05}
+  "parameters": {"volumeFraction": 1, "maxDisplacement": 0.1, "penalty": 3, "epsilon": 1e-06, "filterRadius": 3.75, "moveLimit": 0.05, "betaInterval": 5, "betaMax": 128, "maxIterations": 25, "tolerance": 1e-05}
 }

@@ -151,9 +151,9 @@ function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Ap
   p.beta_max = parameters.betaMax;
   p.max_iterations = parameters.maxIterations;
   p.tolerance = parameters.tolerance;
-  p.most_compliance = parameters.mostCompliance;
-  p.most_displacement = parameters.mostDisplacement;
-  p.most_stress = parameters.mostStress;
+  p.max_compliance = parameters.maxCompliance;
+  p.max_displacement = parameters.maxDisplacement;
+  p.max_stress = parameters.maxStress;
   p.conservatism = parameters.conservatism;
   p.bending_modes = parameters.bendingModes ?? false;
   return p;
@@ -596,13 +596,13 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     if (choice) api.set_threads(used);
     const start = performance.now();
     const found = of.job.evaluate(design, beta);
-    const { compliances, compliance_changes: changes, volume, volume_change: volumeChange, solver_iterations: solverIterations } = found;
+    const { compliances, compliance_changes: changes, volume, volume_change: volumeDerivative, solver_iterations: solverIterations } = found;
     found.free();
     const density = copy(densityIn(of.job));
     of.level = shownFrom(density);
     const waited = graphics?.takeWaited();
     tellChoice(performance.now() - start, solverIterations, waited);
-    return { kind: 'evaluate', loads: changes.map((change, i) => ({ compliance: compliances[i] ?? NaN, change })), volume, volumeChange, density, ...meshDensityOf(of.job), solverIterations, threads: used, ...(waited && { graphics: waited }) };
+    return { kind: 'evaluate', loads: changes.map((complianceDerivative, i) => ({ compliance: compliances[i] ?? NaN, complianceDerivative })), volume, volumeDerivative, density, ...meshDensityOf(of.job), solverIterations, threads: used, ...(waited && { graphics: waited }) };
   });
 
   const deform = (id: JobId): RunningJob => analyzed(id, ({ job, loads, level }) => {

@@ -119,7 +119,7 @@ The iteration ends when no design variable changes by more than `tolerance`, or 
 
 ### Minimum volume under a displacement limit
 
-The limit $`u_{\max}`$ (`mostDisplacement`) applies to the largest displacement in the entire part. The maximum is not differentiable where it
+The limit $`u_{\max}`$ (`maxDisplacement`) applies to the largest displacement in the entire part. The maximum is not differentiable where it
 passes from one node to another. The direction of its derivative is therefore taken from a power mean,
 
 ```math
@@ -133,7 +133,7 @@ check is not possible, because less material may move less; such a run can end w
 
 ### Minimum volume under a stress limit
 
-The limit $`\sigma_{\max}`$ (`mostStress`) applies to the von Mises stress $`\sigma`$ of the solid part. Three difficulties distinguish it from a
+The limit $`\sigma_{\max}`$ (`maxStress`) applies to the von Mises stress $`\sigma`$ of the solid part. Three difficulties distinguish it from a
 limit on the displacement.
 
 **Vanishing members.** A member that fades keeps the strain of its surroundings, so the stress of its material does not vanish with it, and the
@@ -166,7 +166,7 @@ more, see [accuracy of the limit](../notes/optimization.md#minimum-volume-under-
 
 The vector $`\mathbf l`$ defines the output as the mean displacement of a face in a given direction. With the adjoint solution
 $`\mathbf K \boldsymbol\lambda = \mathbf l`$, the derivative of the output displacement is
-$`-\boldsymbol\lambda^{\mathsf T} (\partial \mathbf K / \partial \bar\rho_i)\, \mathbf u`$. The limit $`c_{\max}`$ (`mostCompliance`) on the
+$`-\boldsymbol\lambda^{\mathsf T} (\partial \mathbf K / \partial \bar\rho_i)\, \mathbf u`$. The limit $`c_{\max}`$ (`maxCompliance`) on the
 compliance prevents designs that merely yield. Springs at input and output represent the stiffness of the actuator and the resistance of the
 workpiece.
 

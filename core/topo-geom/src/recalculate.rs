@@ -492,9 +492,9 @@ impl Recalculation {
             beta_max: 1.0,
             max_iterations: 1,
             tolerance: 1.0,
-            most_compliance: (!problem.output.is_empty()).then_some(f64::MAX),
-            most_displacement: None,
-            most_stress: None,
+            max_compliance: (!problem.output.is_empty()).then_some(f64::MAX),
+            max_displacement: None,
+            max_stress: None,
             conservatism: (!problem.turning.is_empty()).then_some(0.0),
             bending_modes: true,
         };

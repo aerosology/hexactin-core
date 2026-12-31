@@ -4,8 +4,8 @@
  * README.md describes the order of the messages.
  */
 
-/** Rises with every change that a page or a core written for the number before would not understand. */
-export const INTERFACE = 2;
+/** Rises with every change that a page or a core written for the number before would not understand: not before version 2.0 of the core. */
+export const INTERFACE = 3;
 
 export interface SystemCheckSpec {
   readonly kind: 'system-check';
@@ -22,6 +22,7 @@ export interface SystemCheckResult {
   readonly center: number;
   /** Of the whole solution: equal on every machine. */
   readonly checksum: string;
+  /** Pieces of work done by threads other than the first. */
   readonly helped: number;
 }
 
@@ -187,7 +188,7 @@ export type Condition =
   | { readonly type: 'solid' | 'void'; readonly blocks: readonly Block[] };
 
 export interface OptimizeParameters {
-  /** How much of the material the part keeps; with `mostDisplacement` or `mostStress` it has to be 1. */
+  /** How much of the material the part keeps; with `maxDisplacement` or `maxStress` it has to be 1. */
   readonly volumeFraction: number;
   readonly penalty: number;
   /** Stiffness of the void relative to the material. */
@@ -203,15 +204,15 @@ export interface OptimizeParameters {
   /** Largest change of a cell density at which it counts as converged. */
   readonly tolerance: number;
   /** For mechanisms only: the most compliance, forces times their movement. */
-  readonly mostCompliance?: number;
+  readonly maxCompliance?: number;
   /**
    * The part then becomes as light as possible, and the finished part moves nowhere farther than this length; a run that ends early may
    * still be off. If even the full part moves farther, `bad-input` says by how much; with a `body-force` nothing does, and the part may end
    * beyond the limit, see `Iteration`. Not for mechanisms and forces of uncertain direction.
    */
-  readonly mostDisplacement?: number;
+  readonly maxDisplacement?: number;
   /**
-   * Instead of `mostDisplacement`: the part becomes as light as possible, and the von Mises stress of the finished part comes close to this
+   * Instead of `maxDisplacement`: the part becomes as light as possible, and the von Mises stress of the finished part comes close to this
    * value from below. The place of the highest stress jumps, so single iterations, also the last one, may be some percent above it. In a
    * part it does not count closer than one `filterRadius` to the faces of supports, springs, bolts and forces: at their edges the stress has
    * no value of its own and grows with every smaller cell. Faces that a support holds along their normal only are no such places, and in an
@@ -219,7 +220,7 @@ export interface OptimizeParameters {
    * error. The stress is that of the cells, and `recalculate` may find more, above all at sharp inner corners. Not for mechanisms and forces
    * of uncertain direction.
    */
-  readonly mostStress?: number;
+  readonly maxStress?: number;
   /** With forces of uncertain direction and only there, 0 to 1: weight of the scatter of the compliance beside its mean. */
   readonly conservatism?: number;
   /**
@@ -247,10 +248,10 @@ export interface DesignState {
   readonly beta: number;
   /** Whether the part pushes on heads and nuts of bolts, 1 or 0 for each piece. Found anew when empty. */
   readonly contact?: Uint8Array;
-  /** What the optimizer of a mechanism, with `mostDisplacement`, `mostStress` or a `body-force` remembers, four values per cell. */
+  /** What the optimizer of a mechanism, with `maxDisplacement`, `maxStress` or a `body-force` remembers, four values per cell. */
   readonly asymptotes?: Float64Array;
   /**
-   * With `mostDisplacement`: how many times as far as the design the finished part is taken to move. With `mostStress`: how many times the mean
+   * With `maxDisplacement`: how many times as far as the design the finished part is taken to move. With `maxStress`: how many times the mean
    * stress of the design its highest one is taken to be. 1 when left out.
    */
   readonly finished?: number;
@@ -448,10 +449,10 @@ export interface EvaluateSpec {
 export interface EvaluateResult extends Pick<Iteration, 'solverIterations' | 'threads' | 'graphics'> {
   readonly kind: 'evaluate';
   /** In the order of `loads`. */
-  readonly loads: readonly { readonly compliance: number; readonly change: Float64Array }[];
+  readonly loads: readonly { readonly compliance: number; readonly complianceDerivative: Float64Array }[];
   /** Share of the part that is filled. */
   readonly volume: number;
-  readonly volumeChange: Float64Array;
+  readonly volumeDerivative: Float64Array;
   /** Physical densities at the nodes, as in `OptimizeResult`. */
   readonly density: Float32Array;
   readonly meshDensity?: Float32Array;
@@ -548,18 +549,18 @@ export interface ResumeSpec {
   readonly maxIterations: number;
 }
 
-/** Compliance and volume are those of the design the iteration started with, `change` is at its end. */
+/** Compliance and volume are those of the design the iteration started with, `change` is the largest change of a cell density at its end. */
 export interface Iteration {
   readonly number: number;
   readonly compliance: number;
   /** How far the output of a mechanism moves; several outputs add up. */
   readonly output?: number;
   /**
-   * With `mostDisplacement`: how far the place moves that moves farthest; once β has reached 8, in the finished part, and left out while
+   * With `maxDisplacement`: how far the place moves that moves farthest; once β has reached 8, in the finished part, and left out while
    * that does not carry the load, or the solver gave up on it.
    */
   readonly displacement?: number;
-  /** With `mostStress`: the highest stress where it counts. Before β has reached 8 that of the design, so only an estimate. As for `displacement`. */
+  /** With `maxStress`: the highest stress where it counts. Before β has reached 8 that of the design, so only an estimate. As for `displacement`. */
   readonly stress?: number;
   readonly volume: number;
   readonly change: number;
@@ -601,9 +602,9 @@ export interface Deformation {
   readonly stress: Float32Array;
   /** x, y, z of each node. */
   readonly displacement: Float32Array;
-  /** Of a mechanism: the movement of its output. Older projects lack it. */
+  /** Of a mechanism: the movement of its output. */
   readonly output?: number;
-  /** One per condition of a part, in their order. Examples have none, and neither have older projects. */
+  /** One per condition of a part, in their order. Left out by `optimize`. */
   readonly effects?: readonly Effect[];
 }
 
@@ -739,15 +740,15 @@ export interface RecalculateResult {
   readonly displacement: Float32Array;
   /**
    * With `reach`: 1 for each point of `surface` at most that far from the faces of a support, spring, bolt or force, 0 for the others. With
-   * the `filterRadius` of a run with `mostStress` these are the places at which it did not limit the stress.
+   * the `filterRadius` of a run with `maxStress` these are the places at which it did not limit the stress.
    */
   readonly near?: Uint8Array;
   /** That mesh, whose outside is `surface`, and both values at its nodes, for `save-mesh`. */
   readonly mesh: { readonly cells: FreeMesh; readonly stress: Float32Array; readonly displacement: Float32Array };
   /** The stress all through the result, at the nodes of `grid`; 0 beyond the cells of the grid that the result reaches into. */
-  readonly inGrid: Float32Array;
+  readonly stressInGrid: Float32Array;
   /** The displacement there, x, y, z of each node. */
-  readonly movedInGrid: Float32Array;
+  readonly displacementInGrid: Float32Array;
   readonly values: Recalculated;
   /** With larger cells; `stress` is read off at the same points. Null if only one size of cells follows the surface: then nothing tells how exact the values are. */
   readonly larger: (Recalculated & { readonly stress: Float32Array }) | null;

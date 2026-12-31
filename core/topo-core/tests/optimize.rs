@@ -61,9 +61,9 @@ impl Case {
                 beta_max: 8.0,
                 max_iterations: 18,
                 tolerance: 1e-9,
-                most_compliance: None,
-                most_displacement: None,
-                most_stress: None,
+                max_compliance: None,
+                max_displacement: None,
+                max_stress: None,
                 conservatism: None,
                 bending_modes: false,
             },
@@ -97,7 +97,7 @@ impl Case {
         let mut conditions = if self.part == Part::Mechanism {
             let stiffness = 0.05 * self.young * self.length;
             let force = 4.0 * self.traction * self.length.powi(2);
-            parameters.most_compliance = Some(0.3 * force * force / stiffness);
+            parameters.max_compliance = Some(0.3 * force * force / stiffness);
             let at_start = blocks([0.0, 3.0, 2.0], [0.0, 5.0, 4.0]);
             let mut held = blocks([0.0; 3], [0.0, 1.0, 6.0]);
             held.extend(blocks([0.0, 7.0, 0.0], [0.0, 8.0, 6.0]));
@@ -315,7 +315,7 @@ fn a_rod_moves_its_output_as_computed_by_hand() {
     };
     let parameters = Parameters {
         max_iterations: 1,
-        most_compliance: Some(1.0),
+        max_compliance: Some(1.0),
         ..Case::new().parameters
     };
     let mut job = Optimization::on_grid(&grid, problem, parameters, Some(from)).unwrap();

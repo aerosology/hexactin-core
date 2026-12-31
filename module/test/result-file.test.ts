@@ -239,7 +239,7 @@ describe('what belongs to the result', () => {
       const high = 12.3;
       const end = await pulled(densityOf(grid, (p) => soft(Math.max(high - p[1], 2.5 - from(p, [20, 16.5, 10])))));
       if (end?.type !== 'done' || end.result.kind !== 'recalculate') throw new Error(JSON.stringify(end));
-      const { surface: { points, triangles }, stress, displacement, near, inGrid, movedInGrid, values, larger } = end.result;
+      const { surface: { points, triangles }, stress, displacement, near, stressInGrid, displacementInGrid, values, larger } = end.result;
       expect([triangles.length > 0, stress.length, displacement.length, larger?.stress.length]).toEqual([true, points.length / 3, points.length, points.length / 3]);
       expect(points.filter((_, i) => i % 3 === 1).reduce((a, b) => Math.max(a, b), 0)).toBeCloseTo(high, 1);
       expect(values.cells).toBeGreaterThan(2 * (larger?.cells ?? Infinity) - 1);
@@ -252,15 +252,15 @@ describe('what belongs to the result', () => {
         expect(farFromEnds.length).toBeGreaterThan(10);
         for (const s of farFromEnds) expect(Math.abs((s * area) / 1000 - 1)).toBeLessThan(0.03);
       }
-      expect(inGrid).toHaveLength((grid.cells[0] + 1) * (grid.cells[1] + 1) * (grid.cells[2] + 1));
-      const middle = [...inGrid].filter((_, i) => {
+      expect(stressInGrid).toHaveLength((grid.cells[0] + 1) * (grid.cells[1] + 1) * (grid.cells[2] + 1));
+      const middle = [...stressInGrid].filter((_, i) => {
         const [x, y] = [i % (grid.cells[0] + 1), Math.floor(i / (grid.cells[0] + 1)) % (grid.cells[1] + 1)];
         return Math.abs(grid.origin[0] + x * grid.size[0] - 25) < 6 && grid.origin[1] + y * grid.size[1] < high;
       });
       expect(middle.length).toBeGreaterThan(10);
       for (const s of middle) expect(Math.abs((s * area) / 1000 - 1)).toBeLessThan(0.03);
       const [here, there] = [20, 30].map((x) => Math.round((x - grid.origin[0]) / grid.size[0])) as [number, number];
-      const movedAt = (x: number) => movedInGrid[3 * (x + 2 * (grid.cells[0] + 1) * (grid.cells[1] + 2))] ?? NaN;
+      const movedAt = (x: number) => displacementInGrid[3 * (x + 2 * (grid.cells[0] + 1) * (grid.cells[1] + 2))] ?? NaN;
       const stretch = (movedAt(there) - movedAt(here)) / ((there - here) * grid.size[0]);
       expect(Math.abs((stretch * area * 2000) / 1000 - 1)).toBeLessThan(0.05);
       for (const { effects } of [values, larger ?? values]) {

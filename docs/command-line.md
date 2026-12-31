@@ -64,7 +64,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 {
   "file": "bracket.stl",
   "angle": 30,
-  "cell": 2.5,
+  "cellSize": 2.5,
   "material": { "young": 2000, "poisson": 0.3 },
   "symmetry": ["y"],
   "conditions": [
@@ -82,7 +82,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 |---|---|---|
 | `file` | Yes | File of the part, relative to the job file |
 | `angle` | Yes | Angle between faces in degrees, as in `hexactine faces` |
-| `cell` | For STL files | Edge length of the cubes. A mesh file is computed on its own cells and must not have this entry. |
+| `cellSize` | For STL files | Edge length of the cubes. A mesh file is computed on its own cells and must not have this entry. |
 | `material` | Yes | Young's modulus and Poisson's ratio |
 | `conditions` | Yes | Loads, supports and zones, see [Conditions](#conditions) |
 | `parameters` | Yes | Parameters of the optimization, see [Parameters](#parameters) |
@@ -152,10 +152,10 @@ All of these are required. Further parameters apply to certain problems:
 
 | Parameter | Problem | Meaning |
 |---|---|---|
-| `mostCompliance` | Mechanisms, required; not permitted otherwise | Upper limit of the compliance |
+| `maxCompliance` | Mechanisms, required; not permitted otherwise | Upper limit of the compliance |
 | `conservatism` | Forces of uncertain direction, required | Weight of the scatter of the compliance, 0 to 1 |
-| `mostDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. |
-| `mostStress` | Minimum weight, optional, instead of `mostDisplacement` | Makes the part as light as possible with a von Mises stress of at most this value. The stress is not limited within one `filterRadius` of supports and loads; supports that hold a face only along its normal are not excepted. Single iterations can exceed the value by some percent. The same restrictions apply. |
+| `maxDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. |
+| `maxStress` | Minimum weight, optional, instead of `maxDisplacement` | Makes the part as light as possible with a von Mises stress of at most this value. The stress is not limited within one `filterRadius` of supports and loads; supports that hold a face only along its normal are not excepted. Single iterations can exceed the value by some percent. The same restrictions apply. |
 | `bendingModes` | Mesh files, optional | `true` improves the bending of hexahedra, so thin walls need fewer cells, see [Incompatible modes](architecture/cells.md#incompatible-modes) |
 
 ### Symmetry
@@ -232,6 +232,20 @@ The following functions are only available in the module for the browser:
   cell where material lies at its boundary. A recalculation uses the trimmed shape.
 
 Stress and displacement from the command line equal those of the module for the browser.
+
+## Versions
+
+A job file that works with one version 1.x also works with every later one. A change that breaks this requires version 2.0.
+
+| Stays the same in all versions 1.x | Can change |
+|---|---|
+| Names, meaning and units in the job file, and the effect of leaving out an optional entry | Computed values, when an error is corrected or a method improved. Results are only identical bit for bit within one version. |
+| Numbers of the faces for the same file and angle | The mesh that `hexactine mesh` creates. The numbers of its faces belong to the file it has written. |
+| The commands `faces`, `optimize` and `mesh` with their options, and success or failure as exit code | The commands `check` and `run`, and all printed text |
+| Formats of the written files, and the names `density`, `von Mises stress` and `displacement` in VTK files | Additional values in VTK files |
+
+New entries, conditions and options can be added in any version; an older version refuses a job file that uses them. Input that contradicts this
+description can be refused later even if it is accepted today.
 
 ## Tests and reference cases
 

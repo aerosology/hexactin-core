@@ -19,9 +19,9 @@ const PARAMETERS: Parameters = Parameters {
     beta_max: 8.0,
     max_iterations: 14,
     tolerance: 1e-9,
-    most_compliance: None,
-    most_displacement: None,
-    most_stress: None,
+    max_compliance: None,
+    max_displacement: None,
+    max_stress: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -273,7 +273,7 @@ fn a_share_of_a_mechanism_agrees_with_the_whole() {
         }
     }
     let parameters = Parameters {
-        most_compliance: Some(3.0),
+        max_compliance: Some(3.0),
         ..PARAMETERS
     };
     let chosen = [image(Turn::mirror(0), Loads::Kept), image(diagonal(), Loads::Reversed)];

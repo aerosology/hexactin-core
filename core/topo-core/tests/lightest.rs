@@ -18,9 +18,9 @@ const PARAMETERS: Parameters = Parameters {
     beta_max: 128.0,
     max_iterations: 200,
     tolerance: 1e-9,
-    most_compliance: None,
-    most_displacement: Some(MOST),
-    most_stress: None,
+    max_compliance: None,
+    max_displacement: Some(MOST),
+    max_stress: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -101,7 +101,7 @@ fn the_limit_is_met_with_no_more_material_than_the_stiffest_part_needs() {
             let (grid, problem) = beam(n, unit, force);
             let parameters = Parameters {
                 filter_radius: unit * PARAMETERS.filter_radius,
-                most_displacement: Some(unit * MOST),
+                max_displacement: Some(unit * MOST),
                 ..PARAMETERS
             };
             let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
@@ -125,7 +125,7 @@ fn the_limit_is_met_with_no_more_material_than_the_stiffest_part_needs() {
         let (grid, problem) = beam(16, 1.0, 1.0);
         let parameters = Parameters {
             volume_fraction: volume,
-            most_displacement: None,
+            max_displacement: None,
             ..PARAMETERS
         };
         let mut stiffest = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
@@ -249,7 +249,7 @@ fn a_free_mesh_keeps_the_limit() {
     with(4, |cx| {
         let full = Parameters {
             max_iterations: 1,
-            most_displacement: None,
+            max_displacement: None,
             ..PARAMETERS
         };
         let mut job = Optimization::on_mesh(&mesh, problem.clone(), full, None).unwrap();
@@ -257,7 +257,7 @@ fn a_free_mesh_keeps_the_limit() {
         let most = 3.0 * farthest(&mut job, cx);
         let parameters = Parameters {
             filter_radius: 0.15,
-            most_displacement: Some(most),
+            max_displacement: Some(most),
             ..PARAMETERS
         };
         let mut job = Optimization::on_mesh(&mesh, problem, parameters, None).unwrap();
@@ -272,7 +272,7 @@ fn what_cannot_be_is_refused() {
     let refusal = |most: f64, change: &dyn Fn(&mut Problem, &mut Parameters)| {
         let (grid, mut problem) = beam(8, 1.0, 1.0);
         let mut parameters = Parameters {
-            most_displacement: Some(most),
+            max_displacement: Some(most),
             ..PARAMETERS
         };
         change(&mut problem, &mut parameters);
@@ -286,7 +286,7 @@ fn what_cannot_be_is_refused() {
     says(&refusal(0.0, &|_, _| ()), "limit of the displacement");
     let mechanism = |problem: &mut Problem, parameters: &mut Parameters| {
         problem.output = problem.load.clone();
-        parameters.most_compliance = Some(1.0);
+        parameters.max_compliance = Some(1.0);
     };
     says(&refusal(MOST, &mechanism), "a mechanism has to move");
     let turning = |problem: &mut Problem, parameters: &mut Parameters| {

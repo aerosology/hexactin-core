@@ -24,9 +24,9 @@ const PARAMETERS: Parameters = Parameters {
     beta_max: 1.0,
     max_iterations: 1,
     tolerance: 1e-9,
-    most_compliance: None,
-    most_displacement: None,
-    most_stress: None,
+    max_compliance: None,
+    max_displacement: None,
+    max_stress: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -144,7 +144,7 @@ fn finished(on: On, size: f64, between: Between) -> Option<[Vec<f64>; 3]> {
     };
     let (problem, mesh) = (problem(size, between), mesh(size));
     let parameters = Parameters {
-        most_compliance: (between == Between::OutputBar).then_some(1e9),
+        max_compliance: (between == Between::OutputBar).then_some(1e9),
         ..PARAMETERS
     };
     let along = |solid: &Solid| solid.displacement.iter().copied().step_by(3).collect::<Vec<f64>>();

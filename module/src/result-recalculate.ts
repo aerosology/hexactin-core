@@ -23,8 +23,8 @@ function resultOf(values: Values): RecalculateResult {
       stress: values.stress_at_nodes(),
       displacement: values.moved_at_nodes(),
     },
-    inGrid: values.in_grid(),
-    movedInGrid: values.moved_in_grid(),
+    stressInGrid: values.in_grid(),
+    displacementInGrid: values.moved_in_grid(),
     values: { cellSize: values.size(), cells: values.cells(), effects: effectsOf(values.effects()) },
     larger: cellSize && cells && stress && effects ? { cellSize, cells, stress, effects: effectsOf(effects) } : null,
   };

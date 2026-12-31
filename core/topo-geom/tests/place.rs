@@ -1513,9 +1513,9 @@ fn a_single_layer_between_held_faces_does_not_move_along_z() {
             beta_max: 1.0,
             max_iterations: 1,
             tolerance: 1e-5,
-            most_compliance: None,
-            most_displacement: None,
-            most_stress: None,
+            max_compliance: None,
+            max_displacement: None,
+            max_stress: None,
             conservatism: None,
             bending_modes: false,
         };
