@@ -181,6 +181,7 @@ The method is described in [Body-fitted meshes](architecture/cells.md#body-fitte
 The following functions are only available in the module for the browser:
 
 - Reading and writing of STEP files
+- Rotation of a part in steps of 90° when it is opened
 - Trimming of the result exactly at the original surface of the part. The surface from the command line can extend beyond the part by up to one
   cell where material lies at its boundary.
 - Stress and deformation of the result
