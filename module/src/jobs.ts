@@ -341,18 +341,24 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
   }
 
-  function openFile(id: JobId, { name, bytes, angle, repair = false }: JobSpec<'open-file'>): RunningJob | Promise<RunningJob> {
-    return isStep(bytes) ? openStep(id, bytes, angle, repair) : opening(new api.OpenFileJob(id, name, new Uint8Array(bytes)), angle, repair, 0);
+  function openFile(id: JobId, spec: JobSpec<'open-file'>): RunningJob | Promise<RunningJob> {
+    return isStep(spec.bytes) ? openStep(id, spec) : opening(new api.OpenFileJob(id, spec.name, new Uint8Array(spec.bytes)), spec, 0);
   }
 
-  async function openStep(id: JobId, bytes: ArrayBuffer, angle: number, repair: boolean): Promise<RunningJob> {
+  async function openStep(id: JobId, spec: JobSpec<'open-file'>): Promise<RunningJob> {
     // The kernel is not kept: its memory cannot shrink.
-    const { points, triangles, faces, lostBodies } = readStep(await loadKernel(), bytes);
-    return opening(api.OpenFileJob.from_step(id, points, triangles, faces), angle, repair, lostBodies);
+    const { points, triangles, faces, lostBodies } = readStep(await loadKernel(), spec.bytes);
+    return opening(api.OpenFileJob.from_step(id, points, triangles, faces), spec, lostBodies);
   }
 
-  function opening(job: InstanceType<Api['OpenFileJob']>, angle: number, repair: boolean, lostBodies: number): RunningJob {
+  function opening(job: InstanceType<Api['OpenFileJob']>, { angle, repair = false, turn }: JobSpec<'open-file'>, lostBodies: number): RunningJob {
     if (repair) job.mend();
+    try {
+      if (turn) job.turn(...turn);
+    } catch (e) {
+      job.free();
+      throw e;
+    }
     return {
       step: () => job.step(),
       progress: () => ({ fraction: job.fraction() }),

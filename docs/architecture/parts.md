@@ -22,6 +22,10 @@ oriented inconsistently. Cut cells and body-fitted meshes require a closed surfa
 along one side only, joins nearly coincident points of open edges, fills holes with a surface of minimal area and separates bodies that touch
 along an edge. Every change is reported. Defects without a unique solution, such as self-intersections, remain.
 
+**Orientation.** The import can rotate the part about the origin in steps of 90°, for example so that a direction of gravity or the layer of a plane
+problem fits the part. Such a rotation only exchanges coordinates and their signs. It therefore causes no rounding error, and triangles, faces and cells
+keep their numbers.
+
 ## Face detection
 
 Loads and supports refer to faces, but an STL file contains only triangles. Adjacent triangles are assigned to the same face if the angle between
