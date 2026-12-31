@@ -50,9 +50,14 @@ impl OpenFileJob {
         Ok(Self { id, job })
     }
 
-    /// Comes before the first step.
+    /// Comes before the first step, as `turn` does.
     pub fn mend(&mut self) {
         self.job.mend();
+    }
+
+    /// As in `OpenFileSpec`.
+    pub fn turn(&mut self, x: f64, y: f64, z: f64) -> Result<(), Failure> {
+        Ok(self.job.turn([x, y, z])?)
     }
 
     pub fn step(&mut self) -> Result<bool, Failure> {

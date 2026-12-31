@@ -26,6 +26,7 @@ pub use mesh::write::{AtNodes, msh, vtu};
 use scan::{bad, find, starts_with};
 use topo_core::discretization::Mesh;
 use topo_core::job::{Context, Job, JobError, Status};
+use vector::{bounds, cross, dot};
 use weld::Welder;
 
 /// Triangles with shared points, counterclockwise as seen from outside.
@@ -177,6 +178,8 @@ pub struct OpenFile {
     fraction: f64,
     cad_faces: Option<Vec<u32>>,
     mends: bool,
+    /// For x, y and z the axis of the file that points there, from 0, and whether it does so backward.
+    turn: Option<[(usize, bool); 3]>,
     part: Option<Part>,
 }
 
@@ -199,6 +202,7 @@ impl OpenFile {
             fraction: 0.0,
             cad_faces: None,
             mends: false,
+            turn: None,
             part: None,
         })
     }
@@ -226,6 +230,7 @@ impl OpenFile {
             fraction: 0.5,
             cad_faces: None,
             mends: false,
+            turn: None,
             part: None,
         })
     }
@@ -233,6 +238,22 @@ impl OpenFile {
     /// Mends the surface where that has a clear answer. The surface of a mesh stays: it belongs to the cells.
     pub fn mend(&mut self) {
         self.mends = true;
+    }
+
+    /// Turns the part about the origin once it is read: `axes` says for x, y and z which axis of the file points there,
+    /// 1 to 3, negative for its opposite. Neither rounds a coordinate nor changes the number of a triangle, face or cell.
+    pub fn turn(&mut self, axes: [f64; 3]) -> Result<(), JobError> {
+        let from = axes.map(|axis| (0..3).find(|&d| axis.abs() == (d + 1) as f64));
+        let [Some(x), Some(y), Some(z)] = from else {
+            return bad("a turn names the axes 1 to 3 of the file");
+        };
+        let row = |d: usize, axis: f64| std::array::from_fn(|k| if k == d { axis.signum() } else { 0.0 });
+        // 0 with an axis named twice, -1 for a mirror image.
+        if dot(cross(row(x, axes[0]), row(y, axes[1])), row(z, axes[2])) != 1.0 {
+            return bad("a turn needs each axis once and must not mirror the part");
+        }
+        self.turn = Some([(x, axes[0] < 0.0), (y, axes[1] < 0.0), (z, axes[2] < 0.0)]);
+        Ok(())
     }
 
     pub fn fraction(&self) -> f64 {
@@ -333,7 +354,7 @@ impl Job for OpenFile {
                 self.fraction = 0.8;
                 Stage::Surface(Format::Step, surface, dropped, None)
             }
-            Stage::Surface(format, mut surface, dropped, volume) => {
+            Stage::Surface(format, mut surface, dropped, mut volume) => {
                 let sides = volume.as_ref().map(|v| v.side_of_triangle.as_slice());
                 let mut faces = self.cad_faces.take().unwrap_or_default();
                 let doubled = if self.mends && volume.is_none() {
@@ -351,6 +372,15 @@ impl Job for OpenFile {
                 }
                 if format == Format::Step {
                     report.unit = Unit::Millimeter;
+                }
+                if let Some(turn) = self.turn {
+                    // Adding 0 leaves no -0.
+                    let turned = |p: &[f64; 3]| turn.map(|(d, back)| if back { -p[d] + 0.0 } else { p[d] });
+                    let mesh = volume.iter_mut().flat_map(|v| &mut v.mesh.points);
+                    for point in surface.points.iter_mut().chain(mesh) {
+                        *point = turned(point);
+                    }
+                    (report.min, report.max) = bounds(&surface.points);
                 }
                 self.part = Some(Part {
                     format,

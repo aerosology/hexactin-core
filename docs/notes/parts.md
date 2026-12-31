@@ -15,6 +15,11 @@ cell and a half stay whole up to there and break from 0.7 on. Only a thin part i
 2 million the values reach three cells beyond the part, so that a page that computes on it can sample them on a grid of larger cells. Nodes away from
 the part take memory only for the value that is shown.
 
+## Turning a part
+
+`turn` of the job `open-file` (`OpenFile::turn`) swaps coordinates and signs as the last step of reading, after check and repair. So nothing in them can
+decide differently for a turned part, and a page may keep its choice of triangles. The points of a mesh turn along.
+
 ## Repairing a surface
 
 **Repairing a surface** (`repair.rs`, `repair` of the job `open-file`) happens only when the page asks for it, and says what it changed. It works on triangles
