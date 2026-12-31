@@ -200,7 +200,7 @@ fn nodes(layout: &Layout) -> impl Iterator<Item = (usize, usize)> + '_ {
     })
 }
 
-fn corners(cells: [usize; 3], cell: usize) -> [usize; 8] {
+pub fn corners(cells: [usize; 3], cell: usize) -> [usize; 8] {
     let [i, j, k] = place(cells, cell);
     std::array::from_fn(|c| number(cells.map(|n| n + 1), [i + (c & 1), j + (c >> 1 & 1), k + (c >> 2)]))
 }

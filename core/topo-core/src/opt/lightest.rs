@@ -105,7 +105,9 @@ impl Lightest {
             let counting = on.cells_beside(&spared)?;
             let less = SPARED * SPARED;
             weights = try_collect(counting.iter().map(|counts| if *counts { 1.0 } else { less }))?;
-            if !counting.contains(&true) {
+            // Cells beside the part are void as well.
+            let mut counting = counting.iter().zip(&problem.zones);
+            if !counting.any(|(counts, zone)| *counts && *zone != Zone::Void) {
                 return bad("no place is left whose stress counts: spare less around supports and loads");
             }
         }
@@ -423,7 +425,9 @@ mod tests {
         for mut job in jobs.map(Result::unwrap) {
             let slope: f64 = at(&mut job, 0.0).1.iter().zip(&direction).map(|(a, b)| a * b).sum();
             let difference = (at(&mut job, 5e-4).0 - at(&mut job, -5e-4).0) / 1e-3;
-            assert!((slope / difference - 1.0).abs() < 2e-5, "{slope} {difference}");
+            // The solver is less exact for the stress.
+            let close = job.parameters.most_stress.map_or(1e-5, |_| 2e-5);
+            assert!((slope / difference - 1.0).abs() < close, "{slope} {difference}");
         }
     }
 }

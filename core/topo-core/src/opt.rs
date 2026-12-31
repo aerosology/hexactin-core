@@ -9,7 +9,7 @@ mod weight;
 
 use crate::accelerator::Accelerator;
 use crate::discretization::{Discretization, Grid, Mesh, Volumes};
-use crate::grid::{Cubes, nodes_of, shares_of_cells};
+use crate::grid::{Cubes, corners, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, room_for, try_collect, try_vec};
 use crate::mesh::{self, Folded, Free};
 use crate::problem::{Parameters, Problem, Zone};
@@ -369,6 +369,9 @@ impl Optimization {
             if *share == 0.0 {
                 *zone = Zone::Void;
             }
+        }
+        if parameters.most_stress.is_some() {
+            spare_slivers(&mut problem, grid, inside)?;
         }
         problem.check(grid.cell_count(), grid.node_count())?;
         check_solid(&problem.zones, |cell| part[cell], &parameters)?;
@@ -956,6 +959,24 @@ impl Optimization {
             contact: next,
         })
     }
+}
+
+/// The strain where less than half of each eighth of a cell at a node lies in the part says nothing about the stress: it
+/// grows without a limit as the sliver gets thinner.
+fn spare_slivers(problem: &mut Problem, grid: &Grid, inside: &[[f32; 8]]) -> Result<(), JobError> {
+    let mut filled = try_vec(false, grid.node_count())?;
+    for (cell, eighths) in inside.iter().enumerate() {
+        for (node, share) in corners(grid.cells, cell).into_iter().zip(eighths) {
+            filled[node] |= *share >= 0.5;
+        }
+    }
+    if problem.spared.is_empty() {
+        problem.spared = try_vec(false, grid.node_count())?;
+    }
+    for (spared, filled) in problem.spared.iter_mut().zip(filled) {
+        *spared |= !filled;
+    }
+    Ok(())
 }
 
 /// Refuses solid zones that alone need more than the volume allowed. `share` is the volume of a cell.

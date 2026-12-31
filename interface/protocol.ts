@@ -211,10 +211,13 @@ export interface OptimizeParameters {
    */
   readonly mostDisplacement?: number;
   /**
-   * Instead of `mostDisplacement`: the part becomes as light as possible, and the von Mises stress of the finished part is at most this. Not
-   * closer than one `filterRadius` to the faces of supports, springs, bolts and forces: at their edges it has no value of its own and grows
-   * with every smaller cell. If even the full part has more, the run ends with nearly all of the material and without an error. The stress is
-   * that of the cells, and `recalculate` may find more, above all at sharp inner corners. Not for mechanisms and forces of uncertain direction.
+   * Instead of `mostDisplacement`: the part becomes as light as possible, and the von Mises stress of the finished part comes close to this
+   * value from below. The place of the highest stress jumps, so single iterations, also the last one, may be some percent above it. In a
+   * part it does not count closer than one `filterRadius` to the faces of supports, springs, bolts and forces: at their edges the stress has
+   * no value of its own and grows with every smaller cell. Faces that a support holds along their normal only are no such places, and in an
+   * example of blocks it counts everywhere. If even the full part has more, the run ends with nearly all of the material and without an
+   * error. The stress is that of the cells, and `recalculate` may find more, above all at sharp inner corners. Not for mechanisms and forces
+   * of uncertain direction.
    */
   readonly mostStress?: number;
   /** With forces of uncertain direction and only there, 0 to 1: weight of the scatter of the compliance beside its mean. */
@@ -556,7 +559,7 @@ export interface Iteration {
    * that does not carry the load, or the solver gave up on it.
    */
   readonly displacement?: number;
-  /** With `mostStress`: the highest stress that is limited. As for `displacement`. */
+  /** With `mostStress`: the highest stress where it counts. Before β has reached 8 that of the design, so only an estimate. As for `displacement`. */
   readonly stress?: number;
   readonly volume: number;
   readonly change: number;

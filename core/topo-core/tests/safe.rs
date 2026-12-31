@@ -107,7 +107,7 @@ fn highest(job: &mut Optimization, spared: &[bool], cx: &Context<'_>) -> f64 {
 
 /// With any unit, force and size of the cells. The stress still changes a little from one iteration to the next.
 #[test]
-fn the_stress_reaches_its_limit_and_no_more() {
+fn the_stress_comes_close_to_its_limit() {
     let run = |n: usize, unit: f64, force: f64, max_iterations| {
         with(4, |cx| {
             let (grid, problem) = beam(n, unit, force);
@@ -250,6 +250,36 @@ fn the_weight_of_the_part_counts() {
             "{without:?} {with:?}"
         );
     });
+}
+
+/// Of a part whose surface cuts the grid
+#[test]
+fn slivers_of_cells_and_what_lies_beside_the_part_do_not_count() {
+    let (grid, problem) = beam(16, 1.0, 1.0);
+    let row = |cell| place(grid.cells, cell)[1];
+    let run = |topmost: f32, problem: &Problem| {
+        let shares = |cell| [if row(cell) == 15 { topmost } else { 1.0 }; 8];
+        let inside: Vec<[f32; 8]> = (0..grid.cell_count()).map(shares).collect();
+        let parameters = Parameters {
+            move_limit: 1e-4,
+            beta_interval: 1,
+            max_iterations: 3,
+            ..PARAMETERS
+        };
+        Optimization::on_cut_grid(&grid, &inside, problem.clone(), parameters, None)
+            .map(|mut job| with(2, |cx| go(&mut job, cx)[2].stress.unwrap()))
+    };
+    let without = run(0.0, &problem).unwrap();
+    for sliver in [1e-3, 0.02] {
+        let stress = run(sliver, &problem).unwrap();
+        assert!((stress / without - 1.0).abs() < 0.03, "{sliver}: {stress} {without}");
+    }
+    let mut problem = problem;
+    for (node, spared) in problem.spared.iter_mut().enumerate() {
+        *spared = place(grid.cells.map(|c| c + 1), node)[1] < 16;
+    }
+    let refused = run(0.0, &problem).unwrap_err().to_string();
+    assert!(refused.contains("no place is left"), "{refused}");
 }
 
 #[test]

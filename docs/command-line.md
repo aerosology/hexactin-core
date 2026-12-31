@@ -149,7 +149,7 @@ All of these are required. Further parameters apply to certain problems:
 | `mostCompliance` | Mechanisms, required; not permitted otherwise | Upper limit of the compliance |
 | `conservatism` | Forces of uncertain direction, required | Weight of the scatter of the compliance, 0 to 1 |
 | `mostDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. |
-| `mostStress` | Minimum weight, optional, instead of `mostDisplacement` | Makes the part as light as possible while the von Mises stress stays below this value, except within one `filterRadius` of supports and loads. The same restrictions apply. |
+| `mostStress` | Minimum weight, optional, instead of `mostDisplacement` | Makes the part as light as possible with a von Mises stress of at most this value. The stress is not limited within one `filterRadius` of supports and loads; supports that hold a face only along its normal are not excepted. Single iterations can exceed the value by some percent. The same restrictions apply. |
 | `bendingModes` | Mesh files, optional | `true` improves the bending of hexahedra, so thin walls need fewer cells, see [Incompatible modes](architecture/cells.md#incompatible-modes) |
 
 ### Symmetry
