@@ -186,10 +186,19 @@ and the pull by 100².*
 | Weight of the design | 10.4 N, 0.3 % of the pull | 10.4 MN, 30 % of the pull |
 | Optimal design with gravity | Straight bar | Arm braced against the wall |
 
-Without gravity a straight bar in the line of the pull is optimal, because it is only stretched. Its weight also bends it. In the small arm this
-bending is negligible, and gravity does not change the design. In the large arm the optimization uses part of the material for a brace that supports
-the arm from below. Under the pull and its own weight, the compliance of the braced arm is about half that of a straight bar with the same amount
-of material.
+Without gravity a straight bar in the line of the pull is optimal, because it is only stretched. Its weight also bends it, at any size. The figure
+shows the undeformed designs. For the straight bar, beam theory gives:
+
+| Straight bar | 0.6 m long | 60 m long |
+|---|---|---|
+| Stretch due to the pull | 0.04 mm | 4.4 mm |
+| Deflection of the free end due to the weight | 0.009 mm | 88 mm |
+| Stress due to the pull | 16 N/mm² | 16 N/mm² |
+| Largest bending stress due to the weight | 0.9 N/mm² | 92 N/mm² |
+
+In the small arm the bending is so small that a brace would cost more stiffness against the pull than it gains against the weight, and gravity
+does not change the design. In the large arm the optimization uses part of the material for a brace that supports the arm from below. Under the
+pull and its own weight, the compliance of the braced arm is about half that of a straight bar with the same amount of material.
 
 **Sensitivities.** Since the load depends on the design, the derivative of the compliance has a second term:
 
