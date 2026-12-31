@@ -94,9 +94,24 @@ These differences affect computing time and memory, but the result only within t
 | Supports for single components, elastic supports, [bolts](optimization.md#unilateral-contact) | No, all components are held | Yes |
 | [Body-fitted meshing, incompatible modes](cells.md) | No | Yes |
 | [Stress analysis of the solid part, export for CAD](results.md) | No, output of the densities | Yes |
-| Body forces, such as weight | Yes | No |
+| Body forces | Yes, constant per volume and independent of the density | No |
 | Changes to the formulation, such as other elements or material laws | In a few lines, since the equations are written in weak form | Requires changes to the source code |
 | Computation on a cluster | Yes | No |
+
+**Weak form.** The strong form of the equilibrium equations requires the forces to balance at every point of the part. The weak form requires
+instead that, for every admissible virtual displacement $`\mathbf v`$, the work of the internal stresses equals the work of the loads:
+
+```math
+\int_\Omega \boldsymbol\sigma(\mathbf u) : \boldsymbol\varepsilon(\mathbf v)\; \mathrm d\Omega = \int_\Omega \mathbf b \cdot \mathbf v\; \mathrm d\Omega + \int_{\Gamma} \mathbf t \cdot \mathbf v\; \mathrm d\Gamma ,
+```
+
+with the stress $`\boldsymbol\sigma`$, the strain $`\boldsymbol\varepsilon`$, the body force $`\mathbf b`$ and the surface traction $`\mathbf t`$.
+Both forms are equivalent for smooth solutions. The weak form also holds where the material properties jump, and it can be summed cell by cell,
+which is the basis of the finite element method. In FEniTop this equation appears almost literally in the source code, and FEniCSx generates the
+element matrices from it. The core solves the same equation without body forces, with element matrices programmed by hand.
+
+**Self-weight.** The body force of FEniTop does not change with the density: void is loaded like solid material. It therefore does not represent
+the weight of the optimized part, which would require a load proportional to the density and an additional term in the sensitivities.
 
 FEniTop is therefore the better choice for research into new formulations and for models that require a cluster. The core is intended for parts
 from CAD that are optimized on a single computer or in the browser.
