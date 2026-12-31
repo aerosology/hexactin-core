@@ -55,7 +55,7 @@ The core for the browser.
 | `result-mesh.ts` | `cutResult` cuts the surface of a result with the part (Manifold); `stlOf`. |
 | `pockets.ts` | The way out behind a head inside of its hole: as a body to cut with (`pocketIn`, `pocketInStep`), and the density beside it (`upToPockets`). |
 | `result-tidy.ts` | `tidy` keeps a surface closed when points fall together in a file. |
-| `result-recalculate.ts` | `createRecalculation`: the job that computes a result once more. |
+| `result-recalculate.ts` | `createRecalculation`: the job that recalculates a result. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
 | `step-save.ts` | `brepOf` and `solidOf`: a result as a body for STEP. |
 | `effects.ts` | `effectsOf` unpacks what each condition does. |
@@ -123,7 +123,7 @@ Parts, their files and conditions.
 | `lib.rs` | `OpenFile`, the job that reads a part; `Part`, `Surface`, `Faces`, `Report`. |
 | `run.rs` | `Run`: a part with its conditions, from the grid to the densities; `PartInGrid`, `OnMesh`. |
 | `run/refined.rs` | From large cubes to small ones, for mesh continuation. |
-| `recalculate.rs` | `Recalculation`: a result once more, on two meshes along its surface. |
+| `recalculate.rs` | `Recalculation`: analyzes a result again, on two meshes along its surface. |
 | `recalculate/bolted.rs` | `Bolted`: finds the holes of a bolt on the mesh of a result. |
 | `surface.rs` | `examine` a surface; `Links` between its triangles, from which the faces come. |
 | `repair.rs` | `repair` a surface. |
@@ -156,7 +156,7 @@ Parts, their files and conditions.
 | `place/thin.rs` | `thin`: walls with fewer than three cells. |
 | `place/groups.rs` | `Groups`: which cells hang together. |
 | `place/cubes.rs` | `cubes`: the cells of a part as a mesh. |
-| `place/sampling.rs` | `Sampling`: the density of a mesh read off on a grid. |
+| `place/sampling.rs` | `Sampling`: the density of a mesh, sampled on a grid. |
 | `place/shape.rs` | `Shape`: the surface as the computations need it. |
 | `place/tree.rs` | `Tree`: boxes around triangles, for searching. |
 | `fitted/mod.rs` | `body_fitted`, `flat_fitted`, `closely_fitted`: hexahedra along the surface; `is_nearly_mirrored` for a result. |

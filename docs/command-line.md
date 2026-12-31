@@ -37,10 +37,11 @@ bit for bit on every number of threads, and the same design as in the browser.
   `cell`.
 - No unit is assumed: force, material and stiffness have to fit the length of the file. With millimeters and newtons, stiffness is in N/mm².
 - `symmetry` may be left out. It keeps the design symmetric: `x`, `y`, `z`, `x=y`, `x=-y`, `y=z`, `y=-z`, `z=x`, `z=-x`, `turn-x`, `turn-y`, `turn-z`.
-  A mesh file has to fall onto itself.
+  A mesh file has to be symmetric itself.
 - `"continuation": { "coarseIterations": 60 }` may be left out. So many iterations are then computed with cubes twice as large, which is faster and
   changes the result a little; see [Mesh continuation](architecture/cells.md#mesh-continuation).
-- `"mostDisplacement": 0.5` among the parameters makes the part as light as possible, while nothing in it moves farther than this length. `volumeFraction`
+- `"mostDisplacement": 0.5` among the parameters makes the part as light as possible, while no point of it is displaced by more than this length.
+  `volumeFraction`
   then has to be 1. See "As light as possible" in [the notes](notes/optimization.md#goals).
 - Every other parameter is needed, except `mostCompliance` for a mechanism and `conservatism` for forces of uncertain direction, which are needed there and
   only there. What they mean is in `OptimizeParameters` in [interface/protocol.ts](../interface/protocol.ts).
@@ -67,11 +68,13 @@ there, and the room for them up to the end of the hole stays empty.
 [fixtures/jobs/](../fixtures/jobs) has six complete jobs.
 
 **What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold),
-computes stress and deformation, and calculates a result once more on a mesh along its surface. The surface from the command line may reach up to one cell beyond the part where material lies at its sides.
+computes stress and deformation, and recalculates a result on a mesh that follows its surface. The surface from the command line may reach up to one
+cell beyond the part where material lies at its sides.
 
 ## `hexactine mesh <file> <size> <result.msh|result.vtu>`
 
-Writes hexahedra of about this size that follow the faces of a part, for Gmsh (2.2) or ParaView as the ending of the result says, and prints how well they fit. Parts it cannot mesh are refused with the reason, see
+Writes hexahedra of about this size that follow the faces of a part, for Gmsh (2.2) or ParaView as the ending of the result says, and prints how well
+they fit. Parts it cannot mesh are refused with the reason, see
 ["Hexahedra along the surface"](notes/cells.md#hexahedra-along-the-surface). `--layer` makes a single layer of cells
 in a flat part, for a plane problem. `--angle` is that between faces, 30 if left out. Use `hexactine faces` on the result for the numbers of its faces, and
 `"bendingModes": true` in the job for thin walls.

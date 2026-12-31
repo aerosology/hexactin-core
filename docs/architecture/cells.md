@@ -51,20 +51,21 @@ generated. The generator chooses a procedure by the shape of the part:
 | Flat parts of constant thickness | Quadrilateral mesh of the outline, extruded in layers |
 | All others | Cubes in the interior, joined to the surface by an adapted layer of hexahedra |
 
-For flat parts the quadrilaterals follow a cross field that is aligned with the outline [[2]](#references). A parametrization with integer jumps
-[[3]](#references) turns the field into rows of cells with few irregular nodes.
+For flat parts the outline is first triangulated [[2]](#references) [[3]](#references). On the triangles a cross field is computed that is aligned
+with the outline [[4]](#references); it gives the directions of the cell sides. A parametrization with integer jumps [[5]](#references) turns the
+field into rows of cells with few irregular nodes.
 
-In the general procedure the points of the layer are projected onto the faces of the part and smoothed until the cells are well shaped. Regular
-cells far from the surface stay unchanged. Faces narrower than about 0.6 cells, such as small chamfers, are omitted. A mesh is refused if its
-volume deviates by more than 3 % from that of the part, if it misses a face, if more than 1 % of its sides are farther than half a cell from the
-surface, or if a cell is nearly degenerate.
+In the general procedure the points of the layer are projected onto the faces of the part and smoothed until the cells are well shaped; inverted
+cells are corrected in the process [[6]](#references). Regular cells far from the surface stay unchanged. Faces narrower than about 0.6 cells,
+such as small chamfers, are omitted. A mesh is refused if its volume deviates by more than 3 % from that of the part, if it misses a face, if more
+than 1 % of its sides are farther than half a cell from the surface, or if a cell is nearly degenerate.
 
 ## Incompatible modes
 
 Linear hexahedra cannot represent bending: they respond with spurious shear strain and are far too stiff if a wall has only a few cells through
 its thickness (*shear locking*). The option `bendingModes` adds the quadratic displacement modes $`1 - \xi_i^2`$ along each local axis $`\xi_i`$,
-nine unknowns per cell, in the formulation of Taylor, Beresford and Wilson [[4]](#references), which passes the patch test. These unknowns are
-internal to a cell and eliminated before assembly, so the size of the system does not change.
+nine unknowns per cell, in a formulation [[7]](#references) that passes the patch test. These unknowns are internal to a cell and eliminated
+before assembly, so the size of the system does not change.
 
 For a bending strip twenty times as long as thick, the end displacement relative to beam theory is:
 
@@ -89,9 +90,15 @@ Implementation details and measurements: [working notes](../notes/cells.md)
 
 1. J. Parvizian, A. Düster, E. Rank: Finite cell method. *Computational Mechanics* 41 (2007), 121–133.
    [doi:10.1007/s00466-007-0173-y](https://doi.org/10.1007/s00466-007-0173-y)
-2. R. Viertel, B. Osting: An approach to quad meshing based on harmonic cross-valued maps and the Ginzburg–Landau theory. *SIAM Journal on
+2. A. Bowyer: Computing Dirichlet tessellations. *The Computer Journal* 24 (1981), 162–166.
+   [doi:10.1093/comjnl/24.2.162](https://doi.org/10.1093/comjnl/24.2.162)
+3. D. F. Watson: Computing the n-dimensional Delaunay tessellation with application to Voronoi polytopes. *The Computer Journal* 24 (1981),
+   167–172. [doi:10.1093/comjnl/24.2.167](https://doi.org/10.1093/comjnl/24.2.167)
+4. R. Viertel, B. Osting: An approach to quad meshing based on harmonic cross-valued maps and the Ginzburg–Landau theory. *SIAM Journal on
    Scientific Computing* 41 (2019), A452–A479. [doi:10.1137/17M1142703](https://doi.org/10.1137/17M1142703)
-3. D. Bommes, H. Zimmer, L. Kobbelt: Mixed-integer quadrangulation. *ACM Transactions on Graphics* 28 (2009).
+5. D. Bommes, H. Zimmer, L. Kobbelt: Mixed-integer quadrangulation. *ACM Transactions on Graphics* 28 (2009).
    [doi:10.1145/1531326.1531383](https://doi.org/10.1145/1531326.1531383)
-4. R. L. Taylor, P. J. Beresford, E. L. Wilson: A non-conforming element for stress analysis. *International Journal for Numerical Methods in
+6. V. Garanzha, I. Kaporin, L. Kudryavtseva, F. Protais, N. Ray, D. Sokolov: Foldover-free maps in 50 lines of code. *ACM Transactions on
+   Graphics* 40 (2021). [doi:10.1145/3450626.3459847](https://doi.org/10.1145/3450626.3459847)
+7. R. L. Taylor, P. J. Beresford, E. L. Wilson: A non-conforming element for stress analysis. *International Journal for Numerical Methods in
    Engineering* 10 (1976), 1211–1219. [doi:10.1002/nme.1620100602](https://doi.org/10.1002/nme.1620100602)

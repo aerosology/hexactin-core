@@ -9,29 +9,29 @@ readers (`stl.rs`, `mesh/`), the check of the surface and the face detection (`s
 of the cut cells, conditions on faces, thin walls; and the surface of a result (`iso.rs`).
 For a plane problem `plan_layer` lays a single layer of cells as thick as the part, so that their size along x and y is free.
 A mesh file is computed on its own cells: `place/on_mesh.rs` puts the same conditions on the outer sides of these. For the view and for saving,
-`place/sampling.rs` reads its density off on a grid, so nothing after the solver has to know free meshes.
+`place/sampling.rs` samples its density on a grid, so nothing after the solver has to know free meshes.
 
-## Mending a surface
+## Repairing a surface
 
-**Mending a surface** (`repair.rs`, `repair` of the job `open-file`) happens only when the page asks for it, and says what it changed. It works on triangles
+**Repairing a surface** (`repair.rs`, `repair` of the job `open-file`) happens only when the page asks for it, and says what it changed. It works on triangles
 and their edges alone, in this order:
 
-1. Of equal triangles one stays; two that face each other enclose nothing and go, so bodies with a common face become one.
+1. Of equal triangles one stays; two that face each other enclose nothing and are removed, so bodies with a common face become one.
 2. Points of open edges closer than 1e-4 of the diagonal are joined, if they are each other's nearest.
-3. A sheet that hangs on the surface by one side and ends in the open goes.
-4. Every way around along open edges is filled with the least area, up to 1000 points. A rim inside a rim in the same plane that runs the other
+3. A sheet that is attached to the surface along one side only is removed.
+4. Every closed loop of open edges is filled with a surface of minimal area, up to 1000 points. A rim inside a rim in the same plane that runs the other
    way belongs to the same missing face, so a bore stays open. A hole much larger than a gap is reported apart from cracks.
 5. At an edge with more than two triangles, those with solid between them become a pair with a point of its own in the middle of the edge. The shape
    stays the same, but reading the surface from an STL again would join them again.
 
-What stays, and stays in the report: walls inside a body, surfaces that run through each other away from their edges (never looked for), surfaces
+What is not repaired, but reported: walls inside a body, surfaces that intersect each other away from their edges (not searched for), surfaces
 without two sides. Two ends of a missing bore are closed one by one, because nothing tells that they belong together.
 
 ## Conditions on faces
 
 A **spot** (`place/spot.rs`) limits a condition to a ball around a point: each triangle is cut at the circle in its plane, and loads and springs are
-integrated over the pieces. So neither triangles nor cells change its size or place, and several conditions share a face. On an own mesh a held spot is
-a spring without give over its pieces, as for bolts, because nodes would hold more or less than the spot. A **stretch**, between two
+integrated over the pieces. So neither triangles nor cells change its size or place, and several conditions share a face. On an own mesh a held spot
+is a rigid spring over its pieces, as for bolts, because nodes would hold more or less than the spot. A **stretch**, between two
 parallel planes, does the same for some of the depth of a hole.
 
 **A bolt with a stretch** (`place/bolts.rs`) has its band in the middle of the stretch. Where that ends inside the hole, the head sits in a pocket: a

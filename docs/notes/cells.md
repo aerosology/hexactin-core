@@ -14,9 +14,10 @@ of parts get rows throughout, in any position and unit:
 - *Flat parts with any outline* (`plate/`): see below.
 
 `shapes.rs` finds planes and cylinders, `rows.rs` finds the numbers of cells closest to the wanted size that match around every block, exactly
-the same for mirrored rows; then the points in between are evened out.
+the same for mirrored rows; then the points in between are smoothed.
 
-*Where the part is mirrored* across one of the directions of the rows, a border between cells follows the plane and the mesh falls onto itself (`mirror.rs`),
+*Where the part is mirrored* across one of the directions of the rows, a border between cells follows the plane and the mesh is mapped onto itself
+(`mirror.rs`),
 so that a [symmetry](symmetry.md) can leave out the cells beyond. There are then at least as many cells between two faces as without the plane. In a few
 cases, mostly with cells about as large as a thin wall, only a mesh without these borders works; then that one is made.
 
@@ -25,25 +26,30 @@ for a plane problem (`flat_fitted`, `layer` of the job `fit-mesh`), otherwise an
 few nodes have other than four cells around them: twelve for a disk with four holes, the fewest possible for such rows, whatever the size of the cells.
 
 1. `pose.rs`, `outline.rs`: coordinates that hardly depend on where the part lies. Of a mirrored part a half or a quarter is meshed and unfolded.
-2. `triangles.rs`: triangles between the outline and points inside (Bowyer and Watson).
-3. `field.rs`: at each point the direction of the rows, all four ways equal. It is a complex number to the fourth power, smoothed and set back to length 1 by
-   turns (Viertel and Osting 2019), and follows the outline for the first few rows, so that the irregular nodes keep away from the holes.
-4. `map.rs`: coordinates that grow by one from row to row along these directions (Bommer, Zimmer and Kobbelt 2009). Where the directions do not close around an
+2. `triangles.rs`: triangles between the outline and points inside [[2]](../architecture/cells.md#references) [[3]](../architecture/cells.md#references).
+3. `field.rs`: at each point the direction of the rows, all four ways equal. It is a complex number to the fourth power, alternately smoothed and
+   normalized to length 1
+   [[4]](../architecture/cells.md#references), and follows the outline for the first few rows, so that the irregular nodes keep away from the holes.
+4. `map.rs`: coordinates that grow by one from row to row along these directions [[5]](../architecture/cells.md#references). Where the directions do
+   not close around an
    irregular point the plane is cut; the jumps across the cuts and the outline get whole numbers, one after another, the closest first.
-5. `squares.rs`: the unit squares of these coordinates are the cells. The points at the rim move onto the outline, and those inside are evened out
-   if that makes the worst cell better.
+5. `squares.rs`: the unit squares of these coordinates are the cells. The points at the rim move onto the outline, and those inside are smoothed
+   if that improves the worst cell.
 
-If coordinates fold over, other sizes are tried, also larger cells each divided into 4 to 25. Of 13 outlines in 13 sizes, 167 of 169 get a mesh; the others are
+If the coordinates overlap, other sizes are tried, also larger cells each divided into 4 to 25. Of 13 outlines in 13 sizes, 167 of 169 get a mesh; the
+others are
 refused where a single layer is asked for, and otherwise get the next one.
 
 *All other parts* (`overlay.rs`), and those that the ones above cannot mesh:
 
 1. `voxels.rs`: cubes along the largest flat faces, with lines through them; those at least half inside stay. Cubes that touch only in an edge or a corner are
-   joined or parted. Around a hole cubes come out, as far as nothing breaks. A wall with a slight draft keeps the same cubes over its whole height.
-2. Each outer side gets the face of the part it lies on. Faces where the cubes make stairs get a layer of cells, holes two rows.
+   connected or separated. Around a hole cubes are removed as long as the remaining ones stay connected. A wall with a slight draft keeps the same
+   cubes over its whole height.
+2. Each outer side gets the face of the part it lies on. Faces on which the cubes form steps get a layer of cells, holes two rows.
    The floor of a blind hole gets its rows together with the wall: rows on the wall alone would lie on the floor with a gap in between.
    Over a ledge up to a few cells wide (`ledges.rs`) there are no cubes at all, but rows from the wall below it to the wall beyond.
-3. `smooth.rs`: the points are moved until the sides lie on their faces and the cells are close to cubes. Cells turned inside out are turned back. Where a
+3. `smooth.rs`: the points are moved until the sides lie on their faces and the cells are close to cubes. Inverted cells are corrected
+   [[6]](../architecture/cells.md#references). Where a
    cell stays bad, its points may leave the face a little. Of a mirrored part only one side is moved; the other becomes its image.
    Cells that are nearly cubes, more than six cells away from any point that has to move, stay as they are.
 
@@ -56,7 +62,8 @@ page goes on showing and cutting the part itself. Choices ignore a thousandth of
 because the last digits of a file differ with its unit and place. The layer goes further: it is the same for a turned or mirrored part up to a few percent of
 a cell, and bit for bit the same for any number of threads.
 
-Walls that bend need [bending modes](#bending-modes) to gain from such a mesh. Compared at the same error of a solid part, a layer gains for thin curved walls
+Walls loaded in bending benefit from such a mesh only with [bending modes](#bending-modes). Compared at the same error of a solid part, a layer gains
+for thin curved walls
 (two parts were 2 and 3.5 times faster per iteration) and nothing for thick parts, where cubes with cut borders are as good.
 
 ## Mesh continuation
@@ -73,12 +80,13 @@ twice as large, their design is the start for the small ones (mesh refinement co
 
 ## Bending modes
 
-**Bending modes** (`Parameters::bending_modes`, off unless asked for, free meshes only). A hexahedron with linear shape functions cannot take on the shape
-of a bent wall and answers with shear that is not there. With the setting each gets nine displacements of its own, 1 - ξ² along each of its axes
-in x, y and z (Wilson; in Taylor's form, which passes the patch test on warped cells). Neighbors do not share them, so each cell eliminates its own
+**Bending modes** (`Parameters::bending_modes`, off unless asked for, free meshes only). A hexahedron with linear shape functions cannot represent the shape
+of a bent wall and responds with spurious shear strain. With the setting each cell gets nine additional displacements, 1 - ξ² along each of its axes
+in x, y and z [[7]](../architecture/cells.md#references); this form passes the patch test on warped cells. Neighbors do not share them, so each cell
+eliminates its own
 (`Bending` in `mesh/cells.rs`): matrix, solver and design keep their size, and the derivative needs nothing extra.
 
-- A strip twenty times as long as thick, cells twice as long as thick, movement of the end and stress halfway as shares of those in the book:
+- A strip twenty times as long as thick, cells twice as long as thick, displacement of the end and stress at half the length relative to beam theory:
 
   | Cells through the thickness | 1 | 2 | 4 |
   |---|--:|--:|--:|
