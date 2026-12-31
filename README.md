@@ -50,6 +50,7 @@ cd core && cargo run --release -p topo-cli -- optimize ../fixtures/jobs/bracket.
 | Use in a web page | [interface/README.md](interface/README.md) |
 | Location of every source file | [docs/structure.md](docs/structure.md) |
 | Test data and reference results | [fixtures/README.md](fixtures/README.md) |
+| Planned functions | [ROADMAP.md](ROADMAP.md) |
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## Versions
