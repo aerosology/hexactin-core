@@ -1,39 +1,61 @@
 # Hexactine Core
 
-Topology optimization in Rust: takes a part with loads, springs and supports on its faces and finds a light shape that carries them. It runs
+Hexactine Core is a program for topology optimization, written in Rust. For a part with given loads and supports it computes a design that carries
+the loads with little material.
 
-- **on the command line:** `hexactine optimize job.json result.stl`, see [docs/command-line.md](docs/command-line.md);
-- **in the browser,** as WebAssembly with threads and SIMD, loaded as a module by any page that speaks its
-  [interface](interface/README.md). No server computes, no data leaves the machine;
-- **as Rust crates:** `topo-core` (solver) and `topo-geom` (files, faces, conditions).
+![From the part with loads and supports to the result](docs/images/from-part-to-result.png)
 
-It reads STL and mesh files, in the browser also STEP, computes on grids of cubes with exactly cut borders or on the cells of the mesh file, and has
-supports, forces (also of uncertain direction), springs, loose bolts, solid and void zones, symmetry and mechanisms. The result is the same bit for bit
-on every machine and any number of threads. A trial: a page may ask for the graphics card (WebGPU) to solve grids of cubes; the result is then as
-exact, but not the same bit for bit.
+## Functions
 
-## Start
+- **Input:** STL and mesh files, in the browser also STEP
+- **Loads and supports on faces:** fixed supports, forces, springs, loose bolts, solid and void zones, forces of uncertain
+  direction, weight and other accelerations
+- **Objectives:** stiffest part, lightest part with limited displacement, compliant mechanism
+- **Discretization:** grids of cubes with cells cut at the surface, body-fitted meshes, or the user's own mesh
+- **Reproducibility:** the same result bit for bit on every computer and with any number of threads
 
-Needs Node 22 or newer and [rustup](https://rustup.rs):
+In the browser the graphics card (WebGPU) can be used as an experimental option. Its results are equally accurate, but not identical bit for bit.
+
+## Ways to use it
+
+| Environment | Description |
+|---|---|
+| Command line | `hexactine optimize job.json result.stl`, see [Command line](docs/command-line.md) |
+| Browser | WebAssembly module with threads and SIMD for any web page, see [Interface](interface/README.md). All computations run on the user's computer. |
+| Rust | Crates `topo-core` (solver, optimization) and `topo-geom` (files, faces, conditions) |
+
+## Getting started
+
+Required are Node 22 or newer and [rustup](https://rustup.rs).
 
 ```bash
-scripts/setup.sh              # toolchain, wasm-bindgen, npm packages, WebAssembly; add --browsers for the browser tests
+scripts/setup.sh              # installs the tools and packages and builds the WebAssembly
 cd core && cargo run --release -p topo-cli -- optimize ../fixtures/jobs/bracket.json result.stl
 ```
 
-| Command | What it does |
+| Command | Effect |
 |---|---|
-| `npm run build` | the module for the browser in `module/dist/`: static files, `worker.js` is the one to load |
-| `npm run build:wasm` | the WebAssembly after a change in `core/` |
-| `npm run check` | all checks and tests: Rust, TypeScript, and browsers against the native core |
-| `npm run bench` | a page that times the solver on the graphics card against the one on the processor |
+| `npm run build` | Builds the module for the browser in `module/dist/`; a page loads its file `worker.js` |
+| `npm run build:wasm` | Builds the WebAssembly after a change in `core/` |
+| `npm run check` | Runs all checks and tests. The browser tests need `scripts/setup.sh --browsers` once. |
+| `npm run bench` | Opens a page that compares the solver on the graphics card with the one on the processor |
 
-For how it works see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), for what is in which file [docs/structure.md](docs/structure.md).
+## Documentation
+
+| Subject | Document |
+|---|---|
+| Methods and architecture | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| Relation to FEniTop | [docs/architecture/fenitop.md](docs/architecture/fenitop.md) |
+| Command line and job files | [docs/command-line.md](docs/command-line.md) |
+| Use in a web page | [interface/README.md](interface/README.md) |
+| Location of every source file | [docs/structure.md](docs/structure.md) |
+| Test data and reference results | [fixtures/README.md](fixtures/README.md) |
+| Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## Versions
 
-`package.json`, `core/Cargo.toml` and the tag `v<version>` have the same number. The module says it in its first message, together with the address of this
-source code.
+`package.json`, `core/Cargo.toml` and the tag `v<version>` have the same version number. The module states it in its first message, together with
+the address of this source code.
 
 ## AI usage
 

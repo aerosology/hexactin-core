@@ -135,7 +135,7 @@ In the mechanism the first 15 iterations agree within $`10^{-6}`$. Afterwards th
 interior-point method of the fork leaves changes of about $`10^{-12}`$ in densities that have reached a bound, and the sign of these changes
 shifts the asymptotes. In the core such densities do not change at all.
 
-`hexactine run <case.json>` repeats a comparison, see [the command line](../command-line.md#hexactine-check-hexactine-run-casejson).
+`hexactine run <case.json>` repeats a comparison, see [the command line](../command-line.md#tests-and-reference-cases).
 
 ## References
 

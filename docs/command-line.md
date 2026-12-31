@@ -1,19 +1,58 @@
-# The command line
+# Command line
+
+[Overview](ARCHITECTURE.md)
+
+The program `hexactine` optimizes parts without a browser, for example in scripts or on a computer without a display. It computes the same design
+as the browser, bit for bit, on any number of threads.
+
+## Installation
+
+The program is built from the source code with [rustup](https://rustup.rs):
 
 ```bash
 cd core
-cargo build --release -p topo-cli        # makes target/release/hexactine
+cargo build --release -p topo-cli        # creates core/target/release/hexactine
 ```
 
-## `hexactine faces <file> [--angle A]`
+| Command | Purpose |
+|---|---|
+| [`hexactine faces`](#listing-the-faces-of-a-part) | Lists the faces of a part with their numbers |
+| [`hexactine optimize`](#running-an-optimization) | Runs an optimization and writes the result as STL |
+| [`hexactine mesh`](#creating-a-body-fitted-mesh) | Creates a body-fitted mesh |
+| [`hexactine check`, `hexactine run`](#tests-and-reference-cases) | Tests and speed comparisons |
 
-Lists the faces of an STL or mesh file (`.msh`, `.vtu`, `.vtk`, `.inp`, `.bdf`): number, area, triangles and bounding box. Neighboring triangles
-belong to one face while their normals differ by less than the angle, 30 degrees if none is given. The numbers hold for this angle.
+## Example
 
-## `hexactine optimize <job.json> <result.stl> [--threads N]`
+From the main folder of the repository:
 
-Computes a job, prints a line per iteration and writes the surface around everything denser than one half as a binary STL file. The result is the same
-bit for bit on every number of threads, and the same design as in the browser.
+```bash
+core/target/release/hexactine faces fixtures/geometry/bracket.stl
+core/target/release/hexactine optimize fixtures/jobs/bracket.json result.stl
+```
+
+The first command shows which number belongs to which face. These numbers are used in the job file of the second command.
+[fixtures/jobs/](../fixtures/jobs) contains seven complete job files.
+
+## Listing the faces of a part
+
+```
+hexactine faces <file> [--angle A]
+```
+
+Reads an STL file or a mesh file (`.msh`, `.vtu`, `.vtk`, `.inp`, `.bdf`) and prints number, area, number of triangles and bounding box of each
+face. Adjacent triangles belong to the same face if the angle between their normals is smaller than `A` (default: 30 degrees). The numbers of the
+faces are only valid for this angle.
+
+## Running an optimization
+
+```
+hexactine optimize <job.json> <result.stl> [--threads N]
+```
+
+Prints one line per iteration and writes the surface of the result as a binary STL file. The surface encloses the region with a density above 0.5.
+Without `--threads` all logical processors are used.
+
+### Job file
 
 ```json
 {
@@ -33,56 +72,138 @@ bit for bit on every number of threads, and the same design as in the browser.
 }
 ```
 
-- `file` is relative to the job file. `cell` is the edge of the cubes the part is divided into; a mesh file is computed on its own cells, without
-  `cell`.
-- No unit is assumed: force, material and stiffness have to fit the length of the file. With millimeters and newtons, stiffness is in N/mm².
-- `symmetry` may be left out. It keeps the design symmetric: `x`, `y`, `z`, `x=y`, `x=-y`, `y=z`, `y=-z`, `z=x`, `z=-x`, `turn-x`, `turn-y`, `turn-z`.
-  A mesh file has to be symmetric itself.
-- `"continuation": { "coarseIterations": 60 }` may be left out. So many iterations are then computed with cubes twice as large, which is faster and
-  changes the result a little; see [Mesh continuation](architecture/cells.md#mesh-continuation).
-- `"mostDisplacement": 0.5` among the parameters makes the part as light as possible, while no point of it is displaced by more than this length.
-  `volumeFraction`
-  then has to be 1. See "As light as possible" in [the notes](notes/optimization.md#goals).
-- Every other parameter is needed, except `mostCompliance` for a mechanism and `conservatism` for forces of uncertain direction, which are needed there and
-  only there. What they mean is in `OptimizeParameters` in [interface/protocol.ts](../interface/protocol.ts).
-- `"bendingModes": true` among the parameters is for mesh files only and may be left out. Thin walls then need fewer hexahedra; see
-  ["Bending modes"](notes/cells.md#bending-modes).
-- A misspelled name is refused.
+| Entry | Required | Meaning |
+|---|---|---|
+| `file` | Yes | File of the part, relative to the job file |
+| `angle` | Yes | Angle between faces in degrees, as in `hexactine faces` |
+| `cell` | For STL files | Edge length of the cubes. A mesh file is computed on its own cells and must not have this entry. |
+| `material` | Yes | Young's modulus and Poisson's ratio |
+| `conditions` | Yes | Loads, supports and zones, see [Conditions](#conditions) |
+| `parameters` | Yes | Parameters of the optimization, see [Parameters](#parameters) |
+| `symmetry` | No | Symmetries that the design has to keep, see [Symmetry](#symmetry) |
+| `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. |
 
-| Condition | Fields beside `faces` |
+**Units.** The program does not assume any units. Force, material and stiffness have to be consistent with the length unit of the file. With
+millimeters and newtons, Young's modulus is given in N/mm².
+
+An unknown name in the job file causes an error message.
+
+### Conditions
+
+| `type` | Entries in addition to `faces` | Effect |
+|---|---|---|
+| `fixed` | `components`: three values `true` or `false` for x, y, z | Holds the marked components |
+| `force` | `force`: vector; `per`: `"total"` or `"area"`; optional `aim` | Force on the faces, in total or per area |
+| `spring` | `stiffness`: values along x, y, z; `per`: `"total"` or `"area"` | Elastic support |
+| `bolt` | `head`: diameter, or `null` for twice the diameter of the hole or the width of its countersink; `ends`: whether a head or nut is at the end with the smaller coordinate and at the other end | Loose bolt in a round hole along x, y or z, whose head and nut transmit only pressure. `faces` are the walls of the hole. |
+| `output` | `direction`: unit vector | Output of a compliant mechanism, to be moved in this direction |
+| `body-force` | `force`: vector per volume of solid material; no `faces` | Weight of the part or another uniform acceleration, see below |
+| `solid`, `void` | `depth`; optional `straight`; or `body` instead of `faces` | Region that always keeps its material or always stays empty |
+
+**Uncertain direction.** `aim` states that the direction of a force is not known exactly: `"any"` stands for all directions, `{ "normal": 1,
+"angle": 15 }` for a rotation in the plane normal to y (0, 1, 2 = x, y, z), in which the force has to lie. The angle is normally distributed, and
+`angle` is two standard deviations: about 95 % of the directions lie within ±15 degrees. See [Loads of uncertain
+direction](architecture/optimization.md#loads-of-uncertain-direction).
+
+**Body forces.** `body-force` acts on the material of the whole part. Its `force` is the density of the material times the acceleration, in the units
+of the file: with millimeters and newtons in N/mm³. For steel with 7.85 g/cm³ under gravity along −z it is `[0, 0, -7.7e-5]`. See [Body
+forces](architecture/optimization.md#body-forces).
+
+**Zones.** A zone extends from its faces to the given `depth`. With `"straight": true` it contains only the region along the normals of the faces,
+not the region beside their edges. A zone without `faces` is a body in space:
+
+```json
+{ "type": "void", "body": { "kind": "box", "min": [0, 0, 0], "max": [5, 5, 5] } }
+{ "type": "solid", "body": { "kind": "cylinder", "from": [0, 0, 0], "to": [0, 0, 5], "radius": 2 } }
+```
+
+**Part of a face.** The optional entry `within` restricts a condition on faces to a region:
+
+| Form | Region | Available for |
+|---|---|---|
+| `{ "center": [20, 25, 10], "radius": 6 }` | Points within this distance of the center, on a flat face a circle | All except `bolt` |
+| `{ "from": [50, 13, 0], "to": [50, 13, 10] }` | Points between the two planes through `from` and `to`, normal to the line between them, for example part of the depth of a hole | All |
+
+Several conditions can thus act on one face. For a `bolt` the line has to run along the hole. If the region ends inside the hole, the head or nut
+is located there, and the space from there to the end of the hole stays empty.
+
+### Parameters
+
+The methods behind these parameters are described in [Optimization](architecture/optimization.md).
+
+| Parameter | Meaning |
 |---|---|
-| `fixed` | `components`: which of x, y, z are held |
-| `force` | `force`, `per`: `"total"` or `"area"`; `aim`, optional: `"any"` or `{ "normal": 2, "angle": 15 }` for an uncertain direction |
-| `spring` | `stiffness` along x, y, z, `per` |
-| `bolt` | `head`: diameter or `null`, `ends`: `[true, true]` |
-| `output` | `direction`: what a mechanism is to move |
-| `body-force` | `force` along x, y, z per volume of solid material, on the whole part, without `faces` |
-| `solid`, `void` | `depth`; `straight`, optional: `true` for only what lies along the normals of the faces, not beside their rim; or, without `faces`, `body`: `{"kind": "box", "min": [0, 0, 0], "max": [5, 5, 5]}` or `{"kind": "cylinder", "from": [0, 0, 0], "to": [0, 0, 5], "radius": 2}` |
+| `volumeFraction` | Admissible share of the material |
+| `penalty` | Exponent $`p`$ of the material interpolation (SIMP) |
+| `epsilon` | Stiffness of void relative to the material |
+| `filterRadius` | Radius of the density filter, as a length |
+| `moveLimit` | Largest change of a density per iteration |
+| `betaInterval`, `betaMax` | The projection parameter $`\beta`$ starts at 1 and doubles after this number of iterations, up to the maximum. |
+| `maxIterations` | Maximum number of iterations |
+| `tolerance` | The run ends when no density changes by more than this value. |
 
-All but `bolt` and `body-force` take `"within": { "center": [20, 25, 10], "radius": 6 }` as well: the condition then acts only on what lies that close to the center, on a
-flat face a circle. Several can lie on one face.
+All of these are required. Further parameters apply to certain problems:
 
-All but `body-force` take `"within": { "from": [50, 13, 0], "to": [50, 13, 10] }`, then only what lies between the planes through both points, across the line between
-them, counts: in a hole, some of its depth. For a `bolt` the line has to run along the hole. Where the stretch ends inside of it, head or nut sit
-there, and the room for them up to the end of the hole stays empty.
+| Parameter | Problem | Meaning |
+|---|---|---|
+| `mostCompliance` | Mechanisms, required; not permitted otherwise | Upper limit of the compliance |
+| `conservatism` | Forces of uncertain direction, required | Weight of the scatter of the compliance, 0 to 1 |
+| `mostDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. |
+| `bendingModes` | Mesh files, optional | `true` improves the bending of hexahedra, so thin walls need fewer cells, see [Incompatible modes](architecture/cells.md#incompatible-modes) |
 
-[fixtures/jobs/](../fixtures/jobs) has seven complete jobs.
+### Symmetry
 
-**What only the module for the browser does:** it reads and writes STEP files (OpenCascade), cuts the result exactly at the sides of the part (Manifold),
-computes stress and deformation, and recalculates a result on a mesh that follows its surface. The surface from the command line may reach up to one
-cell beyond the part where material lies at its sides.
+| Entry | Symmetry about the center of the part |
+|---|---|
+| `x`, `y`, `z` | Mirror plane normal to this axis |
+| `x=y`, `x=-y`, `y=z`, `y=-z`, `z=x`, `z=-x` | Mirror plane that contains the third axis and bisects the angle between the two named ones |
+| `turn-x`, `turn-y`, `turn-z` | Rotation by 90° about this axis |
 
-**Weight.** `body-force` is the density of the material times the acceleration, in the units of the file: with millimeters and newtons in N/mm³. Steel with
-7.85 g/cm³ under gravity along −z has `"force": [0, 0, -7.7e-5]`.
+A mesh file has to have the symmetry itself.
 
-## `hexactine mesh <file> <size> <result.msh|result.vtu>`
+## Creating a body-fitted mesh
 
-Writes hexahedra of about this size that follow the faces of a part, for Gmsh (2.2) or ParaView as the ending of the result says, and prints how well
-they fit. Parts it cannot mesh are refused with the reason, see
-["Hexahedra along the surface"](notes/cells.md#hexahedra-along-the-surface). `--layer` makes a single layer of cells
-in a flat part, for a plane problem. `--angle` is that between faces, 30 if left out. Use `hexactine faces` on the result for the numbers of its faces, and
-`"bendingModes": true` in the job for thin walls.
+```
+hexactine mesh <file> <size> <result.msh|result.vtu> [--angle A] [--layer]
+```
 
-## `hexactine check`, `hexactine run <case.json>`
+Divides a part into hexahedra of about the given size that follow its faces. The ending of the result selects the format: `.msh` for Gmsh (version
+2.2) or `.vtu` for ParaView. The program prints the number of cells and how accurately they represent the part. If a part cannot be meshed, it
+states the reason.
 
-The system check and the reference cases of `fixtures/reference/`, for tests and speed comparisons; see the head of `core/topo-cli/src/main.rs`.
+| Option | Meaning |
+|---|---|
+| `--angle` | Angle between faces, default 30 degrees |
+| `--layer` | Creates a single layer of cells in a flat part, for a plane problem |
+
+The mesh can be used as `file` of a job. `hexactine faces` shows the numbers of its faces, which can differ from those of the STL file. For thin
+walls `"bendingModes": true` is recommended.
+
+The method is described in [Body-fitted meshes](architecture/cells.md#body-fitted-meshes).
+
+## Differences from the browser
+
+The following functions are only available in the module for the browser:
+
+- Reading and writing of STEP files
+- Rotation of a part in steps of 90° when it is opened
+- Trimming of the result exactly at the original surface of the part. The surface from the command line can extend beyond the part by up to one
+  cell where material lies at its boundary.
+- Stress and deformation of the result
+- Recalculation of the result on a body-fitted mesh
+
+## Tests and reference cases
+
+```
+hexactine check [--cells N] [--threads N]
+hexactine run <case.json> [--free] [--threads N] [--iterations N] [--half AXES]
+```
+
+`check` runs the system check and prints its result as JSON. `run` computes one of the [reference cases](../fixtures/README.md#reference-cases)
+and prints the deviation from the reference. For `shell_3d` the arrays have to be created with `core/topo-cli/shell_3d.py` before.
+
+| Option of `run` | Meaning |
+|---|---|
+| `--free` | Computes cubes with the solver for general meshes, not for plane cases; has to be the first option |
+| `--iterations` | Limits the number of iterations |
+| `--half` | Computes half or a quarter of a symmetric grid, for example `x` or `xz` for the planes normal to these axes |
