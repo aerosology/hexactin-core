@@ -16,6 +16,20 @@ This analysis uses the grid of the optimization, without a recalculation. Refere
 
 The last row is the reason why the solid part is analyzed separately.
 
+**Bodies left out.** Bodies on which neither a load, the output of a mechanism nor a body force acts are left out (`around` in `bodies.rs`), even at
+a support. They carry nothing, but surrounded by void they multiply the steps of the solver. On a plate of 100 × 100 × 1 mm with body-fitted cells of
+0.5 mm it needed 2726 steps with such bodies and 448 without. The limit is 1000, so the analysis failed. The work of the load changed by less than
+0.01 %. Three cases stay in the analysis:
+
+- A body with a load but without a support, because otherwise its load would be ignored.
+- A body with only one void node between it and a loaded body, because the cells on both sides of this node connect the two.
+- A body connected by a neck in which no node exceeds the threshold. Where the density varies within a cell, the cell counts as partly solid
+  from a quarter of this variation below the threshold on.
+
+**Answers without values.** `not-carried` means that the void takes up more than 1 % of the work of the load. `not-converged` means that the solver
+reached its limit, so it is unknown whether the part carries the load. This also happens to parts in several pieces. Where no cell around a node has
+solid material, the stress is 0. Otherwise it would be the stress of solid material under the strain of the void.
+
 **Stress recovery.** At a circular hole in a plate under tension, the maximum stress is below the analytical solution by:
 
 | Cells along the radius | 4 | 8 | 16 |

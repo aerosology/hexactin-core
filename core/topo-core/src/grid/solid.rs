@@ -2,7 +2,7 @@
 
 use super::elasticity::{FAR, NEAR, stored_row};
 use super::{Cubes, corners, nodes};
-use crate::bodies::Bodies;
+use crate::bodies::{Bodies, around};
 use crate::discretization::{Volumes, number, place, range_of, share_above};
 use crate::job::{JobError, try_vec};
 use crate::symmetry::Loads;
@@ -98,6 +98,21 @@ fn supports(cubes: &Cubes) -> Result<Vec<Support>, JobError> {
     Ok(all)
 }
 
+fn is_in_part(cubes: &Cubes, cell: usize) -> bool {
+    (0..8).any(|q| share(cubes, cell, q) > 0.0)
+}
+
+pub fn around_bodies(
+    cubes: &Cubes,
+    physical: &[f64],
+    level: f64,
+    at: &dyn Fn(usize) -> bool,
+) -> Result<Vec<bool>, JobError> {
+    let cells = (0..cubes.layout.cell_count()).filter(|cell| is_in_part(cubes, *cell));
+    let cells = cells.map(|cell| corners(cubes.layout.cells, cell).into_iter());
+    around(physical, level, cells, at)
+}
+
 /// Of the bodies that join a node with a `load` with a support, or without one of those that are held along x, y and z, so
 /// that they can carry themselves.
 pub fn volumes(cubes: &Cubes, physical: &[f64], level: f64, load: Option<&[f64]>) -> Result<Volumes, JobError> {
@@ -108,7 +123,7 @@ pub fn volumes(cubes: &Cubes, physical: &[f64], level: f64, load: Option<&[f64]>
         let nodes = corners(cells, cell);
         (nodes, nodes.into_iter().filter(|node| is_solid(*node)))
     };
-    let in_part = |cell: &usize| (0..8).any(|q| share(cubes, *cell, q) > 0.0);
+    let in_part = |cell: &usize| is_in_part(cubes, *cell);
     for cell in (0..cubes.layout.cell_count()).filter(in_part) {
         let (_, mut solid) = of_cell(cell);
         if let Some(first) = solid.next() {

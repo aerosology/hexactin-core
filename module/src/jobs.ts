@@ -301,6 +301,7 @@ function deformationOf(job: OptimizationJob, level: number, load = 0): OptimizeR
     return { stress, displacement, ...(output !== undefined && { output }), ...(effects.length > 0 && { effects: effectsOf(effects) }) };
   } catch (e) {
     if (e instanceof Error && e.name === 'out-of-memory') return 'no-memory';
+    if (e instanceof Error && e.name === 'not-converged') return 'not-converged';
     throw e;
   }
 }

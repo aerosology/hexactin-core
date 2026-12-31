@@ -557,6 +557,10 @@ impl Discretization for Cubes {
         Ok(solid::volumes(self, physical, level, None)?.of_nodes)
     }
 
+    fn around_bodies(&self, physical: &[f64], level: f64, at: &dyn Fn(usize) -> bool) -> Result<Vec<bool>, JobError> {
+        solid::around_bodies(self, physical, level, at)
+    }
+
     fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError> {
         let len = self.layout.len;
         let void = Density {

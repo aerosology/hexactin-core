@@ -152,6 +152,8 @@ struct Carried {
     displacement: Vec<f64>,
     /// What a [body force](Problem::body_force) does to it
     weight: Option<Vec<f64>>,
+    /// For every node whether a cell around it has solid material
+    around: Vec<bool>,
 }
 
 /// What [`Optimization::evaluate`] returns, of the whole part.
@@ -606,19 +608,26 @@ impl Optimization {
 
     /// The part as it is saved: solid where [`Optimization::physical`] exceeds `level`, void elsewhere, with the load
     /// of this number carried once more by the supports and contacts of the last iteration. `None` if the solid part does
-    /// not carry it. Under all loads the part is solid everywhere, about half a cell deep, or a load would have nothing
-    /// to act on in a gap. A run that goes on after this gives the same as without.
+    /// not carry it, `NotConverged` if the solver cannot tell. Under all loads the part is solid everywhere, about half a
+    /// cell deep, or a load would have nothing to act on in a gap. A body without a load is left out: it carries nothing,
+    /// and afloat in the void it costs the solver most of its steps. A run that goes on after this gives the same as
+    /// without.
     pub fn solid(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Solid>, JobError> {
         let Some(Carried {
             density,
             displacement,
             weight,
+            around,
         }) = self.carry(cx, level, number)?
         else {
             return Ok(None);
         };
         let mut stress = try_vec(0.0, self.on.nodes())?;
         self.on.von_mises(cx, &displacement, &mut stress)?;
+        // There it would be that of solid material under the strain of the void.
+        for (stress, _) in stress.iter_mut().zip(&around).filter(|(_, around)| !**around) {
+            *stress = 0.0;
+        }
         let output = self.mechanism.as_ref();
         let output = output.map(|m| self.copies * dot(cx.pool, &m.output, &displacement));
         let mut answer = self.on.answer(&displacement)?;
@@ -638,24 +647,40 @@ impl Optimization {
         self.placed = None;
         let mut density = try_collect(self.physical.iter().copied())?;
         let size = 3 * density.len();
+        let mut is_loaded = try_vec(false, density.len())?;
         for load in self.load.chunks_exact(size) {
-            for (rho, loaded) in density.iter_mut().zip(loaded(load)) {
-                if *rho <= level && loaded {
-                    *rho = 1.0;
-                }
-            }
+            is_loaded
+                .iter_mut()
+                .zip(loaded(load))
+                .for_each(|(any, own)| *any |= own);
+        }
+        for (rho, _) in density
+            .iter_mut()
+            .zip(&is_loaded)
+            .filter(|(rho, loaded)| **rho <= level && **loaded)
+        {
+            *rho = 1.0;
+        }
+        let weight = self.weight_of_solid(&density, level)?;
+        // The place a mechanism is to move counts as a load, whether anything moves it or not.
+        let output = self.mechanism.as_ref().map(|m| &m.output);
+        let acts = |force: &[f64], node: usize| force[3 * node..][..3] != [0.0; 3];
+        let at = |node: usize| {
+            is_loaded[node]
+                || output.is_some_and(|output| acts(output, node))
+                || weight.as_ref().is_some_and(|weight| acts(weight, node))
+        };
+        let around = self.on.around_bodies(&density, level, &at)?;
+        for (rho, _) in density.iter_mut().zip(&around).filter(|(_, around)| !**around) {
+            *rho = 0.0;
         }
         let own = size * number..size * (number + 1);
-        let weight = self.weight_of_solid(&density, level)?;
         let load = &weight::with(&self.load[own.clone()], weight.as_deref())?;
         self.on
             .set_contact(contact_of(&self.state.contact, self.loads(), number));
         self.on.set_solid(cx, &density, level)?;
         let mut displacement = try_collect(self.displacement[own].iter().copied())?;
-        match self.on.solve(cx, load, &mut displacement) {
-            Err(JobError::NotConverged { .. }) => return Ok(None),
-            solved => solved?,
-        };
+        self.on.solve(cx, load, &mut displacement)?;
         let work = dot(cx.pool, load, &displacement);
         let in_void = self.on.void_energy(cx, &displacement)?;
         if in_void > MOST_IN_VOID * work {
@@ -665,6 +690,7 @@ impl Optimization {
             density,
             displacement,
             weight,
+            around,
         }))
     }
 
@@ -845,14 +871,15 @@ impl Optimization {
     fn follow_finished(&mut self, cx: &Context<'_>, design: f64) -> Result<(f64, Option<f64>), JobError> {
         let before = self.state.finished;
         let level = lightest::shown_from(&self.physical);
-        let Some(Carried {
+        let Carried {
             density,
             displacement: u,
             ..
-        }) = self.carry(cx, level, 0)?
-        else {
+        } = match self.carry(cx, level, 0) {
             // Struts too thin to be part of it: more material until it carries the load
-            return Ok((RISES * before, None));
+            Ok(None) | Err(JobError::NotConverged { .. }) => return Ok((RISES * before, None)),
+            Ok(Some(carried)) => carried,
+            Err(e) => return Err(e),
         };
         let moves = match &self.lightest {
             Some(lightest) => lightest.farthest(self.on.volume_shares(), &density, &u),
