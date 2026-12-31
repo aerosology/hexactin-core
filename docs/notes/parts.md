@@ -10,6 +10,10 @@ of the cut cells, conditions on faces, thin walls; and the surface of a result (
 For a plane problem `plan_layer` lays a single layer of cells as thick as the part, so that their size along x and y is free.
 A mesh file is computed on its own cells: `place/on_mesh.rs` puts the same conditions on the outer sides of these. For the view and for saving,
 `place/sampling.rs` samples its density on a grid, so nothing after the solver has to know free meshes.
+Its cells are 0.4 times as long as the distance between the nodes of the mesh. With more than 2 million nodes they grow, but only to 0.6 times: struts of a
+cell and a half stay whole up to there and break from 0.7 on. Only a thin part in a very large box, with 16 million nodes, gets larger ones. Beyond
+2 million the values reach three cells beyond the part, so that a page that computes on it can sample them on a grid of larger cells. Nodes away from
+the part take memory only for the value that is shown.
 
 ## Repairing a surface
 
