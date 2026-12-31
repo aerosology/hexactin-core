@@ -34,12 +34,25 @@ flowchart TD
 | Diagonal reflection | Averaged sensitivities | Reduced model |
 | Rotation by 90° | Averaged sensitivities | Averaged sensitivities |
 
-On a free mesh, a reflection plane that passes through cells also leads to averaged sensitivities. A free mesh that is not mapped onto itself is
-refused for the selected symmetry.
+**Position of the plane.** On a grid, the number of cells across the plane is made even, so that the plane lies between cells. For rotations and
+diagonal reflections the axes that are exchanged receive equal numbers of cells. The grid of a box without a part (job `optimize`) is not adapted.
+A symmetry across the only layer of a plane problem cannot be used.
 
-On large models, one plane reduces the time per iteration by a factor of about 2, two planes by a factor of 3 to 4.
+On a free mesh, a reflection plane that passes through cells leads to averaged sensitivities. A free mesh whose nodes are not mapped onto each
+other within $`10^{-4}`$ of the diagonal is refused for the selected symmetry.
+
+**Computing time.** Time per iteration of the whole part relative to that of the reduced model, with 4 threads:
+
+| Case | One plane | Two planes |
+|---|--:|--:|
+| Grid of 96³ cells | 1.9 to 2.3 | 3.2 to 4 |
+| 3D beam, 331,776 cells | 1.8 | – |
+| 3D beam, 41,472 cells | 1.4 | – |
+| Body-fitted meshes with incompatible modes, 17,000 to 25,000 cells | 1.9 to 2 | 3.6 to 4.2 |
 
 ## Symmetric and antisymmetric loads
+
+Loads and, for mechanisms, the output may both be symmetric or both antisymmetric, but not one of each.
 
 Let $`\mathbf n`$ be the normal of the plane and $`\mathbf u`$ the displacement on it.
 
@@ -48,16 +61,17 @@ Let $`\mathbf n`$ be the normal of the plane and $`\mathbf u`$ the displacement 
 | Unchanged (symmetric) | $`\mathbf u \cdot \mathbf n = 0`$; tangential displacements free |
 | Reversed (antisymmetric) | Tangential displacements zero; $`\mathbf u \cdot \mathbf n`$ free |
 
+Loads, outputs and nodal springs on the plane enter the reduced model with half their value. The stress at the nodes of the plane takes the
+mirrored cells into account.
+
 The second case is admissible because the strain energy is quadratic in the displacement: reversing the load changes the sign of $`\mathbf u`$ but
 not the sensitivities, so the optimal design remains symmetric. An example is a cantilever with a transverse force at its end, with respect to its
 horizontal center plane. A [body force](optimization.md#body-forces) is reflected like any other force: the weight is symmetric with respect to
-vertical planes and antisymmetric with respect to horizontal ones. Bolts exclude this case, since unilateral contact is not invariant under load reversal.
+vertical planes and antisymmetric with respect to horizontal ones. Bolts exclude this case, since unilateral contact is not invariant under load
+reversal.
 
 Loads of [uncertain direction](optimization.md#loads-of-uncertain-direction) do not permit a reduced model, as most of their directions are not
 symmetric.
 
-Compliance, volume and output displacement always refer to the whole part.
-
----
-
-Implementation details and measurements: [working notes](../notes/symmetry.md)
+Compliance, volume and output displacement always refer to the whole part. Density, stress and displacement are returned for the whole grid as
+well; only the saved design (`DesignState.design`) contains the computed cells alone.

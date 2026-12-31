@@ -86,7 +86,7 @@ default.
 
 ---
 
-Implementation details and measurements: [working notes](../notes/solver.md)
+Measurements and graphics card in detail: [working notes](../notes/solver.md)
 
 ## References
 
