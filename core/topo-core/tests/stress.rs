@@ -5,12 +5,16 @@ mod common;
 
 use common::{MATERIAL, SOLID, corners, index, iterate, points, unloaded};
 use topo_core::discretization::{CellKind, Grid, Mesh};
-use topo_core::job::{CancelWord, Context, Job};
+use topo_core::job::{CancelWord, Context, Job, JobError};
 use topo_core::opt::{Optimization, Solid};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Block, Condition, Material, Parameters, Problem, Zone};
 
 fn solid(job: &mut Optimization, steps: usize, threads: usize) -> Option<Solid> {
+    try_solid(job, steps, threads).unwrap()
+}
+
+fn try_solid(job: &mut Optimization, steps: usize, threads: usize) -> Result<Option<Solid>, JobError> {
     iterate(job, steps).unwrap();
     let (pool, cancel) = (NativePool::new(threads).unwrap(), CancelWord::new());
     let cx = Context {
@@ -18,7 +22,7 @@ fn solid(job: &mut Optimization, steps: usize, threads: usize) -> Option<Solid> 
         cancel: &cancel,
         id: 1,
     };
-    job.solid(&cx, 0.5, 0).unwrap()
+    job.solid(&cx, 0.5, 0)
 }
 
 fn gauss() -> [f64; 2] {
@@ -428,7 +432,9 @@ fn a_run_goes_on_as_if_nothing_had_been_solved_in_between() {
             let (mut whole, mut parts) = (start(&beam), start(&beam));
             iterate(&mut whole, 20).unwrap();
             for steps in [6, 0, 8] {
-                solid(&mut parts, steps, 4);
+                // So early the part is in pieces: the solver may give up on it, which must leave no trace either.
+                let solved = try_solid(&mut parts, steps, 4);
+                assert!(matches!(solved, Ok(_) | Err(JobError::NotConverged { .. })));
             }
             iterate(&mut parts, 6).unwrap();
             assert!(parts.state() == whole.state() && parts.last() == whole.last());

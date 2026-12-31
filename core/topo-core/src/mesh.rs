@@ -758,6 +758,10 @@ impl Discretization for Free {
         solid::volumes(self, physical, level)
     }
 
+    fn around_bodies(&self, physical: &[f64], level: f64, at: &dyn Fn(usize) -> bool) -> Result<Vec<bool>, JobError> {
+        solid::around_bodies(self, physical, level, at)
+    }
+
     fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError> {
         let mesh = &self.mesh;
         let mut own = try_vec([0.0; 3], mesh.node.len())?;

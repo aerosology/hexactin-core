@@ -216,7 +216,7 @@ describe.each([
     expect(resultOf('optimize', await run(2, longer))).toMatchObject({ state: { iterations: 5, finished: 0.7 } });
   });
 
-  it('keeps the design when the solid part does not carry the load, or when there is no memory for its deformation', async () => {
+  it('keeps the design when the solid part does not carry the load, when there is no memory for its deformation, or when that is not found', async () => {
     expect(resultOf('optimize', await run(1, job(1)))).toMatchObject({ deformation: 'not-carried', state: { iterations: 1 } });
     await start({ shared, noRoom: true });
     expect(resultOf('optimize', await run(2, job(2)))).toMatchObject({ deformation: 'no-memory', state: { iterations: 2 } });
@@ -224,6 +224,8 @@ describe.each([
     const cells = { points: new Float64Array(12), cellSizes: Uint32Array.of(4), nodes: Uint32Array.of(0, 1, 2, 3), nodeOfPoint: new Uint32Array(), cellOfTriangle: new Uint32Array() };
     const onMesh = resultOf('optimize', await run(3, { ...part(1), mesh: cells }));
     expect([onMesh.meshDensity, onMesh.state.iterations]).toEqual([undefined, 1]);
+    await start({ shared, unsolved: true });
+    expect(resultOf('optimize', await run(4, job(2)))).toMatchObject({ deformation: 'not-converged', state: { iterations: 2 } });
   });
 
   it('says that it has converged', async () => {

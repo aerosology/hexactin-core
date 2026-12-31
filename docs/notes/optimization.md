@@ -26,7 +26,7 @@ more with larger cells. From $`\beta = 8`$ on, the displacement of the design is
 **Damping of this ratio.** A thin strut whose density is close to the threshold can belong to the solid part in one iteration and be missing in
 the next, so the ratio can change abruptly. An increase is adopted immediately. A decrease is adopted by only a fifth of the difference per
 iteration, on a logarithmic scale. Without this damping the volume oscillated in some runs, and the final design had up to 40 % more material than
-necessary. If the solid part does not carry the load at all, the ratio is increased, which adds material.
+necessary. If the solid part does not carry the load at all, or the solver does not converge on it, the ratio is increased, which adds material.
 
 **Loss of the load path.** If the displacement exceeds 1.5 times the limit, the design is considered to have come apart. The remaining material
 then carries no load and would be removed as well. Until the displacement is again below 1.5 times the limit, the displacement itself is

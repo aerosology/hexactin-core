@@ -2,7 +2,7 @@
 
 use super::Free;
 use super::cells::by_kind;
-use crate::bodies::Bodies;
+use crate::bodies::{Bodies, around};
 use crate::faces::{Face, Layers};
 use crate::job::{JobError, try_collect, try_vec};
 
@@ -72,4 +72,19 @@ pub fn volumes(on: &Free, physical: &[f64], level: f64) -> Result<Vec<f64>, JobE
         });
     }
     Ok(volumes)
+}
+
+pub fn around_bodies(
+    on: &Free,
+    physical: &[f64],
+    level: f64,
+    at: &dyn Fn(usize) -> bool,
+) -> Result<Vec<bool>, JobError> {
+    let mesh = &on.mesh;
+    let nodes = |cell: usize| {
+        mesh.corners(cell)
+            .iter()
+            .map(|place| mesh.node[*place as usize] as usize)
+    };
+    around(physical, level, (0..mesh.cells()).map(nodes), at)
 }

@@ -74,7 +74,7 @@ The computations.
 | File | Task |
 |---|---|
 | `lib.rs` | The modules. |
-| `bodies.rs` | `Bodies`: what hangs together. |
+| `bodies.rs` | `Bodies`: what hangs together; `around`: which nodes are at the bodies that something acts on. |
 | `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
 | `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
 | `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `evaluate`, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
@@ -92,7 +92,7 @@ The computations.
 | `grid/coarsen.rs` | `Coarsening`: from one grid to the next coarser one. |
 | `grid/filter.rs` | `Filter` of the density. |
 | `grid/plane.rs` | `Sheet`: a single layer of cells, solved directly; `Plane`, the solver under it. |
-| `grid/solid.rs` | `volumes`: what of a grid is solid above a level. |
+| `grid/solid.rs` | `volumes`: what of a grid is solid above a level; `around_bodies`. |
 | `grid/layout.rs` | `Layout`: how values lie in memory. |
 | `grid/tests.rs` | Tests of the grid. |
 | `mesh.rs` | `Free`: a mesh of any cells as a `Discretization`. |
@@ -101,7 +101,7 @@ The computations.
 | `mesh/filter.rs` | `Filter` of the density. |
 | `mesh/sheet.rs` | `Sheet`: a single layer of cells, solved directly. |
 | `mesh/folded.rs` | `Folded`: the share of a symmetric mesh that is enough. |
-| `mesh/solid.rs` | `supported`, `volumes`: what of a mesh is held, and solid above a level. |
+| `mesh/solid.rs` | `supported`, `volumes`: what of a mesh is held, and solid above a level; `around_bodies`. |
 | `mesh/sorted.rs` | `Sorted`: the mesh checked and in an order good for memory. |
 | `mesh/sparse.rs` | `Pattern`, `Graph`: sparse matrices on the nodes. |
 | `mesh/tests.rs` | Tests of the mesh. |
