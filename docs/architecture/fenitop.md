@@ -95,6 +95,7 @@ These differences affect computing time and memory, but the result only within t
 | [Body-fitted meshing, incompatible modes](cells.md) | No | Yes |
 | [Stress analysis of the solid part, export for CAD](results.md) | No, output of the densities | Yes |
 | Body forces | Yes, constant per volume and independent of the density | No |
+| Self-weight, a load proportional to the density | No | No |
 | Changes to the formulation, such as other elements or material laws | In a few lines, since the equations are written in weak form | Requires changes to the source code |
 | Computation on a cluster | Yes | No |
 
@@ -134,7 +135,7 @@ In the mechanism the first 15 iterations agree within $`10^{-6}`$. Afterwards th
 interior-point method of the fork leaves changes of about $`10^{-12}`$ in densities that have reached a bound, and the sign of these changes
 shifts the asymptotes. In the core such densities do not change at all.
 
-`hexactine run <case.json>` repeats a comparison, see [the command line](../command-line.md#hexactine-check-hexactine-run-casejson).
+`hexactine run <case.json>` repeats a comparison, see [the command line](../command-line.md#tests-and-reference-cases).
 
 ## References
 
