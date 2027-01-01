@@ -107,9 +107,8 @@ impl Lightest {
         }))
     }
 
-    /// The largest displacement in the part
-    pub fn farthest(&self, shares: &[f64], density: &[f64], u: &[f64]) -> f64 {
-        let level = shown_from(density);
+    /// The largest displacement in the part, which is there from `level` on
+    pub fn farthest(&self, shares: &[f64], density: &[f64], level: f64, u: &[f64]) -> f64 {
         let there = |node: usize| shares[node] > 0.0 && (self.loaded[node] || density[node] >= level);
         let u = u.as_chunks::<3>().0.iter().enumerate();
         largest(u.filter(|(node, _)| there(*node)).map(|(_, u)| square(*u))).sqrt()
@@ -146,7 +145,7 @@ impl Lightest {
         u: &[f64],
         derivative: &mut [f64],
     ) -> Result<Largest, JobError> {
-        let value = self.farthest(shares, density, u);
+        let value = self.farthest(shares, density, shown_from(density), u);
         let farthest = value * value;
         let u = u.as_chunks::<3>().0;
         let square = |node: usize| square(u[node]);
@@ -241,11 +240,14 @@ impl Optimization {
             None => {
                 let shares = self.on.volume_shares();
                 (
-                    lightest.farthest(shares, &finished.density, &finished.displacement),
+                    lightest.farthest(shares, &finished.density, level, &finished.displacement),
                     0.0,
                 )
             }
-            Some(counted) => (counted.highest(cx, &*self.on, &lightest.loaded, &finished)?, LEAST),
+            Some(counted) => (
+                counted.highest(cx, &*self.on, &lightest.loaded, &finished, level)?,
+                LEAST,
+            ),
         };
         if design.value == 0.0 {
             return Ok((before, Some(has)));

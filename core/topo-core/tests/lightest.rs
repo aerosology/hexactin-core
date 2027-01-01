@@ -141,6 +141,32 @@ fn the_limit_is_met_with_no_more_material_than_the_stiffest_part_needs() {
     });
 }
 
+/// The finished part is solid where the load acts, and there denser than all the rest.
+#[test]
+fn a_part_that_is_grey_everywhere_counts_as_a_whole() {
+    with(4, |cx| {
+        let (grid, problem) = beam(16, 1.0, 1.0);
+        let parameters = Parameters {
+            filter_radius: 0.2,
+            beta_interval: 2,
+            max_iterations: 11,
+            max_displacement: None,
+            max_stress: Some(30.0),
+            ..PARAMETERS
+        };
+        let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+        let last = *go(&mut job, cx).last().unwrap();
+        let most = job.physical().iter().fold(0.0, |most: f64, x| most.max(*x));
+        let solid = job.solid(cx, 0.5 * most, 0).unwrap().unwrap();
+        assert!(most < 0.4 && solid.density.contains(&1.0), "{most}");
+        let there = solid.stress.iter().zip(&solid.density);
+        let there = there.filter(|(_, rho)| **rho >= 0.5 * most);
+        let highest = there.fold(0.0, |highest: f64, (stress, _)| highest.max(*stress));
+        let has = last.stress.unwrap();
+        assert!((has / highest - 1.0).abs() < 1e-5, "{has} {highest}");
+    });
+}
+
 /// A beam as in `beam`, with the limit and the radius in its units, which keeps its best design
 fn keeping(
     [n, most]: [usize; 2],
