@@ -256,7 +256,7 @@ export interface DesignState {
   readonly beta: number;
   /** Whether the part pushes on heads and nuts of bolts, 1 or 0 for each piece. Found anew when empty. */
   readonly contact?: Uint8Array;
-  /** What the optimizer of a mechanism, with `maxDisplacement`, `maxStress` or a `body-force` remembers, a number of values per cell. */
+  /** What the optimizer of a mechanism, with `maxDisplacement`, `maxStress`, a `body-force` or `worst` remembers, a number of values per cell. */
   readonly asymptotes?: Float64Array;
   /**
    * With `maxDisplacement`: how many times as far as the design the finished part is taken to move. With `maxStress`: how many times the mean

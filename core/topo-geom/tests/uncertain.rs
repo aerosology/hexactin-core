@@ -208,7 +208,7 @@ fn a_share_gives_the_same_part() {
     }
 }
 
-/// Up to version 1.4 the whole was computed.
+/// Up to version 1.5 the whole was computed.
 #[test]
 fn a_saved_design_of_the_whole_goes_on_in_the_share() {
     for (on_mesh, weight, coarse) in [

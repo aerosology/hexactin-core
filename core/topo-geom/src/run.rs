@@ -71,13 +71,13 @@ impl Start {
         self.take_share(conditions, cells, |cell| symmetry.computed_cell(grid.cells, cell).0)
     }
 
-    /// Whether the whole is computed in spite of a symmetry. An optimizer outside that is made for version 1.4 or older has designs of the
+    /// Whether the whole is computed in spite of a symmetry. An optimizer outside that is made for version 1.5 or older has designs of the
     /// whole with forces of uncertain direction.
     fn needs_whole(&self, conditions: &[FaceCondition]) -> bool {
         self.for_evaluation && conditions.iter().any(is_turning)
     }
 
-    /// Up to version 1.4 a symmetric part with forces of uncertain direction was computed as a whole. A design saved from there becomes that
+    /// Up to version 1.5 a symmetric part with forces of uncertain direction was computed as a whole. A design saved from there becomes that
     /// of the share: `of_cell` gives for each of the `whole` cells the computed one that stands for it.
     fn take_share(
         &mut self,
