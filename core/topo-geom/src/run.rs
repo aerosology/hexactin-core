@@ -1,5 +1,6 @@
 //! An optimization of a part from its surface and conditions to the densities of its grid, in short steps.
 
+mod near;
 mod refined;
 
 use crate::place::Solved;
@@ -10,13 +11,13 @@ use crate::place::{
 use crate::scan::bad;
 use crate::vector::{Vec3, bounds};
 use crate::{Surface, Volume};
+use near::{Around, Current, SOFT, Small};
 use std::borrow::Cow;
-use std::ops::{Deref, DerefMut};
 use topo_core::accelerator::Accelerator;
 use topo_core::discretization::{Grid, Mesh};
 use topo_core::job::{Context, Job, JobError, Status, try_collect, try_vec};
 use topo_core::mesh::Folded;
-use topo_core::opt::{Kept, Near, Optimization, Remains, Solid, State};
+use topo_core::opt::{Kept, Near, Optimization, Solid, State};
 use topo_core::problem::{Material, Parameters, Problem};
 use topo_core::symmetry::{Loads, Symmetry, Turn};
 
@@ -49,16 +50,10 @@ pub struct PartInGrid {
 pub struct Coarse {
     /// With large cubes; fewer if they converge there
     pub iterations: usize,
-    /// After these iterations only the cubes up to so far from the material are computed, in the unit of the part. They move along with it: see
-    /// [`RENEWED`]. At least the radius of the filter.
+    /// After these iterations only the cubes up to so far from the material are computed, in the unit of the part. At least the radius of
+    /// the filter. Every ten iterations it is determined anew which these are.
     pub near: Option<f64>,
 }
-
-/// After every so many iterations it is determined anew which cubes are near the material.
-const RENEWED: usize = 10;
-/// The small cubes near the material start with at most this β, as a design with a larger one hardly moves any more: in trials the part got
-/// 2 % heavier.
-const SOFT: f64 = 2.0;
 
 pub struct Start {
     pub parameters: Parameters,
@@ -311,9 +306,9 @@ impl Stage {
                 let part = match start.coarse.take() {
                     Some(coarse) => match Run::coarse(part, &mut start, coarse, cx)? {
                         Ok(run) => return Ok(Self::Running(Box::new(run))),
-                        Err(part) => match coarse.near {
+                        Err((part, from)) => match coarse.near {
                             Some(reach) => {
-                                let run = Run::around(part, start, coarse.iterations, reach, cx)?;
+                                let run = Run::around(part, start, from, reach, cx)?;
                                 return Ok(Self::Running(Box::new(run)));
                             }
                             None => part,
@@ -465,31 +460,6 @@ impl Stage {
     }
 }
 
-/// Without one only while other cells take over, and after an error in that.
-struct Current(Option<Optimization>);
-
-impl Current {
-    fn take(&mut self) -> Result<Remains, JobError> {
-        let job = self.0.take();
-        job.map(Optimization::into_state)
-            .ok_or_else(|| JobError::BadInput("this run has failed before".into()))
-    }
-}
-
-impl Deref for Current {
-    type Target = Optimization;
-
-    fn deref(&self) -> &Optimization {
-        self.0.as_ref().expect("a run is over after an error")
-    }
-}
-
-impl DerefMut for Current {
-    fn deref_mut(&mut self) -> &mut Optimization {
-        self.0.as_mut().expect("a run is over after an error")
-    }
-}
-
 /// A run from its first iteration on, seen as one on the cells and nodes that the page knows.
 pub struct Run {
     job: Current,
@@ -511,85 +481,15 @@ struct Finer {
     near: Option<f64>,
 }
 
-struct Around {
-    small: Small,
-    reach: f64,
-    /// Before these everything is computed.
-    from: usize,
-    /// The number of iterations after which it was determined last what is near
-    renewed: Option<usize>,
-}
-
-/// What it takes to place the small cubes, more than once
-struct Small {
-    part: PartInGrid,
-    symmetry: Symmetry,
-    /// Of the whole run
-    parameters: Parameters,
-    keeps_best: bool,
-}
-
-impl Small {
-    fn place(&self, cx: &Context<'_>) -> Result<Placed, JobError> {
-        let Self {
-            part,
-            symmetry,
-            parameters,
-            ..
-        } = self;
-        let mut placed = place(
-            &part.surface,
-            &part.grid,
-            part.material,
-            &part.conditions,
-            Some(symmetry),
-            cx,
-        )?
-        .split(&part.together, &part.weights, part.worst)?;
-        spare(
-            &mut placed.problem,
-            &part.surface,
-            None,
-            &part.grid,
-            &part.conditions,
-            parameters.max_stress.map(|_| parameters.filter_radius),
-            cx,
-        )?;
-        Ok(placed)
-    }
-
-    fn start(
-        &self,
-        Placed { inside, problem, acts }: Placed,
-        from: Option<State>,
-        near: Option<Near>,
-        kept: Option<Kept>,
-    ) -> Result<(Optimization, Acts), JobError> {
-        let Self {
-            part,
-            symmetry,
-            parameters,
-            keeps_best,
-        } = self;
-        let mut job = match near {
-            Some(near) => Optimization::near_material(&part.grid, inside, problem, symmetry, *parameters, from, near)?,
-            None => Optimization::on_symmetric_grid(&part.grid, Some(inside), problem, symmetry, *parameters, from)?,
-        };
-        if *keeps_best {
-            job.keep_best(kept)?;
-        }
-        Ok((job, acts.mirrored(&part.grid, symmetry)?))
-    }
-}
-
 impl Run {
-    /// Gives the part back if the run has to begin with the cubes of its grid.
+    /// Gives the part back if the run has to begin with the cubes of its grid, with the number of iterations from which on only those near
+    /// the material are needed.
     fn coarse(
         part: PartInGrid,
         start: &mut Start,
         Coarse { iterations, near }: Coarse,
         cx: &Context<'_>,
-    ) -> Result<Result<Self, PartInGrid>, JobError> {
+    ) -> Result<Result<Self, (PartInGrid, usize)>, JobError> {
         let Start {
             parameters, keeps_best, ..
         } = *start;
@@ -629,13 +529,15 @@ impl Run {
         start.take_half(&part.conditions, &part.grid, &symmetry)?;
         let from = match &start.from {
             // A design of the large cubes after all their iterations still tells where the material is.
-            Some(state) if near.is_none() && state.iterations >= iterations => return Ok(Err(part)),
+            Some(state) if near.is_none() && state.iterations >= iterations => return Ok(Err((part, iterations))),
             Some(state) => match coarser_state(computed, state)? {
-                Some(state) => Some(state),
-                None => return Ok(Err(part)),
+                None if near.is_none() || state.iterations >= iterations => return Ok(Err((part, iterations))),
+                coarser => coarser,
             },
             None => None,
         };
+        // Either the large cubes ended early or there never were any, which the same part shows once more.
+        let was_small = start.from.is_some() && from.is_none();
         let job = place(
             &part.surface,
             &coarse,
@@ -666,7 +568,8 @@ impl Run {
             .map(|job| (job, placed.acts))
         });
         let (job, acts) = match job {
-            Err(JobError::BadInput(_)) => return Ok(Err(part)),
+            Err(JobError::BadInput(_)) => return Ok(Err((part, iterations))),
+            Ok(_) if was_small => return Ok(Err((part, 0))),
             job => job?,
         };
         let view = Box::new(View::of(&coarse, &symmetry));
@@ -689,46 +592,8 @@ impl Run {
         }))
     }
 
-    /// With small cubes from the start: the run goes on from one that had them already, or cannot have large ones.
-    fn around(part: PartInGrid, mut start: Start, from: usize, reach: f64, cx: &Context<'_>) -> Result<Self, JobError> {
-        let symmetry = symmetry(
-            &part.surface,
-            &part.conditions,
-            &part.together,
-            &part.chosen,
-            part.mirror_each,
-            cx,
-        )?;
-        start.take_half(&part.conditions, &part.grid, &symmetry)?;
-        let Start {
-            parameters,
-            from: state,
-            keeps_best,
-            kept,
-            ..
-        } = start;
-        let small = Small {
-            part,
-            symmetry,
-            parameters,
-            keeps_best,
-        };
-        let (job, acts) = small.start(small.place(cx)?, state, Some(Near::Design), kept)?;
-        Ok(Self {
-            job: Current(Some(job)),
-            view: View::of(&small.part.grid, &small.symmetry),
-            acts: Some(acts),
-            finer: None,
-            around: Some(Around {
-                small,
-                reach,
-                from,
-                renewed: None,
-            }),
-        })
-    }
-
-    /// As [`Optimization::step`]. The first iteration with the small cubes is in one step with the change to them.
+    /// As [`Optimization::step`]. The first iteration with the small cubes is in one step with the change to them. An error in a change of
+    /// cells may end the run: only its message is left then, and [`Run::job`] must not be called.
     pub fn step(&mut self, cx: &Context<'_>) -> Result<Status, JobError> {
         if let Some(finer) = &self.finer {
             let most = finer.small.parameters.max_iterations;
@@ -743,15 +608,7 @@ impl Run {
             }
             self.refine(cx)?;
         }
-        let State { iterations, .. } = *self.job.state();
-        let Some(around) = &self.around else {
-            return self.job.step(cx);
-        };
-        let goes_on = iterations < around.small.parameters.max_iterations;
-        let is_due = iterations >= around.from && iterations.is_multiple_of(RENEWED);
-        if goes_on && is_due && around.renewed != Some(iterations) {
-            self.renew(cx)?;
-        }
+        self.renew(cx)?;
         self.job.step(cx)
     }
 
@@ -795,43 +652,14 @@ impl Run {
         self.put(job, acts, accelerator);
         let iterations = self.job.state().iterations;
         self.around = self.finer.take().and_then(|Finer { small, near, .. }| {
-            Some(Around {
+            near.map(|reach| Around {
                 small,
-                reach: near?,
+                reach,
                 from: iterations,
                 renewed: Some(iterations),
             })
         });
         Ok(())
-    }
-
-    /// Determines anew which cells are near the material.
-    fn renew(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
-        let Some(Around {
-            small, reach, renewed, ..
-        }) = &mut self.around
-        else {
-            return Ok(());
-        };
-        let near = Near::Material {
-            physical: try_collect(self.job.densities(cx)?.iter().map(|x| *x as f32))?,
-            reach: *reach,
-        };
-        let placed = small.place(cx)?;
-        // Two solvers at a time would take twice the memory.
-        let (state, kept, accelerator) = self.job.take()?;
-        *renewed = Some(state.iterations);
-        let (job, acts) = small.start(placed, Some(state), Some(near), kept)?;
-        self.put(job, acts, accelerator);
-        Ok(())
-    }
-
-    fn put(&mut self, mut job: Optimization, acts: Acts, accelerator: Option<Box<dyn Accelerator>>) {
-        if let Some(accelerator) = accelerator {
-            job.accelerate(accelerator);
-        }
-        self.acts = Some(acts);
-        self.job = Current(Some(job));
     }
 
     /// As [`Optimization::accelerate`]. The small cubes take the graphics card over from the large ones.

@@ -32,7 +32,7 @@ pub use evaluate::Evaluation;
 use kept::Best;
 pub use kept::Kept;
 use lightest::Lightest;
-pub use near::Near;
+pub use near::{Near, Remains};
 use std::borrow::Cow;
 pub use stress::Stress;
 use stress::Stressed;
@@ -78,23 +78,6 @@ pub struct State {
     /// moves, with a [limited stress](Parameters::max_stress) how many times the mean stress of the design its highest one
     /// is, see [`Optimization::follow_finished`]. 1 otherwise, and at the start.
     pub finished: f64,
-}
-
-impl State {
-    /// For a design that is to change once more as much as at the start: with a β of at most this, and with new asymptotes.
-    pub fn begin_again(&mut self, beta: f64) -> Result<(), JobError> {
-        self.beta = self.beta.min(beta);
-        if !self.asymptotes.is_empty() {
-            let around = [0.0, 0.0, -asymptotes::START, asymptotes::START];
-            let all = around
-                .into_iter()
-                .flat_map(|off| self.design.iter().map(move |x| x + off));
-            let mut anew = try_vec(0.0, asymptotes::KEPT_ARRAYS * self.design.len())?;
-            anew.iter_mut().zip(all).for_each(|(to, x)| *to = x);
-            self.asymptotes = anew;
-        }
-        Ok(())
-    }
 }
 
 /// Compliance and volume belong to the design the iteration started with, `change` to the update at its end, as in the
@@ -196,9 +179,6 @@ struct Carried {
     /// For every node whether a cell around it has solid material
     around: Vec<bool>,
 }
-
-/// What is left of an [`Optimization`] for another one that goes on from it
-pub type Remains = (State, Option<Kept>, Option<Box<dyn Accelerator>>);
 
 pub struct Optimization {
     parameters: Parameters,
@@ -365,21 +345,6 @@ impl Optimization {
         from: Option<State>,
     ) -> Result<Self, JobError> {
         Self::on_share_of_grid(grid, inside, problem, symmetry, parameters, from, None)
-    }
-
-    /// [`Optimization::on_symmetric_grid`] that computes only the cells `near` the material. The volume fraction and the volume of an
-    /// iteration still refer to the whole part. Everywhere else the design is exactly 0, and a computed cell never gets there, so a run can go
-    /// on from its state with [`Near::Design`].
-    pub fn near_material(
-        grid: &Grid,
-        inside: Vec<[f32; 8]>,
-        problem: Problem,
-        symmetry: &Symmetry,
-        parameters: Parameters,
-        from: Option<State>,
-        near: Near,
-    ) -> Result<Self, JobError> {
-        Self::on_share_of_grid(grid, Some(inside), problem, symmetry, parameters, from, Some(near))
     }
 
     fn on_share_of_grid(
@@ -606,12 +571,6 @@ impl Optimization {
     /// Takes the graphics card back, for the optimization that follows this one.
     pub fn release(&mut self) -> Option<Box<dyn Accelerator>> {
         self.on.release()
-    }
-
-    /// Frees everything but what another one needs to go on from this one.
-    pub fn into_state(mut self) -> Remains {
-        let accelerator = self.release();
-        (self.state, self.best.and_then(|best| best.kept), accelerator)
     }
 
     pub fn last(&self) -> Option<Iteration> {

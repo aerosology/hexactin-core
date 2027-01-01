@@ -364,3 +364,91 @@ fn a_reach_below_the_filter_radius_is_refused() {
         }
     });
 }
+
+/// The derivatives of two designs count for the worst of several loads. Without any change between them the update would hardly move.
+#[test]
+fn the_small_cubes_begin_with_large_steps() {
+    on(4, |cx| {
+        let mut run = Case { worst: true, ..PLAIN }.start(cx).unwrap();
+        let rows = go(&mut run, cx, 23);
+        assert!(rows[20..].iter().all(|row| row.change > 0.09), "{:?}", &rows[20..]);
+    });
+}
+
+/// A strut of it may be gone from the design by the time the cells are determined anew.
+#[test]
+fn the_best_design_is_analyzed_with_all_its_cells() {
+    on(4, |cx| {
+        let parameters = Parameters {
+            volume_fraction: 1.0,
+            max_displacement: Some(3.0),
+            beta_interval: 4,
+            max_iterations: 52,
+            ..PARAMETERS
+        };
+        let case = || Case {
+            keeps_best: true,
+            near: Some(1.5),
+            parameters,
+            ..PLAIN
+        };
+        let farthest = |run: &mut Run| {
+            run.job_mut().show_kept();
+            let solid = run.job_mut().solid(cx, 0.5, 0).unwrap().unwrap();
+            solid.displacement.iter().fold(0.0, |most: f64, u| most.max(u.abs()))
+        };
+        let mut run = case().start(cx).unwrap();
+        go(&mut run, cx, 50);
+        let mut from = state(&run);
+        let kept = run.job().kept().cloned();
+        let before = farthest(&mut run);
+        for (cell, x) in from.design.iter_mut().enumerate() {
+            let [i, k] = [cell % 40, cell / (40 * 6)];
+            if (15..25).contains(&i) && k >= 15 && *x > 0.0 {
+                *x = 1e-12;
+            }
+        }
+        let number = kept.as_ref().unwrap().iteration.number;
+        let mut run = Case {
+            from: Some(from),
+            kept,
+            ..case()
+        }
+        .start(cx)
+        .unwrap();
+        go(&mut run, cx, 51);
+        assert_eq!(run.job().kept().unwrap().iteration.number, number);
+        close(farthest(&mut run), before, 1e-3);
+    });
+}
+
+/// Then the small ones begin before the iterations for the large ones are over, and nothing but the design tells.
+#[test]
+fn a_run_whose_large_cubes_ended_early_goes_on_with_the_same_cells() {
+    on(4, |cx| {
+        let case = || Case {
+            first: 50,
+            parameters: Parameters {
+                tolerance: 0.07,
+                max_iterations: 60,
+                ..PARAMETERS
+            },
+            ..PLAIN
+        };
+        let mut whole = case().start(cx).unwrap();
+        let rows = go(&mut whole, cx, 60);
+        assert!(
+            share(&whole) < 0.9 && rows.len() < 50,
+            "{} {}",
+            share(&whole),
+            rows.len()
+        );
+        let mut before = case().start(cx).unwrap();
+        go(&mut before, cx, 12);
+        assert!(state(&before).iterations == 12 && share(&before) == 1.0 && before.contact().is_empty());
+        let from = Some(state(&before));
+        let mut rest = Case { from, ..case() }.start(cx).unwrap();
+        assert_eq!(go(&mut rest, cx, 60).last().unwrap().number, rows.len());
+        close(share(&rest), share(&whole), 1e-2);
+    });
+}

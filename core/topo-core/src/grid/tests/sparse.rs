@@ -48,12 +48,33 @@ fn bars(cells: [usize; 3]) -> (Grid, Vec<[f32; 8]>, Problem) {
 }
 
 fn both(cells: [usize; 3], penalty: f64) -> (Grid, [Cubes; 2]) {
-    let (grid, inside, problem) = bars(cells);
+    let both = on_both_layouts(bars(cells), penalty);
+    let [whole, sparse] = &both.1;
+    assert!(3 * sparse.layout.len < whole.layout.len && !sparse.layout.is_full());
+    both
+}
+
+/// With a slot of one block of cells, so that each of its nodes lies at another block as well.
+fn slotted_plate() -> (Grid, Vec<[f32; 8]>, Problem) {
+    let cells = [24, 12, 6];
+    let (grid, _, problem) = bars(cells);
+    let inside = (0..grid.cell_count()).map(|cell| {
+        let [i, j, _] = crate::discretization::place(cells, cell);
+        if i / 8 == 1 && (3..9).contains(&j) {
+            [0.0; 8]
+        } else {
+            [1.0 - 0.01 * (cell % 7) as f32; 8]
+        }
+    });
+    let inside = inside.collect();
+    (grid, inside, problem)
+}
+
+fn on_both_layouts((grid, inside, problem): (Grid, Vec<[f32; 8]>, Problem), penalty: f64) -> (Grid, [Cubes; 2]) {
     let parameters = Parameters { penalty, ..PARAMETERS };
     let mirrored = [[None, Some(Loads::Kept), None]];
     let sparse = Cubes::new(&grid, Some(&inside), None, &problem, &parameters, &mirrored).unwrap();
-    let whole = Layout::new(cells).unwrap();
-    assert!(3 * sparse.layout.len < whole.len && !sparse.layout.is_full());
+    let whole = Layout::new(grid.cells).unwrap();
     let whole = Cubes::on_layout(whole, &grid, Some(&inside), None, &problem, &parameters, &mirrored).unwrap();
     (grid, [whole, sparse])
 }
@@ -153,8 +174,10 @@ impl Accelerator for Listening {
 
 #[test]
 fn a_graphics_card_sees_the_whole_box() {
-    for penalty in [3.0, 2.5] {
-        let (grid, both) = both(BOXES[0], penalty);
+    let slotted = || on_both_layouts(slotted_plate(), 3.0);
+    let [_, plate] = slotted().1;
+    assert!(!plate.layout.is_full() && plate.layout.len == Layout::new(plate.layout.cells).unwrap().len);
+    for (grid, both) in [both(BOXES[0], 3.0), both(BOXES[0], 2.5), slotted()] {
         let seen = both.map(|mut on| {
             let seen = Arc::new(Mutex::new(vec![]));
             on.accelerate(Box::new(Listening(seen.clone())));

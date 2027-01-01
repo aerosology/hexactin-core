@@ -197,8 +197,10 @@ impl Layout {
         })
     }
 
+    /// Every block of nodes may have a place although one of cells has none.
     pub fn is_full(&self) -> bool {
-        self.tables.there.len() == self.tables.nodes.len()
+        let tables = &self.tables;
+        tables.there.len() == tables.nodes.len() && tables.cells.iter().all(|block| *block != ABSENT)
     }
 
     pub fn cell_count(&self) -> usize {
