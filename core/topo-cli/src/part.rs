@@ -13,7 +13,7 @@ use topo_core::opt::Iteration;
 use topo_core::problem::{Aim, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{Body, FaceCondition, Spot, plan, sampling_grid, turns};
-use topo_geom::run::{PartInGrid, Run, Stage, Start};
+use topo_geom::run::{Coarse, PartInGrid, Run, Stage, Start};
 use topo_geom::{AtNodes, Fitted, OpenFile, Part, Surface, Volume, body_fitted, flat_fitted, iso_surface, msh, vtu};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -280,7 +280,10 @@ pub fn optimize(
         .iter()
         .map(turn)
         .collect::<std::result::Result<Vec<Turn>, _>>()?;
-    let coarse = file.continuation.map(|c| c.coarse_iterations);
+    let coarse = file.continuation.map(|c| Coarse {
+        iterations: c.coarse_iterations,
+        near: c.near_material,
+    });
     let grid = match (&part.volume, file.cell_size) {
         (Some(volume), None) => sampling_grid(&part.surface, volume)?,
         (None, Some(cell)) => plan(&part.surface, cell, &chosen, coarse.is_some(), cx)?.grid,

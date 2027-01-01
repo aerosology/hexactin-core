@@ -10,7 +10,7 @@ use topo_core::problem::{Aim, Material, Parameters};
 use topo_core::symmetry::{Loads, Turn};
 use topo_geom::body_fitted;
 use topo_geom::place::{FaceCondition, Per, plan, sampling_grid};
-use topo_geom::run::{PartInGrid, Run, Stage, Start};
+use topo_geom::run::{Coarse, PartInGrid, Run, Stage, Start};
 
 fn with<T>(threads: usize, run: impl FnOnce(&Context<'_>) -> T) -> T {
     let (pool, cancel) = (NativePool::new(threads).unwrap(), CancelWord::new());
@@ -128,7 +128,7 @@ impl Case {
                 from,
                 keeps_best: false,
                 kept: None,
-                coarse: self.coarse,
+                coarse: self.coarse.map(|iterations| Coarse { iterations, near: None }),
                 for_evaluation: self.for_evaluation,
             },
         );

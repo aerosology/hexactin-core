@@ -148,6 +148,7 @@ The computations.
 | `opt/kept.rs` | `Kept`: the best design of a run with such a limit. |
 | `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement or stress. |
 | `opt/directions.rs` | `Directions`: forces of uncertain direction, on a share each with what it becomes beyond the planes. |
+| `opt/near.rs` | `Near`: which cells are computed if it is only those near the material. |
 | `opt/update.rs` | One update of the design, by the criteria or the asymptotes. |
 | `opt/weight.rs` | `Weight`: a body force, which follows the density. |
 | `opt/projection.rs` | `project`: pushes densities to 0 and 1. |

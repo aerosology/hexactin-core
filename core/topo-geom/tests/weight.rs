@@ -12,7 +12,7 @@ use topo_core::symmetry::Turn;
 use topo_geom::Surface;
 use topo_geom::place::{Allowed, Effect, FaceCondition, Per, Spot, plan, symmetries};
 use topo_geom::recalculate::Recalculation;
-use topo_geom::run::{PartInGrid, Run, Stage, Start};
+use topo_geom::run::{Coarse, PartInGrid, Run, Stage, Start};
 
 type Vec3 = [f64; 3];
 
@@ -105,7 +105,7 @@ fn run(
             from: None,
             keeps_best: false,
             kept: None,
-            coarse,
+            coarse: coarse.map(|iterations| Coarse { iterations, near: None }),
             for_evaluation: false,
         };
         let mut stage = Stage::Part(part, start);

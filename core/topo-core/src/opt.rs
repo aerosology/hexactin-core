@@ -9,6 +9,7 @@ mod evaluate;
 mod kept;
 mod lightest;
 mod multipliers;
+mod near;
 mod projection;
 mod stress;
 mod update;
@@ -31,6 +32,7 @@ pub use evaluate::Evaluation;
 use kept::Best;
 pub use kept::Kept;
 use lightest::Lightest;
+pub use near::Near;
 use std::borrow::Cow;
 pub use stress::Stress;
 use stress::Stressed;
@@ -76,6 +78,23 @@ pub struct State {
     /// moves, with a [limited stress](Parameters::max_stress) how many times the mean stress of the design its highest one
     /// is, see [`Optimization::follow_finished`]. 1 otherwise, and at the start.
     pub finished: f64,
+}
+
+impl State {
+    /// For a design that is to change once more as much as at the start: with a β of at most this, and with new asymptotes.
+    pub fn begin_again(&mut self, beta: f64) -> Result<(), JobError> {
+        self.beta = self.beta.min(beta);
+        if !self.asymptotes.is_empty() {
+            let around = [0.0, 0.0, -asymptotes::START, asymptotes::START];
+            let all = around
+                .into_iter()
+                .flat_map(|off| self.design.iter().map(move |x| x + off));
+            let mut anew = try_vec(0.0, asymptotes::KEPT_ARRAYS * self.design.len())?;
+            anew.iter_mut().zip(all).for_each(|(to, x)| *to = x);
+            self.asymptotes = anew;
+        }
+        Ok(())
+    }
 }
 
 /// Compliance and volume belong to the design the iteration started with, `change` to the update at its end, as in the
@@ -178,6 +197,9 @@ struct Carried {
     around: Vec<bool>,
 }
 
+/// What is left of an [`Optimization`] for another one that goes on from it
+pub type Remains = (State, Option<Kept>, Option<Box<dyn Accelerator>>);
+
 pub struct Optimization {
     parameters: Parameters,
     state: State,
@@ -200,6 +222,8 @@ pub struct Optimization {
     /// Whether the solver still has the design evaluated last, with the contacts of its last load
     evaluated: Evaluated,
     zones: Vec<Zone>,
+    /// Which cells are, if it is only those [near the material](Optimization::near_material)
+    computed: Option<Vec<bool>>,
     /// As from [`Symmetry::orbits`].
     orbits: Vec<u32>,
     /// How often the whole part has what is computed.
@@ -240,7 +264,7 @@ impl Optimization {
         parameters: Parameters,
         from: Option<State>,
     ) -> Result<Self, JobError> {
-        Self::on_cubes(grid, None, problem, parameters, from, &[[None; 3]])
+        Self::on_cubes(grid, None, None, problem, parameters, from, &[[None; 3]])
     }
 
     /// [`Optimization::on_grid`] for a free mesh. Nodes without a cell have no equation and the density 0; a support on
@@ -325,7 +349,7 @@ impl Optimization {
         parameters: Parameters,
         from: Option<State>,
     ) -> Result<Self, JobError> {
-        Self::on_cubes(grid, Some(inside), problem, parameters, from, &[[None; 3]])
+        Self::on_cubes(grid, Some(inside), None, problem, parameters, from, &[[None; 3]])
     }
 
     /// Keeps the design symmetric, and computes only the half, quarter or eighth of the grid that [`Symmetry`] names.
@@ -335,10 +359,37 @@ impl Optimization {
     pub fn on_symmetric_grid(
         grid: &Grid,
         inside: Option<Vec<[f32; 8]>>,
-        mut problem: Problem,
+        problem: Problem,
         symmetry: &Symmetry,
         parameters: Parameters,
         from: Option<State>,
+    ) -> Result<Self, JobError> {
+        Self::on_share_of_grid(grid, inside, problem, symmetry, parameters, from, None)
+    }
+
+    /// [`Optimization::on_symmetric_grid`] that computes only the cells `near` the material. The volume fraction and the volume of an
+    /// iteration still refer to the whole part. Everywhere else the design is exactly 0, and a computed cell never gets there, so a run can go
+    /// on from its state with [`Near::Design`].
+    pub fn near_material(
+        grid: &Grid,
+        inside: Vec<[f32; 8]>,
+        problem: Problem,
+        symmetry: &Symmetry,
+        parameters: Parameters,
+        from: Option<State>,
+        near: Near,
+    ) -> Result<Self, JobError> {
+        Self::on_share_of_grid(grid, Some(inside), problem, symmetry, parameters, from, Some(near))
+    }
+
+    fn on_share_of_grid(
+        grid: &Grid,
+        inside: Option<Vec<[f32; 8]>>,
+        mut problem: Problem,
+        symmetry: &Symmetry,
+        parameters: Parameters,
+        mut from: Option<State>,
+        near: Option<Near>,
     ) -> Result<Self, JobError> {
         grid.check()?;
         problem.check(grid.cell_count(), grid.node_count())?;
@@ -348,21 +399,29 @@ impl Optimization {
             check_shares(&inside, grid)?;
         }
         let half = symmetry.reduce(grid, &mut inside, &mut problem)?;
+        let orbits = symmetry.orbits(grid)?;
+        let near = near
+            .map(|near| near::leave_out(near, &half, &mut inside, &problem, &orbits, from.as_mut()))
+            .transpose()?;
+        let (computed, whole) = near.unzip();
         let inside = cut.then_some(&inside[..]);
         let mirrored = symmetry.mirrored(!problem.turning.is_empty());
-        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, &mirrored)?;
+        let mut job = Self::on_cubes(&half, inside, whole, problem, parameters, from, &mirrored)?;
+        job.computed = computed;
         if let (Some(directions), Ok(by_load)) = (&mut job.directions, <&[_; 4]>::try_from(&mirrored[..])) {
             directions.on_share(by_load);
         }
-        job.orbits = symmetry.orbits(grid)?;
+        job.orbits = orbits;
         job.copies = symmetry.copies() as f64;
         Ok(job)
     }
 
-    /// The grid goes on beyond its end along the axes that are `mirrored`, for each load or once for all.
+    /// The grid goes on beyond its end along the axes that are `mirrored`, for each load or once for all. `whole` is the volume of the part
+    /// in cells, where `inside` has only some of it.
     fn on_cubes(
         grid: &Grid,
         inside: Option<&[[f32; 8]]>,
+        whole: Option<f64>,
         mut problem: Problem,
         parameters: Parameters,
         from: Option<State>,
@@ -377,7 +436,7 @@ impl Optimization {
             ));
         }
         let Some(inside) = inside else {
-            check_solid(&problem.zones, |_| 1.0, &parameters)?;
+            check_solid(&problem.zones, |_| 1.0, None, &parameters)?;
             check_saved(
                 from.as_ref(),
                 grid.cell_count(),
@@ -403,7 +462,7 @@ impl Optimization {
         }
         spare_slivers(&mut problem, grid, inside)?;
         problem.check(grid.cell_count(), grid.node_count())?;
-        check_solid(&problem.zones, |cell| part[cell], &parameters)?;
+        check_solid(&problem.zones, |cell| part[cell], whole, &parameters)?;
         check_saved(
             from.as_ref(),
             grid.cell_count(),
@@ -411,7 +470,7 @@ impl Optimization {
             &problem,
             &parameters,
         )?;
-        let on = Box::new(Cubes::new(grid, Some(inside), None, &problem, &parameters, mirrored)?);
+        let on = Box::new(Cubes::new(grid, Some(inside), whole, &problem, &parameters, mirrored)?);
         let mut job = Self::new(on, problem, parameters, from)?;
         for (x, share) in job.state.design.iter_mut().zip(&part) {
             *x = if *share > 0.0 { *x } else { 0.0 };
@@ -523,6 +582,7 @@ impl Optimization {
             placed: None,
             evaluated: Evaluated::None,
             zones,
+            computed: None,
             mechanism,
             lightest,
             best: None,
@@ -548,6 +608,12 @@ impl Optimization {
         self.on.release()
     }
 
+    /// Frees everything but what another one needs to go on from this one.
+    pub fn into_state(mut self) -> Remains {
+        let accelerator = self.release();
+        (self.state, self.best.and_then(|best| best.kept), accelerator)
+    }
+
     pub fn last(&self) -> Option<Iteration> {
         self.last
     }
@@ -570,6 +636,13 @@ impl Optimization {
     /// step. A first step at the limit fills them from the design it has. After [`Optimization::show_kept`] those of that one.
     pub fn physical(&self) -> &[f64] {
         self.shown().map_or(&self.physical, |kept| &kept.physical)
+    }
+
+    /// The filtered and projected densities of the design that the next iteration starts with. [`Optimization::physical`] then has them as well.
+    pub fn densities(&mut self, cx: &Context<'_>) -> Result<&[f64], JobError> {
+        self.hide_kept();
+        self.find_physical(cx, self.state.beta)?;
+        Ok(&self.physical)
     }
 
     /// Of the [`State`], for one of the [`Problem::load`]s
@@ -858,10 +931,17 @@ fn spare_slivers(problem: &mut Problem, grid: &Grid, inside: &[[f32; 8]]) -> Res
     Ok(())
 }
 
-/// Refuses solid zones that alone need more than the volume allowed. `share` is the volume of a cell.
-fn check_solid(zones: &[Zone], share: impl Fn(usize) -> f64, parameters: &Parameters) -> Result<(), JobError> {
+/// Refuses solid zones that alone need more than the volume allowed. `share` is the volume of a cell, `whole` that of the part unless it is the
+/// sum of them.
+fn check_solid(
+    zones: &[Zone],
+    share: impl Fn(usize) -> f64,
+    whole: Option<f64>,
+    parameters: &Parameters,
+) -> Result<(), JobError> {
     let volume = |of: &dyn Fn(Zone) -> bool| (0..zones.len()).filter(|c| of(zones[*c])).map(&share).sum::<f64>();
-    check_solid_share(volume(&|zone| zone == Zone::Solid) / volume(&|_| true), parameters)
+    let whole = whole.unwrap_or_else(|| volume(&|_| true));
+    check_solid_share(volume(&|zone| zone == Zone::Solid) / whole, parameters)
 }
 
 /// `solid` is the share of the volume in solid zones.
@@ -1011,6 +1091,11 @@ impl Job for Optimization {
             largest => largest.as_ref().map(|(largest, _)| largest.value),
         };
         let change = self.update(cx, number, beta, &mut analysis, apart)?;
+        if let Some(computed) = &self.computed {
+            for (x, computed) in self.state.design.iter_mut().zip(computed) {
+                *x = if *computed { x.max(near::LEAST) } else { 0.0 };
+            }
+        }
         let own = analysis.compliances.iter().zip(&self.weights);
         let worst = own.max_by(|((a, _), _), ((b, _), _)| a.total_cmp(b));
         let compliance = match worst {

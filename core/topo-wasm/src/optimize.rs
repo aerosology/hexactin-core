@@ -9,7 +9,7 @@ use topo_core::opt::{Iteration, Kept, State, Stress};
 use topo_core::problem::{Block, Condition, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{Effect, symmetries_of_box};
-use topo_geom::run::{Run, Stage, Start};
+use topo_geom::run::{Coarse, Run, Stage, Start};
 use wasm_bindgen::prelude::*;
 
 /// Six numbers per block: the smallest x, y and z, then the largest.
@@ -150,6 +150,8 @@ pub struct OptimizationParameters {
     pub solver_tolerance: Option<f64>,
     /// For a part in a grid only: so many iterations are done with cubes twice as large.
     pub coarse_iterations: Option<f64>,
+    /// With `coarse_iterations` only: after them only the cubes up to so far from the material are computed.
+    pub near_material: Option<f64>,
     /// For a part whose designs come from outside, to `evaluate`
     pub for_evaluation: bool,
     /// With a limited displacement or stress only: as `Optimization::keep_best`
@@ -234,7 +236,12 @@ impl OptimizationParameters {
             kept: self.kept.take(),
             coarse: self
                 .coarse_iterations
-                .map(|n| count(n, "number of iterations with larger cubes"))
+                .map(|n| {
+                    Ok::<_, Failure>(Coarse {
+                        iterations: count(n, "number of iterations with larger cubes")?,
+                        near: self.near_material,
+                    })
+                })
                 .transpose()?,
             for_evaluation: self.for_evaluation,
         })

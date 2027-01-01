@@ -476,6 +476,26 @@ test('mesh continuation gives the same design here and natively, also when it is
   expect(checksum(seen.whole)).toBe(await natively(path('fixtures/jobs/bracket-continuation.json')));
 });
 
+test('small cells near the material only give the same design here and natively, and after a stop', async ({ page }) => {
+  test.setTimeout(180_000);
+  const seen = await page.evaluate(async (cellSize) => {
+    const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
+    const opened = (await geometry.run(await topo.bracket('stl'))).result;
+    const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: [], continuation: true })).result;
+    const spec = topo.bracketPart(opened, grid, cellSize, 24);
+    const part = { ...spec, parameters: { ...spec.parameters, volumeFraction: 0.25 }, continuation: { coarseIterations: 10, nearMaterial: 5 } };
+    const { state: whole } = (await engine.run(part)).result;
+    const { state: first } = (await engine.run({ ...part, parameters: { ...part.parameters, maxIterations: 22 } })).result;
+    const { state: rest } = (await engine.run({ ...part, from: first })).result;
+    return { at: whole.iterations, whole: [...whole.design], rest: [...rest.design] };
+  }, CELL);
+  expect(seen.at).toBe(24);
+  const empty = (design: readonly number[]) => design.map((x) => x === 0);
+  expect(empty(seen.rest)).toEqual(empty(seen.whole));
+  expect(Math.max(...seen.rest.map((x, i) => Math.abs(x - (seen.whole[i] ?? NaN))))).toBeLessThan(1e-3);
+  expect(checksum(seen.whole)).toBe(await natively(path('fixtures/jobs/bracket-near-material.json')));
+});
+
 test('a result calculated once more is the same with one and with several threads', async ({ page }) => {
   test.setTimeout(180_000);
   const seen = await page.evaluate(async () => {

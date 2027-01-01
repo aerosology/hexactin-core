@@ -202,6 +202,7 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
       actTogether(problem, spec.cases);
       if (spec.worst && spec.cases) problem.worst();
       p.coarse_iterations = spec.continuation?.coarseIterations;
+      p.near_material = spec.continuation?.nearMaterial;
       if (spec.from) goOn(api, p, spec.cases ? fromEarlier(spec.from, spec.worst ? spec.cases.length : 1, conditions.some(({ type }) => type === 'body-force')) : spec.from);
     }
     if (spec.mirrorEach) problem.mirror_each();

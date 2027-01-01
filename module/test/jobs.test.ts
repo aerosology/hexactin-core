@@ -711,6 +711,13 @@ it('looks for the number of threads anew when the large cells are done', async (
   expect(rows.map((i) => i.threads)).toEqual([1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1]);
 });
 
+it('hands on how far from the material the small cells are computed', async () => {
+  await start({ shared: false });
+  await run(1, { ...part(2), continuation: { coarseIterations: 1, nearMaterial: 4 } });
+  await run(2, { ...part(2), continuation: { coarseIterations: 1 } });
+  expect(standIn.given.filter(([name]) => name === 'coarse')).toEqual([['coarse', 1, 4], ['coarse', 1]]);
+});
+
 it('looks for the number of threads with the graphics card too', async () => {
   await start({ shared: true, cardMs: 1, stepMs: 210, mostThreads: 2 });
   readAtOnce(1);

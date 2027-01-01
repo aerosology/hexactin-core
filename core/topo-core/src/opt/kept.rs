@@ -17,7 +17,7 @@ pub struct Kept {
 
 #[derive(Default)]
 pub(super) struct Best {
-    kept: Option<Kept>,
+    pub(super) kept: Option<Kept>,
     /// Whether it stands in for the design that the run has now
     is_shown: bool,
 }

@@ -82,6 +82,19 @@ With the option `continuation` the optimization starts on a grid with cells of t
 design is transferred to the fine grid, where the optimization goes on. This shortens the computation but may lead to a different local optimum.
 It is therefore off by default. It is available for grids of cubes only.
 
+### Small cells near the material only
+
+In a light part most of the small cells stay empty. With `nearMaterial` only those up to this distance from the material of the coarse design are
+computed. All others are left out of the computation as if they did not belong to the part. Volume fraction and volume still refer to the
+whole part. The set of cells is determined anew every 10 iterations, so it follows struts that move, become thicker or disappear. The distance
+must be at least the filter radius; two to three times the filter radius proved sufficient.
+
+| Property | Consequence |
+|---|---|
+| A strut that the coarse design does not show is not found later. | The coarse phase needs enough iterations to form all struts. |
+| As long as the material does not join each load with a support, the design does not yet show where material is needed. | All cells are computed until it does, which is checked every 10 iterations. |
+| A design with a steep projection hardly changes any more. | The small cells start with $`\beta \le 2`$, and the run needs enough iterations to reach the largest $`\beta`$ again. |
+
 ---
 
 Mesh generator and mesh continuation in detail: [working notes](../notes/cells.md)

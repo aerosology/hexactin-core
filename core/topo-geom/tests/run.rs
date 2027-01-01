@@ -14,7 +14,7 @@ use topo_core::symmetry::Turn;
 use topo_geom::Surface;
 use topo_geom::body_fitted;
 use topo_geom::place::{FaceCondition, Per, coarser, plan, sampling_grid};
-use topo_geom::run::{PartInGrid, Run, Stage, Start};
+use topo_geom::run::{Coarse, PartInGrid, Run, Stage, Start};
 
 fn on<T>(threads: usize, run: impl FnOnce(&Context<'_>) -> T) -> T {
     let (pool, cancel) = (NativePool::new(threads).unwrap(), CancelWord::new());
@@ -128,7 +128,7 @@ impl Case {
             from: self.from,
             keeps_best: self.keeps_best,
             kept: self.kept,
-            coarse: self.coarse,
+            coarse: self.coarse.map(|iterations| Coarse { iterations, near: None }),
             for_evaluation: false,
         };
         let mut stage = Stage::Part(part, start);
