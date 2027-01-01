@@ -325,6 +325,7 @@ const SOLID: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 /// Bolted, and pulled down at one side.

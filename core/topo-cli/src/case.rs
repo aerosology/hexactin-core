@@ -300,6 +300,7 @@ impl Case {
             max_stress: None,
             conservatism: json["conservatism"].as_f64(),
             bending_modes: json["bendingModes"].as_bool().unwrap_or(false),
+            solver_tolerance: None,
         };
         let material = Material {
             young: number("E")?,

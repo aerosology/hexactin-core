@@ -86,12 +86,16 @@ fn a_part_is_compared_with_its_image_and_then_its_loads() {
         found(&surface, &conditions)
     };
     assert_eq!(with_force([1.0, 0.5, 0.0]), mirrors(ByPart, ByPart, ByAll));
-    // Most directions are not symmetric, so all of the part is needed.
+    // The sum of forces along the axes, each of which falls onto itself or is reversed
     let mut uncertain = conditions.clone();
     if let FaceCondition::Force { aim, .. } = &mut uncertain[1] {
         *aim = Some(Aim::Any);
     }
-    assert_eq!(found(&surface, &uncertain), mirrors(ByPart, ByPart, ByPart));
+    assert_eq!(found(&surface, &uncertain), mirrors(ByPart, ByAll, ByAll));
+    if let FaceCondition::Force { force, .. } = &mut uncertain[1] {
+        *force = [0.0, 0.0, 1.0];
+    }
+    assert_eq!(found(&surface, &uncertain), mirrors(ByPart, ByAll, Reversing));
     // Along the normal of a plane, its image is reversed.
     assert_eq!(with_force([0.0, 0.0, 1.0]), mirrors(ByPart, ByAll, Reversing));
     assert_eq!(with_force([0.0, 1.0, 0.5]), mirrors(ByPart, ByPart, ByPart));
@@ -142,6 +146,18 @@ fn two_forces_can_be_the_images_of_each_other() {
     );
     let all_four = vec![out, back, pull(1, 4.0, [0.0, 1.0, 0.0]), pull(1, 0.0, [0.0, -1.0, 0.0])];
     assert_eq!(shared(all_four), [true; 5]);
+    // Two of uncertain direction do not turn together, and across a diagonal one along x becomes one along y.
+    let uncertain = |d: usize, at: f64, force| {
+        let mut pull = pull(d, at, force);
+        if let FaceCondition::Force { aim, .. } = &mut pull {
+            *aim = Some(Aim::Any);
+        }
+        pull
+    };
+    let apart = vec![uncertain(0, 4.0, [1.0, 0.0, 0.0]), uncertain(0, 0.0, [-1.0, 0.0, 0.0])];
+    assert_eq!(shared(apart), [false, true, false, false, false]);
+    let above = vec![uncertain(2, 6.0, [0.0, 0.0, 1.0])];
+    assert_eq!(shared(above), [true, true, false, false, false]);
     // Four forces that twist the part: every mirror reverses them, a quarter turn does not change them.
     let twist = vec![
         pull(0, 4.0, [0.0, 1.0, 0.0]),
@@ -249,6 +265,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 const STEEL: Material = Material {
     young: 210_000.0,

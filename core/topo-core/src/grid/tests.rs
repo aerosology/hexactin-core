@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::accelerator::Answer;
+use crate::gradients::TOLERANCE;
 use crate::job::CancelWord;
 use crate::pool::NativePool;
 use crate::problem::Material;
@@ -25,6 +26,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 fn grid(cells: [usize; 3], size: [f64; 3]) -> Grid {
@@ -237,7 +239,7 @@ fn two_steps_on_the_coarser_grids_save_iterations_for_struts() {
             }
             on.set_density(cx, &density).unwrap();
             let mut u = vec![0.0; load.len()];
-            (on.solve(cx, &load, &mut u).unwrap(), u)
+            (on.solve(cx, TOLERANCE, &load, &mut u).unwrap(), u)
         })
     };
     let (one, three, (many, _)) = (solve(1, false), solve(3, false), solve(3, true));
@@ -285,16 +287,35 @@ fn a_bar_under_tension_stretches_as_in_the_book() {
             // Two load cases at once, the second one twice as large
             let both = [load.clone(), load.iter().map(|f| 2.0 * f).collect()].concat();
             let mut u = vec![0.0; both.len()];
-            let iterations = on.solve(cx, &both, &mut u).unwrap();
+            let iterations = on.solve(cx, TOLERANCE, &both, &mut u).unwrap();
             assert!(iterations <= 20, "{grid:?}: {iterations} iterations");
             let size = pull / YOUNG * length[0];
             let (one, two) = u.split_at(load.len());
             assert!(largest_difference(one, &exact) < 1e-7 * size, "{grid:?}");
             assert!(largest_difference(two, &exact.iter().map(|x| 2.0 * x).collect::<Vec<_>>()) < 2e-7 * size);
             // Solved already: the start vector is the solution.
-            assert!(on.solve(cx, &both, &mut u).unwrap() <= 1);
+            assert!(on.solve(cx, TOLERANCE, &both, &mut u).unwrap() <= 1);
         });
     }
+}
+
+#[test]
+fn a_larger_tolerance_ends_earlier_and_close_to_the_solution() {
+    let grid = grid([16, 8, 8], [0.25; 3]);
+    let load = everywhere(&grid, |x| [0.0, 0.0, if x[0] == 4.0 { -1.0 } else { 0.0 }]);
+    with_threads(4, |cx| {
+        let mut on = cubes(&grid, clamped(&grid), |_| ());
+        on.set_density(cx, &vec![1.0; grid.node_count()]).unwrap();
+        let mut solve = |tolerance| {
+            let mut u = vec![0.0; load.len()];
+            (on.solve(cx, tolerance, &load, &mut u).unwrap(), u)
+        };
+        let ((many, exact), (few, close)) = (solve(TOLERANCE), solve(1e-4));
+        assert!(few < many, "{few} {many}");
+        let size = largest_difference(&exact, &vec![0.0; exact.len()]);
+        let off = largest_difference(&close, &exact) / size;
+        assert!(off > 1e-8 && off < 1e-3, "{off}");
+    });
 }
 
 /// For a clamped bar of 2n × n × n cells under shear.
@@ -305,7 +326,7 @@ fn iterations(n: usize, density: impl Fn([f64; 3]) -> f64) -> usize {
         let density: Vec<f64> = (0..grid.node_count()).map(|node| density(place(&grid, node))).collect();
         on.set_density(cx, &density).unwrap();
         let load = everywhere(&grid, |x| [0.0, 0.0, if x[0] > 1.99 { -1.0 } else { 0.0 }]);
-        on.solve(cx, &load, &mut vec![0.0; load.len()]).unwrap()
+        on.solve(cx, TOLERANCE, &load, &mut vec![0.0; load.len()]).unwrap()
     })
 }
 
@@ -355,7 +376,7 @@ fn a_load_on_a_fixed_place_does_nothing() {
                 *load += if *fixed { on_fixed } else { 0.0 };
             }
             let mut u = vec![0.0; load.len()];
-            on.solve(cx, &load, &mut u).unwrap();
+            on.solve(cx, TOLERANCE, &load, &mut u).unwrap();
             u
         })
     };
@@ -372,7 +393,7 @@ fn what_nothing_holds_is_reported() {
         let mut on = cubes(&grid, fixed, |_| ());
         on.set_density(cx, &vec![1.0; grid.node_count()]).unwrap();
         let load = everywhere(&grid, |x| [0.0, 0.0, if x[0] == 6.0 { 1.0 } else { 0.0 }]);
-        let result = on.solve(cx, &load, &mut vec![0.0; load.len()]);
+        let result = on.solve(cx, TOLERANCE, &load, &mut vec![0.0; load.len()]);
         assert!(matches!(result, Err(JobError::NotConverged { .. })), "{result:?}");
     });
 }
@@ -415,7 +436,7 @@ fn both_ways_to_the_stiffness_agree() {
             let mut on = cubes(&grid, clamped(&grid), |p| p.penalty = penalty);
             on.set_density(cx, &noise(grid.node_count(), 5)).unwrap();
             let mut u = vec![0.0; load.len()];
-            let iterations = on.solve(cx, &load, &mut u).unwrap();
+            let iterations = on.solve(cx, TOLERANCE, &load, &mut u).unwrap();
             (dot(&u, &load), iterations)
         };
         let ((fast, a), (stored, b)) = (solve(3.0), solve(3.0f64.next_up()));
@@ -515,7 +536,7 @@ fn a_broken_graphics_card_does_not_change_the_solution() {
             }
             on.set_density(cx, &noise(grid.node_count(), 1)).unwrap();
             let mut u = vec![0.0; f.len()];
-            on.solve(cx, &f, &mut u).unwrap();
+            on.solve(cx, TOLERANCE, &f, &mut u).unwrap();
             u
         })
     };
@@ -615,7 +636,7 @@ fn a_single_layer_is_solved_directly_and_as_exactly() {
                 let mut solve = |density: &[f64]| {
                     on.set_density(cx, density).unwrap();
                     let mut u = vec![0.0; case.problem.load.len()];
-                    let iterations = on.solve(cx, &case.problem.load, &mut u).unwrap();
+                    let iterations = on.solve(cx, TOLERANCE, &case.problem.load, &mut u).unwrap();
                     assert!(on.on_grids != directly);
                     (iterations, u)
                 };
@@ -664,7 +685,7 @@ fn a_layer_whose_planes_move_differently_is_solved_as_a_whole() {
                 on.sheet.take_if(|_| !directly);
                 on.set_density(cx, &density).unwrap();
                 let mut u = vec![0.0; case.problem.load.len()];
-                on.solve(cx, &case.problem.load, &mut u).unwrap();
+                on.solve(cx, TOLERANCE, &case.problem.load, &mut u).unwrap();
                 assert!(on.on_grids, "{n}");
                 u
             };

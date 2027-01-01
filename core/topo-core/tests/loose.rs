@@ -29,6 +29,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 /// What of the plate is solid beside two beams along its long sides, which hold it at x = 0 and are pulled at the other end

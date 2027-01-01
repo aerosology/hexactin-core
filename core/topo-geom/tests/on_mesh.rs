@@ -37,6 +37,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 fn with<T>(run: impl FnOnce(&Context<'_>) -> T) -> T {

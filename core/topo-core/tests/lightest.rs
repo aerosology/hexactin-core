@@ -23,6 +23,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 /// The full beam moves about half as far.
@@ -39,10 +40,15 @@ fn with<T>(threads: usize, run: impl FnOnce(&Context<'_>) -> T) -> T {
 
 /// A plane cantilever of 2 by 1 `unit`, `n` cells high, with a load in the middle of its end.
 fn beam(n: usize, unit: f64, force: f64) -> (Grid, Problem) {
+    beam_of(n, 1, unit, force)
+}
+
+/// The same with so many `layers` of cells
+fn beam_of(n: usize, layers: usize, unit: f64, force: f64) -> (Grid, Problem) {
     let h = unit / n as f64;
     let grid = Grid {
-        cells: [2 * n, n, 1],
-        size: [h, h, unit],
+        cells: [2 * n, n, layers],
+        size: [h, h, unit / layers as f64],
         origin: [0.0; 3],
     };
     let block = |min: [f64; 3], max: [f64; 3]| {
@@ -264,6 +270,30 @@ fn a_free_mesh_keeps_the_limit() {
         let last = *go(&mut job, cx).last().unwrap();
         let share = farthest(&mut job, cx) / most;
         assert!((0.9..1.03).contains(&share) && last.volume < 0.7, "{share} {last:?}");
+    });
+}
+
+/// The solution for the derivative of the displacement as well: the iteration counts the one with the most steps.
+#[test]
+fn a_larger_tolerance_of_the_solver_saves_steps_and_hardly_changes_the_part() {
+    with(4, |cx| {
+        let run = |solver_tolerance| {
+            let (grid, problem) = beam_of(16, 8, 1.0, 1.0);
+            let parameters = Parameters {
+                solver_tolerance,
+                beta_interval: 10,
+                max_iterations: 60,
+                ..PARAMETERS
+            };
+            let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+            let rows = go(&mut job, cx);
+            let steps: usize = rows.iter().map(|row| row.solver_iterations).sum();
+            (steps, rows[rows.len() - 1].volume, farthest(&mut job, cx))
+        };
+        let ((many, exact, far), (few, volume, moved)) = (run(None), run(Some(1e-6)));
+        assert!(10 * few < 9 * many, "{few} {many}");
+        assert!((volume / exact - 1.0).abs() < 1e-3, "{volume} {exact}");
+        assert!((moved / far - 1.0).abs() < 1e-3, "{moved} {far}");
     });
 }
 

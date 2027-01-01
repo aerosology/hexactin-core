@@ -140,7 +140,7 @@ The computations.
 | `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms, of the lightest part and with a body force. |
 | `opt/contact.rs` | Finds which contacts hold. |
 | `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement or stress. |
-| `opt/directions.rs` | `Directions`: forces of uncertain direction. |
+| `opt/directions.rs` | `Directions`: forces of uncertain direction, on a share each with what it becomes beyond the planes. |
 | `opt/update.rs` | One update of the design, by the criteria or the asymptotes. |
 | `opt/weight.rs` | `Weight`: a body force, which follows the density. |
 | `opt/projection.rs` | `project`: pushes densities to 0 and 1. |
@@ -268,6 +268,7 @@ What the module calls.
 | `part.rs` | Own parts: `faces`, `optimize` a job file, `mesh_file`. |
 | `evaluate.rs` | Stress and displacement of a result: `evaluate` on the cells of the run, `recalculate` along its surface. |
 | `cut.rs` | `cut`: the surface of a result cut with the part, as `result-mesh.ts` does; `bodies_of`. |
+| `threads.rs` | `Look`: the number of threads that computes an optimization fastest. |
 | `tidy.rs` | `tidy`, as `result-tidy.ts`. |
 | `pockets.rs` | `up_to_pockets`, `pocket_in`, as `pockets.ts`. |
 | `case.rs` | `Case`: the reference cases, and how far a result is from them. |

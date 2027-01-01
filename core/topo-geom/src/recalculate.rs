@@ -502,6 +502,7 @@ impl Recalculation {
             max_stress: None,
             conservatism: (!problem.turning.is_empty()).then_some(0.0),
             bending_modes: true,
+            solver_tolerance: None,
         };
         let solid = State {
             design: try_vec(1.0, folded.as_ref().map_or(&volume.mesh, |f| &f.mesh).kinds.len())?,
