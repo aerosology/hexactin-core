@@ -90,8 +90,8 @@ impl Lightest {
             return bad("a part as light as possible finds its volume itself: its volume fraction has to be 1");
         }
         let nodes = problem.fixed.len() / 3;
-        if problem.load.len() > 3 * nodes {
-            return bad("displacement and stress can be limited for one load only");
+        if problem.load.len() > 3 * nodes || !problem.weights.is_empty() {
+            return bad("displacement and stress can be limited for one load only, not for load cases");
         }
         let counted = match limit {
             Limit::Stress(_) => Some(Counted::new(&problem.spared, &problem.zones, on)?),

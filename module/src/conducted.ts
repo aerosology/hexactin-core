@@ -1,4 +1,4 @@
-/** The jobs that ask the core many times: load cases, natural frequencies and buckling. */
+/** The jobs that ask the core many times: the worst of several load cases, a limited stress in each, natural frequencies and buckling. */
 import { EngineClient, EngineError, type EngineWorker } from '../../interface/client';
 import type { CarriedMass, FindBucklingSpec, FindFrequenciesSpec } from '../../interface/cases';
 import type { JobSpec, OptimizePartSpec, OptimizeProgress } from '../../interface/protocol';
@@ -57,7 +57,7 @@ const isAbove0 = (x: number): boolean => x > 0 && x < Infinity;
 function checkCases({ cases = [], vibration, conditions, continuation, mesh, mirrorEach, parameters: { maxStress, maxDisplacement, maxCompliance } }: OptimizePartSpec): void {
   if (!cases.length && !vibration) throw refuse('there is no load case');
   if (!cases.every(({ weight }) => isAbove0(weight))) throw refuse('the weight of a load case must be above 0');
-  if (continuation) throw refuse('load cases and natural frequencies cannot be optimized with larger cells first');
+  if (continuation) throw refuse('neither the worst load case, a limited stress in each nor a natural frequency can be optimized with larger cells first');
   if (maxDisplacement !== undefined || maxCompliance !== undefined) throw refuse('load cases and natural frequencies cannot be optimized with a limited displacement or compliance');
   if (conditions.some((condition) => condition.type === 'output' || (condition.type === 'force' && condition.aim))) throw refuse('load cases and natural frequencies cannot be optimized with an output or a force of uncertain direction');
   if (!vibration) return;

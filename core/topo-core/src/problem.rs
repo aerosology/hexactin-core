@@ -315,8 +315,8 @@ impl Problem {
         if self.turning.is_empty() {
             return Ok(());
         }
-        require(self.load.len() == 3 * nodes, || {
-            "a force of uncertain direction cannot be computed beside other loads: fix its direction".into()
+        require(self.load.len() == 3 * nodes && self.weights.is_empty(), || {
+            "a force of uncertain direction cannot be computed in load cases: fix its direction".into()
         })?;
         let number = self.turning.len();
         require(number <= MOST_TURNING, || {
@@ -760,7 +760,7 @@ mod tests {
             p.turning[0].spread = vec![1.0; 7]
         });
         says("mechanism", down, Aim::Any, |p| p.output = vec![1.0; 24]);
-        says("beside other loads", down, Aim::Any, |p| p.load = vec![1.0; 48]);
+        says("in load cases", down, Aim::Any, |p| p.load = vec![1.0; 48]);
         says("a bolt", down, Aim::Any, |p| {
             p.contacts = vec![Contact {
                 spring: ON_FACE,

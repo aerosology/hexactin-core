@@ -4,13 +4,13 @@ import type { DesignState } from '../../../interface/protocol';
 /** The core multiplies densities, so an empty cell would stay empty. It has none itself. */
 const LEAST = 1e-3;
 
-/** As the core goes on with it. */
-export function fromEarlier(state: DesignState): DesignState {
-  const { design, asymptotes } = state;
-  if (!asymptotes?.length) return { ...state, design: design.map((x) => x || LEAST) };
+/** As the core goes on with it. `weighs`: whether the part has a body force. Without one the core keeps no `asymptotes`; a run for the worst case does. */
+export function fromEarlier({ asymptotes, ...rest }: DesignState, weighs: boolean): DesignState {
+  const { design } = rest;
+  if (!weighs || !asymptotes?.length) return { ...rest, design: design.map((x) => x || LEAST) };
   // Now there are five values per cell.
   const count = design.length;
-  if (asymptotes.length !== 4 * count) return state;
+  if (asymptotes.length !== 4 * count) return { ...rest, asymptotes };
   // The last design, the one before, the distance of both asymptotes from the last one, and a derivative that is not needed.
   const converted = asymptotes.slice();
   for (let i = 0; i < count; i++) {
@@ -18,5 +18,5 @@ export function fromEarlier(state: DesignState): DesignState {
     converted[2 * count + i] = last - distance;
     converted[3 * count + i] = last + distance;
   }
-  return { ...state, asymptotes: converted };
+  return { ...rest, asymptotes: converted };
 }

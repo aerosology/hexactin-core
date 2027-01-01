@@ -452,8 +452,10 @@ impl Optimization {
         if loads == 1 {
             weights = vec![1.0];
         }
-        let all: f64 = weights.iter().sum();
-        weights.iter_mut().for_each(|w| *w /= all);
+        // By the largest first, as their sum may be too large for a number
+        let most = weights.iter().copied().fold(0.0, f64::max);
+        let all: f64 = weights.iter().map(|w| w / most).sum();
+        weights.iter_mut().for_each(|w| *w = *w / most / all);
         let pieces = contacts.len() * loads;
         let search = (state.contact.len() != pieces).then_some(Search {
             holds: try_vec(true, pieces)?,
@@ -874,16 +876,17 @@ fn check_saved(
 ) -> Result<(), JobError> {
     let limited = parameters.max_displacement.is_some() || parameters.max_stress.is_some();
     let contacts = problem.contacts.len() * (problem.load.len() / (3 * nodes));
+    let has_goal = !problem.output.is_empty() || limited;
     // By the method of moving asymptotes after its first iteration
+    let moves = has_goal || problem.weighs();
     let is_kept = |iterations, asymptotes: &[f64]| {
+        if iterations == 0 || !moves {
+            return asymptotes.is_empty();
+        }
         let arrays = asymptotes.len() / cells;
-        let has_goal = !problem.output.is_empty() || limited;
         asymptotes.len().is_multiple_of(cells)
-            && if iterations == 0 || !(has_goal || problem.weighs()) {
-                arrays == 0
-            } else {
-                arrays == asymptotes::KEPT_ARRAYS || (!has_goal && arrays == asymptotes::KEPT_IF_FITTED)
-            }
+            && (arrays == asymptotes::KEPT_ARRAYS || (!has_goal && arrays == asymptotes::KEPT_IF_FITTED))
+            && asymptotes::enclose(asymptotes, cells)
     };
     if let Some(State {
         design,
@@ -1079,6 +1082,9 @@ mod tests {
         assert_eq!(refusal(0, &[], Some(1.0)), "");
         assert!(refusal(5, &[], Some(1.0)).contains("saved design"));
         assert!(refusal(5, &[0.5, 0.5, f64::NAN, 1.0], Some(1.0)).contains("saved design"));
+        // Not between its asymptotes, so saved by another optimizer
+        assert!(refusal(5, &[0.5, 0.5, 0.5, 1.0], Some(1.0)).contains("saved design"));
+        assert!(refusal(5, &[0.5, 0.5, 0.0, 0.4], Some(1.0)).contains("saved design"));
         assert!(refusal(0, &[], None).contains("needs a limit"));
     }
 

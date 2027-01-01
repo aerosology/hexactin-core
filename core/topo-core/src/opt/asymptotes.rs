@@ -40,6 +40,14 @@ pub const KEPT_ARRAYS: usize = 4;
 /// finer grid can go on with them.
 pub const KEPT_IF_FITTED: usize = KEPT_ARRAYS + 1;
 
+/// Whether what an update has `kept` has a design between its asymptotes. The worst of several load cases has another optimizer, which
+/// keeps as many numbers of another meaning.
+pub fn enclose(kept: &[f64], cells: usize) -> bool {
+    let array = |n: usize| &kept[n * cells..(n + 1) * cells];
+    let pairs = array(2).iter().zip(array(3));
+    array(0).iter().zip(pairs).all(|(x, (low, high))| low < x && x < high)
+}
+
 /// One value per cell in each slice.
 pub struct Update<'a> {
     pub goal: &'a [f64],

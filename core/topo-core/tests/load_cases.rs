@@ -296,6 +296,18 @@ fn neither_units_nor_the_mesh_matter() {
 }
 
 #[test]
+fn only_the_ratio_of_the_weights_matters() {
+    let of = |weights: [f64; 2]| {
+        let (grid, problem) = beam([4, 2, 2], 1.0, &[DOWN, ASIDE], &weights);
+        run(&grid, problem, PARAMETERS, None).1.design
+    };
+    // The sum of the larger ones is too large for a number.
+    for factor in [f64::MIN_POSITIVE, 1.5 * 2f64.powi(1022)] {
+        assert_eq!(of([factor, 2.0 * factor]), of([1.0, 2.0]));
+    }
+}
+
+#[test]
 fn what_does_not_fit_together_is_refused() {
     let refusal = |weights: &[f64], parameters: Parameters| {
         let (grid, problem) = beam([4, 2, 2], 1.0, &[DOWN, ASIDE], weights);
@@ -318,4 +330,7 @@ fn what_does_not_fit_together_is_refused() {
         ..PARAMETERS
     };
     assert!(refusal(&[1.0, 2.0], limited).contains("one load only"));
+    let (grid, problem) = beam([4, 2, 2], 1.0, &[DOWN], &[1.0]);
+    let one = Optimization::on_grid(&grid, problem, limited, None).err().unwrap();
+    assert!(one.to_string().contains("not for load cases"));
 }

@@ -1,6 +1,6 @@
 /**
- * Stands between the page and the relay. Most messages only pass. Load cases, natural frequencies and buckling are jobs that ask the
- * core many times: their parts run here, one after the other, and the page sees one job.
+ * Stands between the page and the relay. Most messages only pass. Natural frequencies, buckling, and of several load cases the worst or a
+ * limited stress in each are jobs that ask the core many times: their parts run here, one after the other, and the page sees one job.
  */
 import type { EngineWorker } from '../../interface/client';
 import { INTERFACE, type Capabilities, type FromEngine, type Issue, type JobId, type JobKind, type JobProgress, type JobResult, type JobSpec, type ToEngine } from '../../interface/protocol';

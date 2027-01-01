@@ -5,7 +5,7 @@ mod common;
 use common::{MATERIAL, SOLID, index, iterate, unloaded};
 use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::{CancelWord, Context, Job};
-use topo_core::opt::{Optimization, Solid, Stress};
+use topo_core::opt::{Optimization, Solid, State, Stress};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Block, Condition, Parameters, Problem, Zone};
 
@@ -301,6 +301,20 @@ fn a_run_goes_on_without_the_last_derivatives() {
         });
         assert_eq!(without == with, same, "{iterations}");
     }
+}
+
+/// A run with larger cubes first takes the derivatives along.
+#[test]
+fn the_last_derivatives_do_not_depend_on_the_mesh() {
+    let [coarse, fine] = [2, 4].map(|n| {
+        let (grid, problem, parameters) = bridge(n, 1.0, 1.0);
+        let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+        iterate(&mut job, 1).unwrap();
+        let State { design, asymptotes, .. } = job.state();
+        let last = &asymptotes[4 * design.len()..];
+        last.iter().map(|x| x.abs()).sum::<f64>() / design.len() as f64
+    });
+    close(coarse, fine, 0.1);
 }
 
 #[test]

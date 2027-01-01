@@ -168,11 +168,12 @@ Without `cases` all forces act at the same time. With it they act in groups, one
 
 | Entry | Meaning |
 |---|---|
-| `forces` | The numbers of the forces of this load case in `conditions`, counted from 0. A force can be in several load cases; one that is in none does not act. |
+| `forces` | The numbers of the forces of this load case in `conditions`, counted from 0. A force can be in several load cases and has to be in one. |
 | `weight` | Above 0. The optimization minimizes the weighted mean of the compliances; only the ratios of the weights matter. |
 
-Supports, zones and body forces belong to every load case. Twice the force already counts four times as much at equal weight, because the compliance
-is proportional to its square. Load cases are not available for mechanisms, forces of uncertain direction, `maxDisplacement` and `maxStress`.
+Supports and zones belong to every load case, and so does a body force unless one of the load cases names it: then it acts only in those that do.
+Twice the force already counts four times as much at equal weight, because the compliance is proportional to its square. Load cases are not available
+for mechanisms, forces of uncertain direction, `maxDisplacement` and `maxStress`.
 
 **Symmetry.** A mirror plane has to keep or to reverse each load case as a whole; a pull across the plane, for example, is reversed by it. The load
 cases need not behave alike. Only the symmetric share of the part is computed.

@@ -396,7 +396,7 @@ fn what_cannot_be_evaluated_is_refused() {
             .err()
             .unwrap()
             .to_string()
-            .contains("one load only")
+            .contains("needs a weight for each")
     );
     let mut mechanism = beam(&grid, &[DOWN]);
     mechanism.output = loads(&end(&grid, 0.0), ASIDE);

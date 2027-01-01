@@ -439,6 +439,12 @@ mod tests {
         for moved in stretch(2) {
             assert!(moved[1] > 1e-2 * STRETCH, "{moved:?}");
         }
+        // In no case, so in each
+        job["cases"] = json!([{"weight": 2, "forces": [2]}, {"weight": 1, "forces": [1]}]);
+        let of = |load: usize| reports(&folder, &job, load).map(|report| after(&report, "force: mean displacement"));
+        for moved in [0, 1].into_iter().flat_map(of) {
+            assert!(moved[1] > 1e-2 * STRETCH, "{moved:?}");
+        }
     }
 
     #[test]

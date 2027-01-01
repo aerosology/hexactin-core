@@ -281,17 +281,18 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
     if (mesh) onMesh(problem, mesh);
     for (const condition of conditions) add(problem, condition);
     if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
-    if (spec.mirrorEach) problem.mirror_each();
     if (spec.kind === 'analyze-part') {
       actTogether(problem, withoutWeight(spec.loads));
       if (spec.half) problem.half(Uint8Array.from(spec.half, (like) => HALVES.indexOf(like)));
       p.for_evaluation = !isHalf(spec.half);
     } else {
       if (spec.cases?.length === 0) throw badInput('there is no load case');
+      if (spec.cases && !spec.cases.every(({ weight }) => weight > 0)) throw badInput('the weight of a load case must be above 0');
       actTogether(problem, spec.cases);
       p.coarse_iterations = spec.continuation?.coarseIterations;
-      if (spec.from) goOn(p, spec.cases ? fromEarlier(spec.from) : spec.from);
+      if (spec.from) goOn(p, spec.cases ? fromEarlier(spec.from, conditions.some(({ type }) => type === 'body-force')) : spec.from);
     }
+    if (spec.mirrorEach) problem.mirror_each();
     return api.OptimizationJob.on_part(id, problem, p);
   } finally {
     p.free();
