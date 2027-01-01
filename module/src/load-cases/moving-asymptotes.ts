@@ -1,7 +1,6 @@
 /**
  * The next design where optimality criteria do not do: of a part whose material is a load as well, so that a cell may harm by growing and the
- * volume is a limit that need not be reached; of a part that is to be good in the worst of its load cases; and of one with other limits than
- * that of its volume.
+ * volume is a limit that need not be reached; and of one with other limits than that of its volume.
  *
  * Written from publications:
  * - the approximation and its asymptotes, with all constants: K. Svanberg, "MMA and GCMMA - two methods for nonlinear optimization",

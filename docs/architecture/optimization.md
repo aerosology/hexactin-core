@@ -94,14 +94,14 @@ and three solutions of the filter equation. Body forces add a term, see [below](
 \rho_e^{\text{new}} = \mathrm{clip}\!\left( \rho_e \sqrt{\frac{-\,\partial c / \partial \rho_e}{\lambda\; \partial V / \partial \rho_e}} \right) .
 ```
 
-With several [load cases](load-cases.md), $`c`$ is the weighted mean of their compliances.
+With several [load cases](load-cases.md), $`c`$ is the weighted mean of their compliances. For the worst of them the next method is used.
 `clip` limits the change per iteration to `moveLimit` and the value to its bounds. The Lagrange multiplier $`\lambda`$ is found by bisection such
 that the volume constraint is satisfied.
 
-**The method of moving asymptotes** (MMA) [[4]](#references) serves the problems with two constraints described below and the minimum
-compliance with body forces. Each iteration replaces
+**The method of moving asymptotes** (MMA) [[4]](#references) serves the problems with two constraints described below, the worst of
+several load cases and the minimum compliance with body forces. Each iteration replaces
 objective and constraints by separable convex approximations, whose asymptotes adapt to the history of each variable. The subproblem is solved
-through its two Lagrange multipliers. With body forces the approximation of the compliance also has the derivatives of the previous design
+through its two Lagrange multipliers. With body forces and for the worst load case the approximation of the compliance also has the derivatives of the previous design
 [[6]](#references), see [the formulas](load-cases.md#approximation). This is left out where it yields no minimum and after an increase of $`\beta`$.
 
 The bounds are $`[0, 1]`$ in general, $`[0.99, 1]`$ in prescribed solid zones and $`[0, 0.01]`$ in prescribed voids. The physical density of nodes
@@ -274,7 +274,7 @@ analyses. Afterwards each iteration updates it from the current solution for the
 ## Interruption and continuation
 
 A run held in memory continues bit for bit as if it had not been interrupted. A saved state contains the design variables, the ratio of the
-solid part to the design, $`\beta`$, the iteration counter, the active contacts, the asymptotes and with body forces the last derivatives of the
+solid part to the design, $`\beta`$, the iteration counter, the active contacts, the asymptotes and, with body forces or for the worst load case, the last derivatives of the
 compliance, but not the start vectors of the solvers. A run
 continued from it agrees with the uninterrupted one within the tolerance of the solver.
 

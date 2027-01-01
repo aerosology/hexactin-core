@@ -1,6 +1,6 @@
 /**
- * Stands between the page and the relay. Most messages only pass. Natural frequencies, buckling, and of several load cases the worst or a
- * limited stress in each are jobs that ask the core many times: their parts run here, one after the other, and the page sees one job.
+ * Stands between the page and the relay. Most messages only pass. Natural frequencies, buckling and a limited stress in each of several load
+ * cases are jobs that ask the core many times: their parts run here, one after the other, and the page sees one job.
  */
 import type { EngineWorker } from '../../interface/client';
 import { INTERFACE, type Capabilities, type FromEngine, type Issue, type JobId, type JobKind, type JobProgress, type JobResult, type JobSpec, type ToEngine } from '../../interface/protocol';
@@ -23,10 +23,10 @@ const OWN = 2 ** 31;
 /** These replace what the core has of a run. */
 const REPLACING: readonly JobKind[] = ['optimize', 'optimize-part', 'analyze-part', 'place-density'];
 
-/** The core finds the mean of load cases by itself. */
+/** The core finds the mean and the worst of load cases by itself. */
 const isConducted = (spec: JobSpec): boolean =>
   spec.kind === 'find-frequencies' || spec.kind === 'find-buckling' ||
-  (spec.kind === 'optimize-part' && (spec.vibration !== undefined || (spec.cases !== undefined && (Boolean(spec.worst) || spec.parameters.maxStress !== undefined))));
+  (spec.kind === 'optimize-part' && (spec.vibration !== undefined || (spec.cases !== undefined && spec.parameters.maxStress !== undefined)));
 
 export function createConductor(
   toPage: (message: FromEngine, moved?: Transferable[]) => void,

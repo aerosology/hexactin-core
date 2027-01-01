@@ -28,6 +28,7 @@ interface Job {
   readonly conditions: readonly (OnFaces<FaceCondition> | InFile)[];
   readonly parameters: OptimizeParameters;
   readonly cases?: readonly LoadCase[];
+  readonly worst?: boolean;
 }
 
 let folder: string;
@@ -90,6 +91,14 @@ const jobs: readonly (readonly [string, Job])[] = [
       { type: 'force', faces: [0], force: [0, 40, 0], per: 'total' },
     ], cases: [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }],
   }, 5)],
+  ['for the worst load case', coarse({
+    ...symmetric, conditions: [
+      { type: 'fixed', faces: [8, 9], components: [true, true, true] },
+      { type: 'force', faces: [0], force: [100, 0, 20], per: 'total' },
+      { type: 'force', faces: [0], force: [0, 40, 0], per: 'total' },
+      { type: 'body-force', force: [0, 0, -1e-3] },
+    ], cases: [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }], worst: true,
+  }, 5)],
 ];
 
 /** Of a file with values: each load case has its own */
@@ -117,8 +126,8 @@ describe('a job', () => {
     const symmetry = job.symmetry ?? [];
     const { grid } = await run({ kind: 'plan-grid', cellSize: job.cellSize, symmetry });
     const conditions = job.conditions.map((c) => ('body' in c && c.body.kind === 'file' ? { ...c, body: { kind: 'surface', ...inFile } } : 'faces' in c ? (({ faces, ...rest }) => ({ ...rest, triangles: trianglesOf(faces) }))(c) : c)) as FaceCondition[];
-    const { material, parameters, cases } = job;
-    const { density, deformation, deformations = [deformation] } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters, ...(cases && { cases, mirrorEach: true }) });
+    const { material, parameters, cases, worst } = job;
+    const { density, deformation, deformations = [deformation] } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters, ...(cases && { cases, mirrorEach: true }), ...(worst && { worst }) });
     await natively;
     expect(deformations).toHaveLength(cases?.length ?? 1);
     for (const [load, found] of deformations.entries()) {

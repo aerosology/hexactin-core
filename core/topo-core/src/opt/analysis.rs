@@ -13,6 +13,8 @@ use crate::vector::{change, dot, lanes, sum};
 pub enum Asked {
     /// Their mean by the [weights](crate::problem::Problem::weights): with one derivative for all it takes less time and memory.
     Mean,
+    /// That of each load, times its weight.
+    Weighted,
     /// That of each load. With its mean `stress`, which needs [`Optimization::prepare_stress`] before.
     Each { stress: bool },
 }
@@ -88,7 +90,7 @@ impl Optimization {
                     self.on.set_density(cx, &self.physical)?;
                 }
                 let (share, with_stress) = match asked {
-                    Asked::Mean => (self.weights[n], false),
+                    Asked::Mean | Asked::Weighted => (self.weights[n], false),
                     Asked::Each { stress } => (1.0, stress),
                 };
                 let before = compliances.pop_if(|_| asked == Asked::Mean);

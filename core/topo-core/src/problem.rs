@@ -125,6 +125,8 @@ pub struct Problem {
     /// One above 0 for each load: an optimization then makes the weighted mean of their compliances small. Only the ratios count. Needed
     /// for several loads, unless they are only [evaluated](crate::opt::Optimization::evaluate).
     pub weights: Vec<f64>,
+    /// With several loads the highest of their compliances, each times its weight, takes the place of the mean.
+    pub worst: bool,
     /// Forces beside `load`. With one the goal is the mean compliance over their directions and how much it varies, see
     /// [`Parameters::conservatism`].
     pub turning: Vec<Turning>,
@@ -164,6 +166,7 @@ impl Problem {
             material,
             load: try_vec(0.0, 3 * nodes)?,
             weights: vec![],
+            worst: false,
             turning: vec![],
             body_force: vec![],
             weightless: vec![],

@@ -1,4 +1,4 @@
-/** Optimizes a part for the worst of several load cases, within an allowed stress in each, or for its natural frequency. The solver is asked what each force does to a design; which design comes next is decided here. */
+/** Optimizes a part within an allowed stress in each of several load cases, or for its natural frequency. The solver is asked what each force does to a design; which design comes next is decided here. */
 import { EngineError, type Engine, type Finished, type RunOptions } from '../../../interface/client';
 import { shownFrom } from '../../../interface/protocol';
 import type { AnalyzePartSpec, DesignState, Iteration, OptimizePartSpec, OptimizeResult, ResumeSpec } from '../../../interface/protocol';
@@ -163,9 +163,7 @@ export class CasesOptimizer {
     this.kept = { spec, worker, swinging: frequencies && { frequencies, orbits, analysis, most, finished: from?.finished ?? 1, hasHeld: false }, state: { design: new Float64Array(), iterations: from?.iterations ?? 0, beta: from?.beta ?? 1 }, last: null };
     const { result: { zones } } = await this.engine.run(analysis, { signal: either });
     const goal: Goal = {
-      // An allowed stress holds in each of them alike.
-      weights: swinging ? [1] : cases.map(({ weight }) => (parameters.maxStress === undefined ? weight : 1)), volumeFraction, moveLimit,
-      aim: most !== null ? 'volume' : parameters.maxStress !== undefined ? 'product' : 'worst', limits: parameters.maxStress !== undefined ? cases.length : most === null ? 0 : 1,
+      volumeFraction, moveLimit, aim: most !== null ? 'volume' : parameters.maxStress !== undefined ? 'product' : 'compliance', limits: parameters.maxStress !== undefined ? cases.length : most === null ? 0 : 1,
     };
     const design = (await ask(worker, { zones, goal, from }, signal)) as Float64Array<ArrayBuffer>;
     this.kept.state = { ...this.kept.state, design };

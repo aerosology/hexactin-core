@@ -12,8 +12,8 @@ still right is for whoever changes the file and for the review.
 | a message or a kind of job | `interface/protocol.ts`; `module/src/jobs.ts` has one case per kind; its struct in `core/topo-wasm/src/`; `INTERFACE` only with version 2.0 |
 | a parameter of an optimization | `Parameters` in `core/topo-core/src/problem.rs`; `core/topo-wasm/src/optimize.rs`; `OptimizeParameters` in `interface/protocol.ts` and `parametersOf` in `module/src/jobs.ts`; for the command line `core/topo-cli/src/job_file.rs` and `core/topo-cli/src/part.rs` |
 | the loop of an optimization, or its goal | `core/topo-core/src/opt.rs` and the files in `opt/` |
-| load cases | their mean: `core/topo-core/src/opt/analysis.rs`, `Problem::weights` in `core/topo-core/src/problem.rs`, for the command line `core/topo-cli/src/job_file.rs` and `core/topo-cli/src/part.rs`; the worst of them and a limited stress as in the next line |
-| the worst load case, a limited stress with load cases, or the goals of a frequency | `module/src/conducted.ts`; `module/src/load-cases/optimizer.ts`; `interface/cases.ts` |
+| load cases | `core/topo-core/src/opt/analysis.rs`, `Problem::weights` and `Problem::worst` in `core/topo-core/src/problem.rs`; the worst of them also `core/topo-core/src/opt/multipliers.rs`; for the command line `core/topo-cli/src/job_file.rs` and `core/topo-cli/src/part.rs`; a limited stress as in the next line |
+| a limited stress with load cases, or the goals of a frequency | `module/src/conducted.ts`; `module/src/load-cases/optimizer.ts`; `interface/cases.ts` |
 | natural frequencies, buckling | `module/src/vibration/frequencies.ts`, `module/src/buckling/factors.ts`; the search of both: `module/src/vibration/search.ts` |
 | the solver for grids of cubes | `core/topo-core/src/grid.rs`; its preconditioner `core/topo-core/src/grid/multigrid.rs` |
 | the solver for free meshes | `core/topo-core/src/mesh.rs`; its preconditioner `core/topo-core/src/mesh/multigrid.rs` |
@@ -45,7 +45,7 @@ The core for the browser.
 |---|---|
 | `worker.ts` | What a page loads. |
 | `serve.ts` | `serve` answers the page in that worker. |
-| `conductor.ts` | `createConductor` behind it: takes the jobs that ask the core many times (`find-frequencies`, `find-buckling`, `optimize-part` for the worst of several load cases, with a limited stress in each, or with a frequency) and passes on all others. |
+| `conductor.ts` | `createConductor` behind it: takes the jobs that ask the core many times (`find-frequencies`, `find-buckling`, `optimize-part` with a limited stress in each of several load cases, or with a frequency) and passes on all others. |
 | `conducted.ts` | `createConducted`: checks these jobs and starts them. Loaded with the first one. |
 | `relay.ts` | `createRelay` between it and the core: always answers, passes on messages, writes the cancel word; `connectRelay`, `coreWorker`. |
 | `start-core.ts` | `startCore`: a second core, for the other half of a symmetric part. |
@@ -75,14 +75,14 @@ The core for the browser.
 
 | File | Task |
 |---|---|
-| `optimizer.ts` | `CasesOptimizer`: the loop for the worst load case and a limited stress in each, with the core for each design; also for the goals of a frequency. |
+| `optimizer.ts` | `CasesOptimizer`: the loop for a limited stress in each load case, with the core for each design; also for the goals of a frequency. |
 | `distribution.ts` | `Distribution`: which design comes next. |
 | `moving-asymptotes.ts` | `MovingAsymptotes`: the method for that. |
 | `multipliers.ts` | `sharesOf`: how much each aim and limit counts, so that the highest aim becomes as low as possible. |
 | `symmetry.ts` | Keeps a design symmetric that is computed as a whole: `orbitsOf`, `average`. |
 | `stress-limits.ts` | `stressLimits`: what makes a part light and safe in each load case, from the stress of a design. |
 | `distribution.worker.ts` | Runs it in a worker. |
-| `from-earlier.ts` | `fromEarlier`: goes on with the mean of load cases that version 1.5.0 or before has saved. |
+| `from-earlier.ts` | `fromEarlier`: goes on with the mean or the worst of load cases that version 1.5.0 or before has saved. |
 
 ## `module/src/vibration`
 
@@ -141,7 +141,8 @@ The computations.
 | `opt/adjoint.rs` | `Adjoint`: the derivative of a value that depends on the displacement, for one more solution. |
 | `opt/differentiate.rs` | The design evaluated last, kept for `displace` and for the derivatives of other goals: `differentiate`. |
 | `opt/criteria.rs` | Optimality criteria, the update of stiff parts. |
-| `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms, of the lightest part and with a body force. |
+| `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms, of the lightest part, for the worst load case and with a body force. |
+| `opt/multipliers.rs` | `Balance`: how much each of several goals counts, so that the highest becomes as low as possible; `Place` of a density between its asymptotes. |
 | `opt/contact.rs` | Finds which contacts hold. |
 | `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement or stress. |
 | `opt/directions.rs` | `Directions`: forces of uncertain direction. |

@@ -19,6 +19,9 @@ pub struct JobFile {
     pub conditions: Vec<Entry>,
     /// Without it all forces act together.
     pub cases: Option<Vec<CaseEntry>>,
+    /// The highest compliance of the cases, each times its weight, is to become small instead of their mean.
+    #[serde(default)]
+    pub worst: bool,
     #[serde(default)]
     pub symmetry: Vec<String>,
     pub continuation: Option<ContinuationEntry>,
@@ -193,6 +196,9 @@ pub fn read(path: &Path) -> Result<JobFile> {
     let file: JobFile = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if file.cases.as_ref().is_some_and(Vec::is_empty) {
         return Err("\"cases\" has no load case".into());
+    }
+    if file.worst && file.cases.is_none() {
+        return Err("\"worst\" needs \"cases\"".into());
     }
     Ok(file)
 }

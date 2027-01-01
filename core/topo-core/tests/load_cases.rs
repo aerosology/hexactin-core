@@ -1,4 +1,4 @@
-//! One design for several loads that do not act together: the weighted mean of their compliances becomes small.
+//! One design for several loads that do not act together: the weighted mean of their compliances becomes small, or the highest of them.
 
 #[allow(dead_code)]
 mod common;
@@ -137,6 +137,76 @@ fn the_run_ends_where_the_weighted_mean_is_least() {
     }
 }
 
+/// There the loads that count are equally bad, and for some shares of them every cell between empty and full gains the same.
+#[test]
+fn the_run_ends_where_the_worst_is_least() {
+    for body_force in [vec![], vec![[0.0, -0.05, 0.0]]] {
+        let weights = [1.0, 2.5, 1.0];
+        let little = ALONG.map(|f| 0.1 * f);
+        let (grid, mut problem) = beam([16, 8, 1], 1.0, &[DOWN, ALONG.map(|f| 1.7 * f), little], &weights);
+        problem.body_force = body_force;
+        problem.worst = true;
+        let parameters = Parameters {
+            beta_max: 1.0,
+            max_iterations: 600,
+            tolerance: 1e-5,
+            ..PARAMETERS
+        };
+        let (rows, state) = run(&grid, problem.clone(), parameters, None);
+        let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+        let found = with(4, |cx| {
+            job.evaluate(cx, state.design.clone(), 1.0, Stress::Nothing).unwrap()
+        });
+        let counted = |load: usize| weights[load] * found.compliances[load].0;
+        close(counted(1), counted(0), 1e-3);
+        assert!(counted(2) < 0.5 * counted(0));
+        // As both are equally bad, either may be the one that is shown.
+        let shown = rows.last().unwrap().compliance;
+        let is = |load: usize| (shown / found.compliances[load].0 - 1.0).abs() < 1e-3;
+        assert!(is(0) || is(1), "{shown}");
+
+        let between = (0..state.design.len()).filter(|cell| (0.05..0.95).contains(&state.design[*cell]));
+        let gain = |cell: usize| {
+            [0, 1].map(|load| weights[load] * found.compliances[load].1[cell] / found.volume_change[cell])
+        };
+        let gains: Vec<_> = between.map(gain).collect();
+        assert!(gains.len() > 20, "{}", gains.len());
+        // The share of the first load with which they vary least
+        let mean = |of: &dyn Fn(&[f64; 2]) -> f64| gains.iter().map(of).sum::<f64>() / gains.len() as f64;
+        let [first, second] = [0, 1].map(|load| mean(&|gain| gain[load]));
+        let apart = |gain: &[f64; 2]| gain[0] - first - (gain[1] - second);
+        let share = -mean(&|gain| (gain[1] - second) * apart(gain)) / mean(&|gain| apart(gain).powi(2));
+        assert!(share > 0.1 && share < 0.9, "{share}");
+        let both = |[a, b]: [f64; 2]| share * a + (1.0 - share) * b;
+        for gain in &gains {
+            close(both(*gain), both([first, second]), 0.03);
+        }
+    }
+}
+
+#[test]
+fn loads_that_are_never_the_worst_do_not_count() {
+    let of = |forces: &[Vec3], weights: &[f64], worst| {
+        let (grid, mut problem) = beam([10, 4, 4], 1.0, forces, weights);
+        problem.worst = worst;
+        let parameters = Parameters {
+            max_iterations: 60,
+            ..PARAMETERS
+        };
+        let (rows, state) = run(&grid, problem, parameters, None);
+        (rows.last().unwrap().compliance, state.design)
+    };
+    let one = of(&[DOWN], &[1.0], false);
+    assert_eq!(of(&[DOWN], &[3.0], true), one);
+    let twice = of(&[DOWN, DOWN], &[1.0, 1.0], true);
+    // Here the optimality criteria swing around the best design, and the other update settles.
+    assert!(twice.0 < one.0);
+    let beside = of(&[DOWN, ASIDE, ALONG], &[1.0, 0.1, 0.01], true);
+    close(beside.0, twice.0, 1e-4);
+    assert!(farthest(&beside.1, &twice.1) < 1e-2);
+    assert!(farthest(&of(&[DOWN, ASIDE], &[0.1, 1.0], true).1, &twice.1) > 0.1);
+}
+
 #[test]
 fn equal_loads_are_one_and_only_the_ratio_of_the_weights_counts() {
     let of = |forces: &[Vec3], weights: &[f64]| {
@@ -201,12 +271,18 @@ fn the_mean_is_that_of_what_each_load_does() {
 /// One of the forces is kept and the other reversed by each of the mirrorings.
 #[test]
 fn a_quarter_is_enough_where_each_load_is_kept_or_reversed() {
-    let (grid, problem) = beam([12, 6, 6], 1.0, &[DOWN, ASIDE, ALONG], &[1.0, 2.0, 0.5]);
-    let whole = run(&grid, problem.clone(), PARAMETERS, None).0;
+    let (grid, mean) = beam([12, 6, 6], 1.0, &[DOWN, ASIDE, ALONG], &[1.0, 2.0, 0.5]);
+    for problem in [mean.clone(), Problem { worst: true, ..mean }] {
+        same_on_a_quarter(&grid, &problem);
+    }
+}
+
+fn same_on_a_quarter(grid: &Grid, problem: &Problem) {
+    let whole = run(grid, problem.clone(), PARAMETERS, None).0;
     let turns = [1, 2].map(Turn::mirror);
     let reversed = [[false, true, false], [false, false, true], [false; 3]];
     let symmetry = Symmetry::new(&turns, [false, true, true]).with_reversed(reversed.to_vec());
-    let quarter = Optimization::on_symmetric_grid(&grid, None, problem.clone(), &symmetry, PARAMETERS, None).unwrap();
+    let quarter = Optimization::on_symmetric_grid(grid, None, problem.clone(), &symmetry, PARAMETERS, None).unwrap();
 
     let image = |turn: Turn, load: usize, axis: usize| Image {
         turn,
@@ -219,9 +295,9 @@ fn a_quarter_is_enough_where_each_load_is_kept_or_reversed() {
     let images: Vec<Vec<Image>> = (0..3)
         .map(|load| vec![image(turns[0], load, 1), image(turns[1], load, 2)])
         .collect();
-    let mesh = mesh_of(&grid);
+    let mesh = mesh_of(grid);
     let folded = with(2, |cx| Folded::by_load(&mesh, &images, cx)).unwrap();
-    let on_mesh = Optimization::on_folded_mesh(&mesh, &folded, problem, PARAMETERS, None).unwrap();
+    let on_mesh = Optimization::on_folded_mesh(&mesh, &folded, problem.clone(), PARAMETERS, None).unwrap();
     for mut job in [quarter, on_mesh] {
         assert_eq!(4 * job.zones().len(), grid.cell_count());
         let share = with(4, |cx| go(&mut job, cx));
@@ -234,10 +310,28 @@ fn a_quarter_is_enough_where_each_load_is_kept_or_reversed() {
 }
 
 #[test]
+fn a_design_for_the_worst_is_symmetric_whatever_the_loads_are() {
+    let oblique = [[3.0, -2.0, 0.0], [3.0, 2.0, 1.0]];
+    let (grid, mut problem) = beam([10, 4, 4], 1.0, &oblique, &[1.0, 1.1]);
+    problem.worst = true;
+    let symmetry = Symmetry::new(&[Turn::mirror(1)], [false; 3]);
+    let mut job = Optimization::on_symmetric_grid(&grid, None, problem, &symmetry, PARAMETERS, None).unwrap();
+    with(4, |cx| go(&mut job, cx));
+    let design = &job.state().design;
+    let at = |i, j, k| design[index(grid.cells, [i, j, k])];
+    for i in 0..10 {
+        for (j, k) in (0..2).flat_map(|j| (0..4).map(move |k| (j, k))) {
+            assert_eq!(at(i, j, k), at(i, 3 - j, k));
+        }
+    }
+}
+
+#[test]
 fn a_run_goes_on_as_if_it_had_not_stopped_and_threads_do_not_matter() {
-    for weight in [0.0, 0.05] {
+    for (weight, worst) in [(0.0, false), (0.05, false), (0.0, true), (0.05, true)] {
         let setup = || {
             let (grid, mut problem) = beam([10, 4, 4], 1.0, &[DOWN, ASIDE], &[1.0, 2.0]);
+            problem.worst = worst;
             if weight > 0.0 {
                 problem.body_force = vec![[0.0, -weight, 0.0]];
             }
@@ -267,32 +361,38 @@ fn a_run_goes_on_as_if_it_had_not_stopped_and_threads_do_not_matter() {
 
 #[test]
 fn neither_units_nor_the_mesh_matter() {
-    let of = |n: usize, unit: f64, force: f64| {
-        let scaled = |f: Vec3| f.map(|f| force * f);
-        let (grid, mut problem) = beam(
-            [10 * n, 4 * n, 4 * n],
-            unit / n as f64,
-            &[scaled(DOWN), scaled(ASIDE)],
-            &[1.0, 2.0],
-        );
-        problem.body_force = vec![scaled([0.0, -0.01 / unit.powi(3), 0.0])];
-        problem.material.young = MATERIAL.young * force / unit.powi(2);
-        problem.zones[0] = Zone::Solid;
-        let parameters = Parameters {
-            filter_radius: 1.5 * unit,
-            ..PARAMETERS
-        };
-        let (rows, state) = run(&grid, problem, parameters, None);
-        (rows.last().unwrap().compliance / (force * unit), state.design)
-    };
-    let one = of(1, 1.0, 1.0);
-    for (unit, force) in [(1e-3, 1.0), (25.4, 4.448)] {
-        let other = of(1, unit, force);
-        close(other.0, one.0, 1e-6);
-        assert!(farthest(&other.1, &one.1) < 1e-3);
+    for worst in [false, true] {
+        let of = |n, unit, force| heavy_beam(worst, n, unit, force);
+        let one = of(1, 1.0, 1.0);
+        for (unit, force) in [(1e-3, 1.0), (25.4, 4.448)] {
+            let other = of(1, unit, force);
+            close(other.0, one.0, 1e-6);
+            assert!(farthest(&other.1, &one.1) < 1e-3);
+        }
+        let [fine, finer] = [2, 3].map(|n| of(n, 1.0, 1.0).0);
+        close(fine, finer, 0.05);
     }
-    let [fine, finer] = [2, 3].map(|n| of(n, 1.0, 1.0).0);
-    close(fine, finer, 0.05);
+}
+
+/// The compliance by the units, and the design
+fn heavy_beam(worst: bool, n: usize, unit: f64, force: f64) -> (f64, Vec<f64>) {
+    let scaled = |f: Vec3| f.map(|f| force * f);
+    let (grid, mut problem) = beam(
+        [10 * n, 4 * n, 4 * n],
+        unit / n as f64,
+        &[scaled(DOWN), scaled(ASIDE)],
+        &[1.0, 2.0],
+    );
+    problem.body_force = vec![scaled([0.0, -0.01 / unit.powi(3), 0.0])];
+    problem.material.young = MATERIAL.young * force / unit.powi(2);
+    problem.zones[0] = Zone::Solid;
+    problem.worst = worst;
+    let parameters = Parameters {
+        filter_radius: 1.5 * unit,
+        ..PARAMETERS
+    };
+    let (rows, state) = run(&grid, problem, parameters, None);
+    (rows.last().unwrap().compliance / (force * unit), state.design)
 }
 
 #[test]

@@ -19,8 +19,8 @@ that explain them.
 
 ## Jobs of many parts
 
-The worst of several load cases, a limited stress in each, natural frequencies and buckling are single jobs for the page but consist of many jobs of
-the engine. `conductor.ts` stands between the page and the relay and tells both kinds apart by their numbers: the page counts from 1, the parts from
+A limited stress in each of several load cases, natural frequencies and buckling are single jobs for the page but consist of many jobs of the
+engine. `conductor.ts` stands between the page and the relay and tells both kinds apart by their numbers: the page counts from 1, the parts from
 2³¹ on. Three rules follow:
 
 - **Cancellation.** A `cancel` for such a job must not reach the relay, because the variable in shared memory holds one number only, and that of the

@@ -135,6 +135,7 @@ fn effects(part: Part, cell: f64, conditions: Vec<FaceCondition>) -> Result<(f64
             conditions,
             together: vec![],
             weights: vec![],
+            worst: false,
             chosen: vec![],
             mirror_each: false,
             half: [None; 3],

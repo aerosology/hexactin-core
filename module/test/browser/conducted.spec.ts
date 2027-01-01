@@ -33,8 +33,8 @@ test.beforeEach(async ({ page }) => {
 
 for (const worst of [true, false]) test(`a run for the ${worst ? 'worst' : 'mean'} of load cases that is stopped goes on as if it had not been`, async ({ page }) => {
   const seen = await page.evaluate(async (worst) => {
-    // The mean takes less time.
-    const maxIterations = worst ? 20 : 100;
+    // Long enough to be stopped on the way. For the worst what the solver rounds grows with the iterations.
+    const maxIterations = worst ? 70 : 100;
     const spec = { ...cases, worst, parameters: { ...cases.parameters, maxIterations } };
     const whole = (await engine.run(spec)).result;
     const numbers: number[] = [];
@@ -46,7 +46,7 @@ for (const worst of [true, false]) test(`a run for the ${worst ? 'worst' : 'mean
     const apart = (one: typeof whole) => one.state.design.reduce((most, x, i) => Math.max(most, Math.abs(x - (whole.state.design[i] ?? NaN))), 0);
     return { ended: stopped.ended, at: stopped.state.iterations, resumed: apart(rest), reopened: apart(from), count: whole.state.iterations, cases: whole.deformations?.length };
   }, worst);
-  expect(seen).toMatchObject({ ended: 'stopped', resumed: 0, count: worst ? 20 : 100, cases: 2 });
+  expect(seen).toMatchObject({ ended: 'stopped', resumed: 0, count: worst ? 70 : 100, cases: 2 });
   expect(seen.at).toBeLessThan(seen.count);
   // The solver starts from nothing then.
   expect(seen.reopened).toBeLessThan(1e-4);
@@ -55,7 +55,7 @@ for (const worst of [true, false]) test(`a run for the ${worst ? 'worst' : 'mean
 test('each can be cancelled at any time, and the next job follows', async ({ page }) => {
   const seen = await page.evaluate(async () => {
     const endings: string[] = [];
-    for (const spec of [{ ...cases, worst: true }, { ...finished, kind: 'find-buckling' }, { ...finished, kind: 'find-frequencies', massDensity: 7.85e-9, masses: [] }] as const) {
+    for (const spec of [{ ...cases, parameters: { ...cases.parameters, maxStress: 50 } }, { ...finished, kind: 'find-buckling' }, { ...finished, kind: 'find-frequencies', massDensity: 7.85e-9, masses: [] }] as const) {
       for (const ms of [0, 5, 40]) {
         const abort = new AbortController();
         const run = topo.ending(engine.run(spec as typeof cases, { signal: abort.signal }));

@@ -330,6 +330,7 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         conditions: conditions.clone(),
         together: together.clone(),
         weights,
+        worst: file.worst,
         chosen,
         mirror_each,
         half: [None; 3],
@@ -537,6 +538,8 @@ mod tests {
         assert!(cell.contains("\"cellSize\""), "{cell}");
         let none = refusal("none", |job| job["cases"] = serde_json::json!([]));
         assert!(none.contains("no load case"), "{none}");
+        let worst = refusal("worst", |job| job["worst"] = true.into());
+        assert!(worst.contains("needs \"cases\""), "{worst}");
         let fixed = refusal("fixed", |job| {
             job["cases"] = serde_json::json!([{"weight": 1, "forces": [0]}]);
         });

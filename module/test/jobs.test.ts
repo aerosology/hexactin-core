@@ -445,8 +445,10 @@ describe('a part in a grid', () => {
     const { deformations } = resultOf('optimize', await run(1, { ...part(1), cases }));
     expect(deformations).toHaveLength(2);
     expect(standIn.given.slice(-2)).toEqual([['together', Uint32Array.of(1), 2], ['together', Uint32Array.of(1), 1]]);
+    await run(2, { ...part(1), cases, worst: true });
+    expect(standIn.given.at(-1)).toEqual(['worst']);
     for (const wrong of [[], [{ forces: [1] }], [{ weight: 0, forces: [1] }]] as unknown as (typeof cases)[]) {
-      expect(await run(2, { ...part(1), cases: wrong })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
+      expect(await run(3, { ...part(1), cases: wrong })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
     }
   });
 

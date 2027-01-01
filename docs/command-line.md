@@ -88,6 +88,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 | `parameters` | Yes | Parameters of the optimization, see [Parameters](#parameters) |
 | `symmetry` | No | Symmetries that the design has to keep, see [Symmetry](#symmetry) |
 | `cases` | No | Groups of forces that do not act at the same time, see [Load cases](#load-cases) |
+| `worst` | No | With `true` the worst of the `cases` counts instead of their mean. Default `false` |
 | `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. |
 
 **Units.** The program does not assume any units. Force, material and stiffness have to be consistent with the length unit of the file. With
@@ -171,6 +172,9 @@ Without `cases` all forces act at the same time. With it they act in groups, one
 | `forces` | The numbers of the forces of this load case in `conditions`, counted from 0. A force can be in several load cases and has to be in one. |
 | `weight` | Above 0. The optimization minimizes the weighted mean of the compliances; only the ratios of the weights matter. |
 
+With `"worst": true` beside `cases` the optimization minimizes the highest compliance instead, each multiplied by its weight. The mean can hide a load
+case in which the part is much less stiff than in the others.
+
 Supports and zones belong to every load case, and so does a body force unless one of the load cases names it: then it acts only in those that do.
 Twice the force already counts four times as much at equal weight, because the compliance is proportional to its square. Load cases are not available
 for mechanisms, forces of uncertain direction, `maxDisplacement` and `maxStress`.
@@ -180,7 +184,7 @@ cases need not behave alike. Only the symmetric share of the part is computed.
 
 **Results.** `--evaluate` and `--recalculate` write one file for each load case, `values-1.vtu`, `values-2.vtu` and so on for `values.vtu`.
 
-The method is described in [Load cases](architecture/load-cases.md). This entry requires version 1.6.0.
+The method is described in [Load cases](architecture/load-cases.md). `cases` requires version 1.6.0, `worst` version 1.7.0.
 
 ### Parameters
 
@@ -278,8 +282,7 @@ The method is described in [Body-fitted meshes](architecture/cells.md#body-fitte
 The following functions are only available in the module for the browser:
 
 - Reading and writing of STEP files
-- The worst of several load cases and a limited stress with load cases, a natural frequency as the goal, natural frequencies and buckling of a
-  finished part
+- A limited stress with load cases, a natural frequency as the goal, natural frequencies and buckling of a finished part
 - Rotation of a part in steps of 90° when it is opened
 - Trimming of the STL file exactly at the original surface of the part. The STL file from the command line can extend beyond the part by up to one
   cell where material lies at its boundary. A recalculation uses the trimmed shape.

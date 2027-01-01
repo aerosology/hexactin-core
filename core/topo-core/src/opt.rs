@@ -7,6 +7,7 @@ mod differentiate;
 mod directions;
 mod evaluate;
 mod lightest;
+mod multipliers;
 mod projection;
 mod stress;
 mod update;
@@ -63,9 +64,9 @@ pub struct State {
     /// have found it. A run that goes on without it finds it anew. With several loads one after another.
     pub contact: Vec<bool>,
     /// What the update of a [mechanism](Problem::output), with a [limited displacement](Parameters::max_displacement) or
-    /// with a [body force](Problem::body_force) keeps, four values per cell: the design before, the one before that, and
-    /// the lower and upper asymptotes. With a body force alone a fifth: the derivative of the compliance at the design before,
-    /// times the number of cells. Empty otherwise, and before the first iteration.
+    /// with a [body force](Problem::body_force) or for the [worst](Problem::worst) of several loads keeps, four values per cell: the
+    /// design before, the one before that, and the lower and upper asymptotes. Without a limit besides that of the volume also the
+    /// derivatives of the goals at the design before, times the number of cells. Empty otherwise, and before the first iteration.
     pub asymptotes: Vec<f64>,
     /// With a [limited displacement](Parameters::max_displacement) how many times as far as the design the finished part
     /// moves, with a [limited stress](Parameters::max_stress) how many times the mean stress of the design its highest one
@@ -79,7 +80,7 @@ pub struct State {
 pub struct Iteration {
     /// From 1.
     pub number: usize,
-    /// With several loads the mean by their [weights](Problem::weights). With forces of [uncertain direction](Problem::turning) √(mean² + (conservatism · standard deviation)²).
+    /// With several loads the mean by their [weights](Problem::weights), or that of the [worst](Problem::worst), without its weight. With forces of [uncertain direction](Problem::turning) √(mean² + (conservatism · standard deviation)²).
     pub compliance: f64,
     /// Movement of the [output](Problem::output) of a mechanism.
     pub output: Option<f64>,
@@ -183,6 +184,8 @@ pub struct Optimization {
     load: Vec<f64>,
     /// How much the compliance under each load counts, together 1; empty for several loads that are only evaluated
     weights: Vec<f64>,
+    /// As in [`Problem`], for more than one load
+    worst: bool,
     /// Comes on top of the loads.
     weight: Option<Weight>,
     directions: Option<Directions>,
@@ -415,6 +418,7 @@ impl Optimization {
         let Problem {
             mut load,
             mut weights,
+            worst,
             turning,
             springs,
             contacts,
@@ -498,6 +502,7 @@ impl Optimization {
             void: on.nodes_inside(&|cell| zones[cell] == Zone::Void)?,
             load,
             weights,
+            worst: worst && loads > 1,
             weight,
             directions,
             springs,
@@ -878,14 +883,15 @@ fn check_saved(
     let contacts = problem.contacts.len() * (problem.load.len() / (3 * nodes));
     let has_goal = !problem.output.is_empty() || limited;
     // By the method of moving asymptotes after its first iteration
-    let moves = has_goal || problem.weighs();
+    let goals = if problem.worst { problem.weights.len() } else { 1 };
+    let moves = has_goal || problem.weighs() || goals > 1;
     let is_kept = |iterations, asymptotes: &[f64]| {
         if iterations == 0 || !moves {
             return asymptotes.is_empty();
         }
         let arrays = asymptotes.len() / cells;
         asymptotes.len().is_multiple_of(cells)
-            && (arrays == asymptotes::KEPT_ARRAYS || (!has_goal && arrays == asymptotes::KEPT_IF_FITTED))
+            && (arrays == asymptotes::KEPT_ARRAYS || (!has_goal && arrays == asymptotes::kept_if_fitted(goals)))
             && asymptotes::enclose(asymptotes, cells)
     };
     if let Some(State {
@@ -955,9 +961,12 @@ impl Job for Optimization {
         if number.is_multiple_of(beta_interval) && beta < beta_max {
             beta *= 2.0;
         }
-        let mut analysis = self.analyze(cx, beta, Asked::Mean)?;
+        let asked = if self.worst { Asked::Weighted } else { Asked::Mean };
+        let mut analysis = self.analyze(cx, beta, asked)?;
         if !self.orbits.is_empty() {
-            average(&self.orbits, &mut analysis.compliances[0].1)?;
+            for (_, change) in &mut analysis.compliances {
+                average(&self.orbits, change)?;
+            }
             average(&self.orbits, &mut analysis.volume_change)?;
             if let Some((_, change)) = &mut analysis.movement {
                 average(&self.orbits, change)?;
@@ -980,12 +989,18 @@ impl Job for Optimization {
             largest => largest.as_ref().map(|(largest, _)| largest.value),
         };
         let change = self.update(cx, number, beta, &mut analysis, apart)?;
+        let own = analysis.compliances.iter().zip(&self.weights);
+        let worst = own.max_by(|((a, _), _), ((b, _), _)| a.total_cmp(b));
+        let compliance = match worst {
+            Some(((compliance, _), weight)) if self.worst => compliance / weight,
+            _ => analysis.compliances[0].0,
+        };
         self.state.contact = analysis.contact;
         self.state.iterations = number;
         self.state.beta = beta;
         self.last = Some(Iteration {
             number,
-            compliance: self.copies * analysis.compliances[0].0,
+            compliance: self.copies * compliance,
             output: analysis.movement.map(|(output, _)| self.copies * output),
             displacement: has.filter(|_| self.parameters.max_displacement.is_some()),
             stress: has.filter(|_| self.parameters.max_stress.is_some()),

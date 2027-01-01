@@ -201,8 +201,9 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
       if (spec.cases?.length === 0) throw badInput('there is no load case');
       if (spec.cases && !spec.cases.every(({ weight }) => weight > 0)) throw badInput('the weight of a load case must be above 0');
       actTogether(problem, spec.cases);
+      if (spec.worst && spec.cases) problem.worst();
       p.coarse_iterations = spec.continuation?.coarseIterations;
-      if (spec.from) goOn(p, spec.cases ? fromEarlier(spec.from, conditions.some(({ type }) => type === 'body-force')) : spec.from);
+      if (spec.from) goOn(p, spec.cases ? fromEarlier(spec.from, spec.worst ? spec.cases.length : 1, conditions.some(({ type }) => type === 'body-force')) : spec.from);
     }
     if (spec.mirrorEach) problem.mirror_each();
     return api.OptimizationJob.on_part(id, problem, p);

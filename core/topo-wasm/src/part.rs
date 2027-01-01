@@ -238,6 +238,7 @@ impl PartProblem {
             conditions: Vec::new(),
             together: Vec::new(),
             weights: Vec::new(),
+            worst: false,
             chosen: Vec::new(),
             mirror_each: false,
             half: [None; 3],
@@ -286,6 +287,12 @@ impl PartProblem {
         let part = self.0.as_mut().ok_or_else(taken)?;
         part.together.push(forces);
         part.weights.extend(weight);
+        Ok(())
+    }
+
+    /// The highest compliance of these loads, each times its weight, is to become small instead of their mean.
+    pub fn worst(&mut self) -> Result<(), Failure> {
+        self.0.as_mut().ok_or_else(taken)?.worst = true;
         Ok(())
     }
 

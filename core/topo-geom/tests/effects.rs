@@ -101,6 +101,7 @@ impl Case {
             conditions,
             together: vec![],
             weights: vec![],
+            worst: false,
             chosen: self.chosen.clone(),
             mirror_each: false,
             half: [None; 3],
