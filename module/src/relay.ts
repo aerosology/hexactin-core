@@ -1,8 +1,5 @@
-/// <reference lib="webworker" />
 /** Stands between the page, which gets plain messages only, and the worker of the core, whose memory is shared here. */
 import { INTERFACE, type Capabilities, type FromEngine, type JobId, type ToEngine } from '../../interface/protocol';
-
-declare const self: DedicatedWorkerGlobalScope;
 
 /** What the worker of the core says beside `FromEngine`. In the `threaded` build a `density` lies in the memory of the core. */
 export type FromCore =
@@ -24,19 +21,20 @@ export function buffersIn(value: unknown): ArrayBuffer[] {
   return [...new Set(found(value))];
 }
 
-export function createRelay(toPage: (message: FromEngine) => void, toCore: (message: ToEngine) => void) {
+/** `moved`: the buffers that go along with a message; all of it when left out. */
+export function createRelay(toPage: (message: FromEngine) => void, toCore: (message: ToEngine, moved?: Transferable[]) => void) {
   let cancelWord: Int32Array | null = null;
   /** The job whose last density the page has not taken yet. */
   let unread: JobId = 0;
 
   return {
-    fromPage(message: ToEngine): void {
+    fromPage(message: ToEngine, moved?: Transferable[]): void {
       if (message.type === 'density-read') {
         if (message.id === unread) unread = 0;
         return;
       }
       if (message.type === 'cancel' && cancelWord) Atomics.store(cancelWord, 0, message.id);
-      toCore(message);
+      toCore(message, moved);
     },
 
     fromCore(message: FromCore): void {
@@ -67,18 +65,13 @@ export function createRelay(toPage: (message: FromEngine) => void, toCore: (mess
   };
 }
 
-export function serveRelay(core: Worker): void {
-  const relay = createRelay(
-    (message) => {
-      self.postMessage(message, buffersIn(message));
-    },
-    (message) => {
-      core.postMessage(message, buffersIn(message));
-    },
-  );
-  self.onmessage = (e: MessageEvent<ToEngine>) => {
-    relay.fromPage(e.data);
-  };
+export const coreWorker = (): Worker => new Worker(new URL('./core-worker.ts', import.meta.url), { type: 'module', name: 'topo-core' });
+
+/** A relay for the worker of a core. */
+export function connectRelay(core: Worker, toPage: (message: FromEngine) => void): ReturnType<typeof createRelay> {
+  const relay = createRelay(toPage, (message, moved) => {
+    core.postMessage(message, moved ?? buffersIn(message));
+  });
   core.onmessage = (e: MessageEvent<FromCore>) => {
     relay.fromCore(e.data);
   };
@@ -86,4 +79,5 @@ export function serveRelay(core: Worker): void {
     e.preventDefault();
     relay.fromCore({ type: 'fatal', message: e.message || 'the core could not be loaded' });
   };
+  return relay;
 }

@@ -1,0 +1,83 @@
+/** The jobs that the module puts together from many parts, as a page sees them. */
+import { expect, test } from '@playwright/test';
+import type { FindBucklingSpec } from '../../../interface/cases';
+import type { JobSpec } from '../../../interface/protocol';
+import type { Tools } from './page';
+
+declare const topo: Tools;
+/** Of an arm with two forces. */
+declare const engine: ReturnType<Tools['client']>;
+declare const cases: JobSpec<'optimize-part'>;
+declare const finished: Omit<FindBucklingSpec, 'kind'>;
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/test/browser/index.html');
+  await expect(page).toHaveTitle('ready');
+  await page.evaluate(async () => {
+    const engine = topo.client();
+    const { surface, faces: { ofTriangle } } = (await engine.run({ kind: 'open-file', name: 'arm.stl', bytes: topo.box([40, 10, 10]), angle: 30 })).result;
+    const { grid } = (await engine.run({ kind: 'plan-grid', cellSize: 2.5, symmetry: [] })).result;
+    const end = (x: number) => Uint32Array.from([...ofTriangle.keys()].filter((t) => [0, 1, 2].every((c) => surface.points[3 * (surface.triangles[3 * t + c] ?? NaN)] === x)));
+    const part = {
+      surface, grid, material: { young: 210e3, poisson: 0.3 },
+      conditions: [{ type: 'fixed', triangles: end(0), components: [true, true, true] }, { type: 'force', triangles: end(40), force: [-100, 0, 0], per: 'total' }, { type: 'force', triangles: end(40), force: [0, 50, 0], per: 'total' }],
+    } as const;
+    const cases = {
+      ...part, kind: 'optimize-part', cases: [{ weight: 1, forces: [1] }, { weight: 1, forces: [2] }],
+      parameters: { volumeFraction: 0.5, penalty: 3, epsilon: 1e-6, filterRadius: 4, moveLimit: 0.05, betaInterval: 10, betaMax: 8, maxIterations: 20, tolerance: 1e-9 },
+    } as const;
+    const finished = { ...part, density: new Float32Array(grid.cells.reduce((count, n) => count * (n + 1), 1)).fill(1), level: 0.5 } as const;
+    Object.assign(window, { engine, cases, finished });
+  });
+});
+
+test('a run with load cases that is stopped goes on as if it had not been', async ({ page }) => {
+  const seen = await page.evaluate(async () => {
+    const whole = (await engine.run(cases)).result;
+    const numbers: number[] = [];
+    const stopped = (await engine.run(cases, { onProgress: ({ iterations }) => { numbers.push(...iterations.map(({ number }) => number)); if (numbers.length > 3) engine.stop(); } })).result;
+    // What only looks at the part leaves the run alone.
+    await engine.run({ kind: 'group-faces', angle: 30 });
+    const rest = (await engine.run({ kind: 'resume', maxIterations: 20 })).result;
+    const from = (await engine.run({ ...cases, from: stopped.state })).result;
+    const apart = (one: typeof whole) => one.state.design.reduce((most, x, i) => Math.max(most, Math.abs(x - (whole.state.design[i] ?? NaN))), 0);
+    return { ended: stopped.ended, at: stopped.state.iterations, resumed: apart(rest), reopened: apart(from), count: whole.state.iterations, cases: whole.deformations?.length };
+  });
+  expect(seen).toMatchObject({ ended: 'stopped', resumed: 0, count: 20, cases: 2 });
+  expect(seen.at).toBeLessThan(20);
+  // The solver starts from nothing then.
+  expect(seen.reopened).toBeLessThan(1e-4);
+});
+
+test('each can be cancelled at any time, and the next job follows', async ({ page }) => {
+  const seen = await page.evaluate(async () => {
+    const endings: string[] = [];
+    for (const spec of [cases, { ...finished, kind: 'find-buckling' }, { ...finished, kind: 'find-frequencies', massDensity: 7.85e-9, masses: [] }] as const) {
+      for (const ms of [0, 5, 40]) {
+        const abort = new AbortController();
+        const run = topo.ending(engine.run(spec as typeof cases, { signal: abort.signal }));
+        setTimeout(() => { abort.abort(); }, ms);
+        endings.push(await run);
+      }
+      endings.push(await topo.ending(engine.run({ kind: 'group-faces', angle: 30 })));
+    }
+    const { vibrations } = (await engine.run({ ...finished, kind: 'find-frequencies', massDensity: 7.85e-9, masses: [] })).result;
+    return { endings, count: vibrations.length };
+  });
+  // A short search may end before it is cancelled.
+  expect([...new Set(seen.endings)].sort()).toEqual(['cancelled', 'done']);
+  expect(seen.endings.slice(0, 4)).toEqual(['cancelled', 'cancelled', 'cancelled', 'done']);
+  expect([seen.endings[7], seen.endings[11], seen.count]).toEqual(['done', 'done', 6]);
+});
+
+test('what does not go together is refused before anything is computed', async ({ page }) => {
+  const seen = await page.evaluate(async () => {
+    const { parameters } = cases;
+    const vibration = { massDensity: 7.85e-9, masses: [] };
+    return Promise.all([
+      { ...cases, cases: [] }, { ...cases, cases: [{ weight: 0, forces: [1] }] }, { ...cases, parameters: { ...parameters, maxDisplacement: 1 } }, { ...cases, vibration, mirrorEach: true },
+      { ...cases, vibration: { ...vibration, massDensity: 0 } }, { ...finished, kind: 'find-buckling', density: new Float32Array(3) }, { ...finished, kind: 'find-buckling', loads: [[1]], load: 1 },
+    ].map(async (spec) => topo.ending(topo.client().run(spec as typeof cases))));
+  });
+  expect(seen).toEqual(Array(7).fill('bad-input'));
+});
