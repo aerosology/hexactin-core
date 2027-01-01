@@ -118,13 +118,8 @@ struct Level {
     first: [Field<f32>; 2],
 }
 
-pub struct Multigrid {
-    material: Elasticity<f32x8>,
-    void: f64,
-    levels: Vec<Level>,
-    steps: Vec<Coarsening>,
-    /// `weights[l][place]` of `steps[l]`.
-    weights: Vec<[[[f64; 8]; 8]; 8]>,
+/// What depends on where the part is held
+pub struct Supports {
     held: Held<f32>,
     /// In the order of the cells of level 1.
     springs: Vec<Spring>,
@@ -133,6 +128,45 @@ pub struct Multigrid {
     /// For every fine cell the entry in `shares`; cells with the same place and fixed components share one.
     kind: Vec<u32>,
     shares: Vec<Shares>,
+}
+
+impl Supports {
+    /// `cell` has the matrices of a cell, `weights` those of the `step` to level 1.
+    fn new(
+        step: &Coarsening,
+        weights: &[[[f64; 8]; 8]; 8],
+        cell: &[Full; 8],
+        held: &Held<f64>,
+        inside: &[f32],
+    ) -> Result<Self, JobError> {
+        let (kind, shares) = kinds(step, weights, cell, &held.fixed, inside)?;
+        Ok(Self {
+            springs: springs(step, held),
+            faces: face_places(step, held)?,
+            held: Held {
+                fixed: held.fixed.clone(),
+                springs: held
+                    .springs
+                    .each_ref()
+                    .map(|s| s.iter().map(|(node, k)| (*node, *k as f32)).collect()),
+                faces: try_collect(held.faces.iter().map(Face::single))?,
+            },
+            kind,
+            shares,
+        })
+    }
+}
+
+pub struct Multigrid {
+    size: [f64; 3],
+    poisson: f64,
+    material: Elasticity<f32x8>,
+    void: f64,
+    levels: Vec<Level>,
+    steps: Vec<Coarsening>,
+    /// `weights[l][place]` of `steps[l]`.
+    weights: Vec<[[[f64; 8]; 8]; 8]>,
+    supports: Supports,
     /// Of the Gauss points: `[corner][entry][q]`.
     blocks: [[[f32x8; 8]; 6]; 8],
     direct: Banded,
@@ -493,7 +527,7 @@ impl Multigrid {
             .iter()
             .map(|s| std::array::from_fn(|place| s.weights(place)))
             .collect();
-        let (kind, shares) = kinds(&steps[0], &weights[0], &cell, &held.fixed, inside)?;
+        let supports = Supports::new(&steps[0], &weights[0], &cell, held, inside)?;
         let blocks = std::array::from_fn(|corner| {
             BLOCK.map(|(r, c)| std::array::from_fn(|q| f32x8::splat(cell[q][3 * corner + r][3 * corner + c] as f32)))
         });
@@ -511,28 +545,30 @@ impl Multigrid {
         }
         let furthest = 1 + count[axes[0]] * (1 + count[axes[1]]);
         Ok(Self {
+            size,
+            poisson,
             material: Elasticity::new(size, poisson, epsilon),
             void: epsilon,
             levels,
             weights,
-            springs: springs(&steps[0], held),
-            faces: face_places(&steps[0], held)?,
-            held: Held {
-                fixed: held.fixed.clone(),
-                springs: held
-                    .springs
-                    .each_ref()
-                    .map(|s| s.iter().map(|(node, k)| (*node, *k as f32)).collect()),
-                faces: try_collect(held.faces.iter().map(Face::single))?,
-            },
-            kind,
-            shares,
+            supports,
             blocks,
             direct: Banded::new(3 * order.len(), 3 * furthest + 2)?,
             solution: vec![0.0; 3 * order.len()],
             order,
             steps,
         })
+    }
+
+    /// For the same cells held in another way
+    pub fn supports(&self, held: &Held<f64>, inside: &[f32]) -> Result<Supports, JobError> {
+        let cell = cell_matrices(self.size, self.poisson);
+        Supports::new(&self.steps[0], &self.weights[0], &cell, held, inside)
+    }
+
+    /// Takes effect with the next [`Multigrid::update`].
+    pub fn swap_supports(&mut self, supports: &mut Supports) {
+        std::mem::swap(&mut self.supports, supports);
     }
 
     /// Makes it a V-cycle, which is linear and symmetric.
@@ -560,7 +596,7 @@ impl Multigrid {
 
     pub fn update(&mut self, cx: &Context<'_>, density: &Density<f32>, faces: &[Face<f64>]) -> Result<(), JobError> {
         let pool = cx.pool;
-        for (to, from) in self.held.faces.iter_mut().zip(faces) {
+        for (to, from) in self.supports.held.faces.iter_mut().zip(faces) {
             to.stiffness = from.stiffness.map(|k| k as f32);
         }
         self.invert_finest(pool, density);
@@ -572,7 +608,7 @@ impl Multigrid {
         let finest = Finest {
             material: &self.material,
             density,
-            held: &self.held,
+            held: &self.supports.held,
         };
         let smoothed = self.levels.len() - 1;
         for level in &mut self.levels[..smoothed] {
@@ -606,20 +642,20 @@ impl Multigrid {
                 }
             }
         });
-        for (component, springs) in self.held.springs.iter().enumerate() {
+        for (component, springs) in self.supports.held.springs.iter().enumerate() {
             let entry = [0, 3, 5][component];
             for &(node, stiffness) in springs {
                 level.inverse[entry * layout.len + node as usize] += stiffness;
             }
         }
-        for face in &self.held.faces {
+        for face in &self.supports.held.faces {
             for (entry, stiffness) in [0, 3, 5].into_iter().zip(face.stiffness) {
                 for (corner, &node) in face.nodes.iter().enumerate() {
                     level.inverse[entry * layout.len + node as usize] += stiffness * face.shape[corner][corner];
                 }
             }
         }
-        for (component, fixed) in self.held.fixed.iter().enumerate() {
+        for (component, fixed) in self.supports.held.fixed.iter().enumerate() {
             for &node in fixed {
                 for (entry, (r, c)) in BLOCK.into_iter().enumerate() {
                     if r == component || c == component {
@@ -635,11 +671,11 @@ impl Multigrid {
         let fine = &self.levels[0].layout;
         let mut sum = NOTHING;
         for (_, [i, j, k]) in self.steps[0].cells_in(cell) {
-            let kind = self.kind[i + fine.cells[0] * (j + fine.cells[1] * k)];
+            let kind = self.supports.kind[i + fine.cells[0] * (j + fine.cells[1] * k)];
             if kind == OUTSIDE {
                 continue;
             }
-            let shares = &self.shares[kind as usize];
+            let shares = &self.supports.shares[kind as usize];
             for (e, share) in stiffness(fine, density, self.void, [i, j, k]).into_iter().zip(shares) {
                 let e = f64x4::splat(e);
                 for (sum, share) in sum.iter_mut().zip(share) {
@@ -650,8 +686,8 @@ impl Multigrid {
         let mut full = unpack(&sum);
         let [nx, ny, _] = self.steps[0].coarse.cells;
         let number = cell[0] + nx * (cell[1] + ny * cell[2]);
-        let first = self.springs.partition_point(|s| s.parent < number);
-        for spring in self.springs[first..].iter().take_while(|s| s.parent == number) {
+        let first = self.supports.springs.partition_point(|s| s.parent < number);
+        for spring in self.supports.springs[first..].iter().take_while(|s| s.parent == number) {
             // Pᵀ K P for a matrix K with the stiffness on its diagonal
             let weights = &self.weights[0][spring.place][spring.corner];
             for (p, a) in weights.iter().enumerate() {
@@ -662,9 +698,9 @@ impl Multigrid {
                 }
             }
         }
-        let first = self.faces.partition_point(|f| f.parent < number);
-        for at in self.faces[first..].iter().take_while(|f| f.parent == number) {
-            let face = &self.held.faces[at.face];
+        let first = self.supports.faces.partition_point(|f| f.parent < number);
+        for at in self.supports.faces[first..].iter().take_while(|f| f.parent == number) {
+            let face = &self.supports.held.faces[at.face];
             for (c, stiffness) in face.stiffness.into_iter().enumerate() {
                 let shape: [[f64; 8]; 8] = std::array::from_fn(|i| {
                     std::array::from_fn(|j| {
@@ -819,7 +855,7 @@ impl Multigrid {
         let finest = Finest {
             material: &self.material,
             density,
-            held: &self.held,
+            held: &self.supports.held,
         };
         let (order, solution, direct) = (&self.order, &mut self.solution, &self.direct);
         let mut end = |layout: &Layout, b: &Field<f32>, x: &mut Field<f32>| {
@@ -1175,7 +1211,7 @@ mod tests {
                 conservatism: None,
                 bending_modes: false,
             };
-            let mut on = Cubes::new(&grid, None, &problem, &parameters, [None; 3]).unwrap();
+            let mut on = Cubes::new(&grid, None, &problem, &parameters, &[[None; 3]]).unwrap();
             let (pool, cancel) = (Pool::new(), CancelWord::new());
             let cx = Context {
                 pool: &pool,
@@ -1243,7 +1279,7 @@ mod tests {
                 .map(|n| [n % coarse[0], n / coarse[0] % coarse[1], n / coarse[0] / coarse[1]])
                 .collect();
             let with: Vec<f64> = cells_of_level.iter().map(|cell| energy(&on, *cell)).collect();
-            on.multigrid.faces.clear();
+            on.multigrid.supports.faces.clear();
             for (cell, with) in cells_of_level.into_iter().zip(with) {
                 let mut exact = 0.0;
                 for (face, &number) in on.held.faces.iter().zip(&numbers) {
@@ -1318,7 +1354,7 @@ mod tests {
             conservatism: None,
             bending_modes: false,
         };
-        let mut on = Cubes::new(&grid, Some(&inside), &problem, &parameters, [None; 3]).unwrap();
+        let mut on = Cubes::new(&grid, Some(&inside), &problem, &parameters, &[[None; 3]]).unwrap();
         let (pool, cancel) = (Pool::new(), CancelWord::new());
         let cx = Context {
             pool: &pool,
@@ -1332,14 +1368,14 @@ mod tests {
             material,
             levels,
             steps,
-            held,
+            supports,
             ..
         } = &on.multigrid;
         assert_eq!(levels.len(), 3);
         let finest = Finest {
             material,
             density: &on.density32,
-            held,
+            held: &supports.held,
         };
         let energy = |level: &Level, x: &Field<f32>| {
             let mut forces = field(0.0, level.layout.len).unwrap();
@@ -1352,7 +1388,7 @@ mod tests {
             let mut same = field(0.0, pair[0].layout.len).unwrap();
             step.prolong(&pool, slices(&motion), slices_mut(&mut same));
             if matches!(pair[0].matrix, Matrix::None) {
-                held.clear(&mut same);
+                supports.held.clear(&mut same);
             }
             let (coarse, fine) = (energy(&pair[1], &motion), energy(&pair[0], &same));
             assert!((coarse / fine - 1.0).abs() < 1e-5, "{coarse} {fine}");

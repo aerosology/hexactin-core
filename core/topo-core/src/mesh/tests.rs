@@ -706,7 +706,7 @@ fn a_single_layer_needs_hardly_any_iterations() {
                 let name = format!("{axis} {cut:?} {flat} {even} {sprung}: {iterations}");
                 println!("{name}");
                 assert!(!on.on_levels && iterations <= 10, "{name}");
-                on.sheet = None;
+                on.supports.sheet = None;
                 on.solve(cx, &load, &mut other).unwrap();
                 let most = other.iter().fold(0.0, |most: f64, u| most.max(u.abs()));
                 assert!(largest_difference(&u, &other) < 1e-5 * most, "{name}");

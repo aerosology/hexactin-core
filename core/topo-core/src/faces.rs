@@ -11,6 +11,7 @@ use std::ops::{AddAssign, Mul};
 /// [`FaceSpring::stiffness`](crate::problem::FaceSpring::stiffness).
 const LAYER: f64 = 0.1;
 
+#[derive(Clone)]
 pub struct Face<T> {
     pub cell: [usize; 3],
     /// The corners of the cell as places. Where it has fewer than eight, any place stands for the rest.

@@ -167,7 +167,7 @@ fn finished(on: On, size: f64, between: Between) -> Option<[Vec<f64>; 3]> {
             let folded = Folded::new(&mesh, images, cx).unwrap();
             assert_eq!(folded.copies(), images.len() + 1);
             let solid = once(start(&folded).unwrap())?;
-            let whole = |values: &[f64]| folded.unfold(values.as_chunks::<1>().0).unwrap().into_flattened();
+            let whole = |values: &[f64]| folded.unfold(values.as_chunks::<1>().0, 0).unwrap().into_flattened();
             Some([whole(&solid.density), whole(&along(&solid)), whole(&solid.stress)])
         }
     }

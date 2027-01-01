@@ -19,12 +19,12 @@ use crate::math;
 use crate::pool::Pool;
 use crate::problem::{Parameters, Problem};
 use crate::stress::Fit;
-use crate::symmetry::Loads;
+use crate::symmetry::{Loads, Mirrored, of_load};
 use crate::vector::{change, change_by, convert, slices, slices_mut, to_single};
 use elasticity::{Density, Elasticity, FAR, NEAR, arrange, slopes, stored_row};
 use filter::Filter;
 use layout::{Field, Layout};
-use multigrid::{Estimate, Held, Multigrid, field};
+use multigrid::{Estimate, Held, Multigrid, Supports, field};
 use plane::Sheet;
 use std::simd::f64x4;
 use std::sync::Arc;
@@ -62,8 +62,12 @@ pub struct Cubes {
     volume: f64,
     /// As [`Problem::weightless`]
     weightless: Vec<usize>,
-    /// The axes at whose end the grid is mirrored, as only half of the whole is computed.
-    mirrored: [Option<Loads>; 3],
+    /// The axes at whose end the grid is mirrored, as only half of the whole is computed: under the present load…
+    mirrored: Mirrored,
+    /// …and under each of them, or once for all
+    by_load: Vec<Mirrored>,
+    /// What takes the place of `mirrored`, `held` and the supports of `multigrid` under other loads
+    others: Vec<(Mirrored, Held<f64>, Supports)>,
     gradients: Gradients<3>,
     r32: Field<f32>,
     accelerator: Option<Accelerated>,
@@ -97,29 +101,33 @@ const ROUNDS: usize = 12;
 const MOST_ON_SHEET: usize = 30;
 
 impl Accelerated {
-    fn new(device: Box<dyn Accelerator>, layout: &Layout, held: &Held<f64>) -> Result<Self, JobError> {
-        let mut fixed = try_vec(0, layout.len)?;
-        for (c, nodes) in held.fixed.iter().enumerate() {
-            nodes.iter().for_each(|node| fixed[*node as usize] |= 1 << c);
-        }
-        let of_faces = held.faces.iter().map(|face| number(layout.cells, face.cell));
-        let of_nodes = held
-            .springs
-            .iter()
-            .flatten()
-            .map(|(place, _)| cell_at(layout, *place as usize).0);
-        let mut sprung = room_for(held.faces.len() + held.springs.iter().map(Vec::len).sum::<usize>())?;
-        sprung.extend(of_faces.chain(of_nodes).map(|cell| cell as u32));
+    /// `held` is what is held now and, after it, under other loads.
+    fn new(device: Box<dyn Accelerator>, layout: &Layout, held: &[&Held<f64>]) -> Result<Self, JobError> {
+        let of_nodes = held.iter().flat_map(|held| held.springs.iter().flatten());
+        // The faces are the same under all loads.
+        let of_faces = held[0].faces.iter().map(|face| number(layout.cells, face.cell));
+        let mut sprung = room_for(of_faces.len() + of_nodes.clone().count())?;
+        sprung.extend(of_faces.map(|cell| cell as u32));
+        sprung.extend(of_nodes.map(|(place, _)| cell_at(layout, *place as usize).0 as u32));
         sprung.sort_unstable();
         sprung.dedup();
-        Ok(Self {
+        let mut own = Self {
             device,
             ready: false,
-            fixed,
+            fixed: try_vec(0, layout.len)?,
             springs: try_vec(0.0, 192 * sprung.len())?,
             sprung,
             x: field(0.0, layout.len)?,
-        })
+        };
+        own.hold(held[0]);
+        Ok(own)
+    }
+
+    fn hold(&mut self, held: &Held<f64>) {
+        self.fixed.fill(0);
+        for (c, nodes) in held.fixed.iter().enumerate() {
+            nodes.iter().for_each(|node| self.fixed[*node as usize] |= 1 << c);
+        }
     }
 
     /// Fills in [`System::springs`] for the present stiffness of the faces.
@@ -224,14 +232,21 @@ pub fn shares_of_cells(inside: &[[f32; 8]]) -> Result<Vec<f64>, JobError> {
     Ok(shares)
 }
 
+/// Whether a mirror plane across the axis `across` holds its nodes along `along`. With the loads kept they cannot leave it,
+/// with the loads reversed they cannot move within it.
+fn holds(like: Loads, across: usize, along: usize) -> bool {
+    (across == along) == (like == Loads::Kept)
+}
+
 impl Cubes {
-    /// `inside`: the shares of the eighths of each cell that lie in the part; `None` for a full box.
+    /// `inside`: the shares of the eighths of each cell that lie in the part; `None` for a full box. `by_load`: how the
+    /// grid goes on beyond its end, for each load or once for all.
     pub fn new(
         grid: &Grid,
         inside: Option<&[[f32; 8]]>,
         problem: &Problem,
         parameters: &Parameters,
-        mirrored: [Option<Loads>; 3],
+        by_load: &[Mirrored],
     ) -> Result<Self, JobError> {
         let layout = Layout::new(grid.cells);
         let edge = grid.size.into_iter().fold(0.0, |a, b| if b > a { b } else { a });
@@ -251,26 +266,6 @@ impl Cubes {
         let total = 8.0 * (0..grid.cell_count()).map(volume).sum::<f64>();
         shares.iter_mut().for_each(|share| *share /= total);
 
-        let is_fixed = |node: usize, c: usize| problem.fixed[3 * node + c] || shares[node] == 0.0;
-        let mut fixed: [Vec<u32>; 3] = Default::default();
-        for (c, fixed) in fixed.iter_mut().enumerate() {
-            // Beside a part these are most nodes of the grid.
-            *fixed = try_vec(0, (0..shares.len()).filter(|n| is_fixed(*n, c)).count())?;
-            let places = nodes(&layout).filter(|(node, _)| is_fixed(*node, c));
-            fixed
-                .iter_mut()
-                .zip(places)
-                .for_each(|(to, (_, place))| *to = place as u32);
-        }
-        let mut springs: [Vec<(u32, f64)>; 3] = Default::default();
-        for (node, place) in nodes(&layout) {
-            for (c, springs) in springs.iter_mut().enumerate() {
-                let spring = problem.springs.get(3 * node + c).map_or(0.0, |k| k / stiffness);
-                if spring > 0.0 && !is_fixed(node, c) {
-                    springs.push((place as u32, spring));
-                }
-            }
-        }
         let on = |cell: usize| {
             let cell = place(layout.cells, cell);
             let around = layout.around(cell[1], cell[2]);
@@ -278,15 +273,54 @@ impl Cubes {
             Place { cell, nodes, edge }
         };
         let (layers, faces) = Layers::new(problem, parameters, edge, on)?;
-        let held = Held {
-            fixed: Arc::new(fixed),
-            springs,
-            faces,
+        let count = grid.cells.map(|c| c + 1);
+        let held_as = |mirrored: &Mirrored| -> Result<Held<f64>, JobError> {
+            let by_plane = |node: usize, c: usize| {
+                let at = place(count, node);
+                (0..3).any(|d| at[d] + 1 == count[d] && mirrored[d].is_some_and(|like| holds(like, d, c)))
+            };
+            let is_fixed =
+                |node: usize, c: usize| problem.fixed[3 * node + c] || shares[node] == 0.0 || by_plane(node, c);
+            let mut fixed: [Vec<u32>; 3] = Default::default();
+            for (c, fixed) in fixed.iter_mut().enumerate() {
+                // Beside a part these are most nodes of the grid.
+                *fixed = try_vec(0, (0..shares.len()).filter(|n| is_fixed(*n, c)).count())?;
+                let places = nodes(&layout).filter(|(node, _)| is_fixed(*node, c));
+                fixed
+                    .iter_mut()
+                    .zip(places)
+                    .for_each(|(to, (_, place))| *to = place as u32);
+            }
+            let mut springs: [Vec<(u32, f64)>; 3] = Default::default();
+            for (node, place) in nodes(&layout) {
+                for (c, springs) in springs.iter_mut().enumerate() {
+                    let spring = problem.springs.get(3 * node + c).map_or(0.0, |k| k / stiffness);
+                    if spring > 0.0 && !is_fixed(node, c) {
+                        springs.push((place as u32, spring));
+                    }
+                }
+            }
+            Ok(Held {
+                fixed: Arc::new(fixed),
+                springs,
+                faces: try_collect(faces.iter().cloned())?,
+            })
         };
+        let mirrored = by_load[0];
+        let held = held_as(&mirrored)?;
         let inside = Arc::new(match inside {
             Some(inside) => arrange(&layout, inside)?,
             None => vec![],
         });
+        let multigrid = Multigrid::new(layout, size, poisson, parameters.epsilon, &held, &inside)?;
+        let mut others: Vec<(Mirrored, Held<f64>, Supports)> = vec![];
+        for other in by_load {
+            if *other != mirrored && others.iter().all(|(known, ..)| known != other) {
+                let held = held_as(other)?;
+                let supports = multigrid.supports(&held, &inside)?;
+                others.push((*other, held, supports));
+            }
+        }
         Ok(Self {
             layout,
             stiffness,
@@ -310,7 +344,7 @@ impl Cubes {
             sheet: Sheet::new(layout, size, poisson, &held, &inside),
             on_sheet: None,
             on_grids: false,
-            multigrid: Multigrid::new(layout, size, poisson, parameters.epsilon, &held, &inside)?,
+            multigrid,
             estimates: None,
             held,
             layers,
@@ -325,6 +359,8 @@ impl Cubes {
             volume: total / 8.0 * size[0] * size[1] * size[2],
             weightless: try_collect(problem.weightless.iter().copied())?,
             mirrored,
+            by_load: by_load.to_vec(),
+            others,
             gradients: Gradients::new(layout.len)?,
             r32: field(0.0, layout.len)?,
             accelerator: None,
@@ -581,11 +617,30 @@ impl Discretization for Cubes {
 
     fn accelerate(&mut self, device: Box<dyn Accelerator>) {
         // It is only an offer: without memory for it the processor computes.
-        self.accelerator = Accelerated::new(device, &self.layout, &self.held).ok();
+        let others = self.others.iter().map(|(_, held, _)| held);
+        let held: Vec<_> = std::iter::once(&self.held).chain(others).collect();
+        self.accelerator = Accelerated::new(device, &self.layout, &held).ok();
     }
 
     fn release(&mut self) -> Option<Box<dyn Accelerator>> {
         self.accelerator.take().map(|accelerated| accelerated.device)
+    }
+
+    fn set_load(&mut self, number: usize) -> bool {
+        let wanted = *of_load(&self.by_load, number);
+        let Some((mirrored, held, supports)) = self.others.iter_mut().find(|(other, ..)| *other == wanted) else {
+            return false;
+        };
+        std::mem::swap(&mut self.mirrored, mirrored);
+        std::mem::swap(&mut self.held, held);
+        self.multigrid.swap_supports(supports);
+        if let Some(sheet) = &mut self.sheet {
+            sheet.hold(&self.held);
+        }
+        if let Some(accelerated) = &mut self.accelerator {
+            accelerated.hold(&self.held);
+        }
+        true
     }
 
     fn set_contact(&mut self, holds: &[bool]) {

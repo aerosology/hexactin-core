@@ -47,7 +47,7 @@ pub fn volumes(on: &Free, physical: &[f64], level: f64) -> Result<Vec<f64>, JobE
     }
     // Beyond a plane of symmetry a body goes on, with the images of its supports; twice, as there may be several planes.
     for _ in 0..2 {
-        for (place, images) in on.planes.images.iter().filter(|(place, _)| density(*place) > level) {
+        for (place, images) in on.supports.planes.images.iter().filter(|(place, _)| density(*place) > level) {
             let body = &mut held[bodies.root(*place as usize)];
             for image in images {
                 let there = image.turn.along_axes(*body);

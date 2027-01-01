@@ -102,13 +102,13 @@ fn run(mesh: &Mesh, problem: &Problem, parameters: Parameters, chosen: &[Image],
         }
         let solid = job.solid(cx, 0.5, 0).unwrap().unwrap();
         rows.push([solid.output.unwrap_or(1.0); 4]);
-        let one = |values: &[f64]| folded.unfold(values.as_chunks::<1>().0).unwrap().into_flattened();
+        let one = |values: &[f64]| folded.unfold(values.as_chunks::<1>().0, 0).unwrap().into_flattened();
         Outcome {
             rows,
             fields: [
                 one(job.physical()),
                 folded
-                    .unfold(solid.displacement.as_chunks::<3>().0)
+                    .unfold(solid.displacement.as_chunks::<3>().0, 0)
                     .unwrap()
                     .into_flattened(),
                 one(&solid.stress),
