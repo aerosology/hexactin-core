@@ -39,7 +39,7 @@ unsafe impl GlobalAlloc for Counting {
 static COUNTING: Counting = Counting;
 
 /// Per cell in cubes, all of which are full.
-const PER_CELL: f64 = 850.0;
+const PER_CELL: f64 = 860.0;
 /// Per cell in cubes or node of a mesh that is left out: the part is put onto all of them.
 const LEFT_OUT: [f64; 2] = [100.0, 350.0];
 

@@ -162,7 +162,7 @@ With the curvature from the asymptotes alone, as for the other objectives, the d
 approximation therefore also takes the derivatives of the previous design (`Curvature::Fitted`, `opt/asymptotes.rs`). For a bracket with three load
 cases, 20 runs of 100 iterations with cells of 3 and 4 mm, the compliance became up to 4.6 % lower where the weight is most of the load and changed by
 less than 0.2 % where it is small. The derivatives are kept as a fifth array, for the worst of several load cases as one more array for each of them, times the
-number of cells, so that a run that changes to smaller cubes can use them. A state saved by version 1.6.0 or before has four arrays and goes
+number of cells, so that a run that changes to smaller cubes can use them. A state saved by version 1.6.1 or before has four arrays and goes
 on without them for one iteration.
 
 A density that has hardly moved (`MOVED`) has no usable curvature, since the difference of both derivatives is then rounding. Taken as it is, a

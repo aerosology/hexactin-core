@@ -272,7 +272,7 @@ fn units_threads_and_a_break_change_nothing() {
     }
 }
 
-/// Versions before 1.6.0 saved no derivatives.
+/// Versions before 1.7.0 saved no derivatives.
 #[test]
 fn a_run_goes_on_without_the_last_derivatives() {
     let (grid, problem, parameters) = bridge(2, 1.0, 1.0);

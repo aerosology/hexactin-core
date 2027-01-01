@@ -2,6 +2,7 @@
 //! its points. Where two ways to place the rows are as good as each other, the same one is then taken every time.
 
 use super::{Point, across, along, minus, plus, root, times, unit};
+use topo_core::math::powi;
 
 /// What is smaller than this share counts as zero, so that the last digits do not decide.
 const NOTHING: f64 = 1e-4;
@@ -59,11 +60,11 @@ impl Pose {
     /// The longer direction comes first, and in both the side with the longer way out is the positive one.
     pub fn new(loops: &[Vec<Point>]) -> Self {
         let middle = middle(loops);
-        let square = [0, 1].map(|d| mean(loops, |p| (p[d] - middle[d]).powi(2)));
+        let square = [0, 1].map(|d| mean(loops, |p| powi(p[d] - middle[d], 2)));
         let is_swapped = square[1] > square[0] * (1.0 + NOTHING);
         let from = if is_swapped { [1, 0] } else { [0, 1] };
         let sign = from.map(|d| {
-            let cube = mean(loops, |p| (p[d] - middle[d]).powi(3));
+            let cube = mean(loops, |p| powi(p[d] - middle[d], 3));
             if cube < -NOTHING * square[d] * square[d].sqrt() {
                 -1.0
             } else {

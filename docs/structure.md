@@ -82,7 +82,7 @@ The core for the browser.
 | `symmetry.ts` | Keeps a design symmetric that is computed as a whole: `orbitsOf`, `average`. |
 | `stress-limits.ts` | `stressLimits`: what makes a part light and safe in each load case, from the stress of a design. |
 | `distribution.worker.ts` | Runs it in a worker. |
-| `from-earlier.ts` | `fromEarlier`: goes on with the mean or the worst of load cases that version 1.6.0 or before has saved. |
+| `from-earlier.ts` | `fromEarlier`: goes on with the mean or the worst of load cases that version 1.6.1 or before has saved. |
 
 ## `module/src/vibration`
 
@@ -152,6 +152,7 @@ The computations.
 | `grid.rs` | `Cubes`: a grid of cubes as a `Discretization`. |
 | `grid/elasticity.rs` | `Elasticity`: stiffness times displacement without a matrix. |
 | `grid/multigrid.rs` | `Multigrid` for it, `cycle_twice`. |
+| `grid/stencil.rs` | The matrices of the coarser grids, `Stencil`: `assemble`, `multiply`, `invert_diagonal`. |
 | `grid/coarsen.rs` | `Coarsening`: from one grid to the next coarser one. |
 | `grid/filter.rs` | `Filter` of the density. |
 | `grid/plane.rs` | `Sheet`: a single layer of cells, solved directly; `Plane`, the solver under it. |
@@ -179,7 +180,7 @@ The computations.
 | `job.rs` | `Job`, `Context` with `check_cancelled`, `JobError`, `try_vec`. |
 | `pool.rs` | `Pool`: the threads. |
 | `vector.rs` | `dot`, `sum` and other loops with a fixed order. |
-| `math.rs` | `exp`, `tanh`, `pow`, the same everywhere. |
+| `math.rs` | `exp`, `tanh`, `pow`, `powi`, the same everywhere. |
 | `check.rs` | `SystemCheck`. |
 
 ## `core/topo-geom/src`

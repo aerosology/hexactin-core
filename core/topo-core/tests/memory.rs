@@ -98,7 +98,7 @@ fn shares_need_little_memory_and_the_page_knows_the_rest() {
     }
     let mechanism = bytes_per_cell(None, 0, true);
     println!("{mechanism:.1} bytes per cell of a mechanism");
-    assert!(full <= 850.0 && mechanism <= 850.0, "{full} {mechanism}");
+    assert!(full <= 860.0 && mechanism <= 860.0, "{full} {mechanism}");
     for uncertain in 1..=4 {
         let more = bytes_per_cell(None, uncertain, false) - full;
         println!("{more:.1} more with {uncertain} uncertain forces");

@@ -20,6 +20,11 @@ the previous design. The iteration ends when the Euclidean norm of the precondit
 $`\mathbf u = \mathbf 0`$, or to the value of [`solverTolerance`](../notes/optimization.md#accuracy-of-the-solutions). After 1000 iterations
 without convergence the job fails with an error. This occurs above all when the supports leave a rigid body motion free.
 
+In extremely slender parts, even rounding in double precision is no longer small compared to the resistance to bending, and the residual does not
+show it. On grids, where this is possible, the work of the loads is therefore compared with that of the forces in the part. If they differ by more
+than 0.1 %, the job fails with the same error. One case remains unnoticed: in a part about 1000 times as long as thick that is almost only pulled,
+bending contributes less than 0.1 % to the work, and the displacement across the part can be wrong.
+
 The preconditioners work in single precision, except for the coarse levels of the algebraic multigrid method. This halves their memory traffic.
 They only affect the number of iterations: the residual is computed in double precision, so the accuracy of the solution remains that of the
 stopping criterion. A flexible formula for the search direction [[2]](#references) accounts for preconditioners that vary slightly from step to
@@ -43,10 +48,12 @@ flowchart LR
 **Components.**
 
 - *Coarse operators:* Galerkin products $`\mathbf P^{\mathsf T} \mathbf K \mathbf P`$ with trilinear interpolation $`\mathbf P`$, stored with 27
-  neighbors per node.
+  neighbors per node in single precision. A translation of the whole part causes no forces, but the rounded entries of a row no longer add up to
+  zero. In slender parts this error would exceed the resistance to bending. The sum of each row is therefore stored separately, rounded only after it
+  has been formed, and the other entries are multiplied by the displacements relative to the node of the row.
 - *Smoother:* Chebyshev polynomials of degree 2 in the matrix preconditioned by the inverted $`3 \times 3`$ blocks of its diagonal
   [[3]](#references).
-- *Coarsest level:* direct solution.
+- *Coarsest level:* direct solution, with the matrix in double precision for the same reason.
 - *Cycle:* each level between the finest and the coarsest is solved by two steps of conjugate gradients, with the cycle below as preconditioner
   (K-cycle [[4]](#references)). Coarse cells are too stiff to represent thin struts surrounded by void, or the soft surroundings of small solid
   zones at the start of a run with little material. The two steps scale each correction appropriately and reduce the number of iterations

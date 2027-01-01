@@ -1,4 +1,4 @@
-/** Runs for several load cases that were saved by version 1.6.0 or before, which had an optimizer of its own for them. */
+/** Runs for several load cases that were saved by version 1.6.1 or before, which had an optimizer of its own for them. */
 import type { DesignState } from '../../../interface/protocol';
 
 /** The core multiplies densities, so an empty cell would stay empty. It has none itself. */

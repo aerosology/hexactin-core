@@ -15,6 +15,7 @@ use bolted::Bolted;
 use std::cell::Cell;
 use topo_core::discretization::{Grid, Mesh};
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
+use topo_core::math::powi;
 use topo_core::mesh::Folded;
 use topo_core::opt::{Optimization, Solid, State};
 use topo_core::problem::{Material, Parameters};
@@ -355,16 +356,16 @@ impl Recalculation {
     }
 
     fn size_of(&self, number: usize) -> f64 {
-        self.size * SMALLER.powi(number as i32)
+        self.size * powi(SMALLER, number as u32)
     }
 
     /// Whether what is computed of a mesh with this size is too much, if the mesh has that `copies` times.
     fn has_too_many(&self, number: usize, copies: usize) -> bool {
         let volume = self.done.as_ref().map_or(self.result.report.volume, |before| {
             // Of all its cells; those at the surface are smaller than their size.
-            Some(before.values.cells as f64 * before.values.size.powi(3))
+            Some(before.values.cells as f64 * powi(before.values.size, 3))
         });
-        volume.unwrap_or(0.0) > MOST_CELLS * copies as f64 * self.size_of(number).powi(3)
+        volume.unwrap_or(0.0) > MOST_CELLS * copies as f64 * powi(self.size_of(number), 3)
     }
 
     fn is_new(&self, fitted: &Fitted) -> bool {

@@ -233,7 +233,7 @@ export interface OptimizeParameters {
    * From version 1.6.0 on, 1e-10 to 1e-5, 1e-8 when left out: the solver of each iteration ends once its residual has fallen to this share. For
    * the stiffest part, 1e-6 saves up to a third of the time and shifts the compliance by less than 0.1 %. A mechanism, `maxDisplacement` and
    * `maxStress` should keep the default: their runs can take another path. The evaluation at the end always uses 1e-8. Ignored with
-   * `vibration` and with `cases` and `maxStress`, and up to version 1.6.0 with all `cases`.
+   * `vibration` and with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
    */
   readonly solverTolerance?: number;
 }
