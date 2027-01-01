@@ -94,8 +94,13 @@ A page can determine the designs itself and use the core only for the analysis:
 The mean of `stress` belongs to the design and has a derivative. The value `finished` belongs to the solid part and has none, because the place of
 the highest stress can change from one design to the next. The mean costs one more solution for each load and `finished` another one, so each
 iteration can ask for what it needs. The solution for `finished` can take several times as long as the others, above all for designs with many
-intermediate densities. Both leave the other values of this and of later evaluations unchanged. The field requires version 1.1.0; an
-older core ignores it, and the field `stress` is then missing in the result.
+intermediate densities. Compliance, volume, their derivatives and the density are the same with and without `stress`, in this and in later
+evaluations. `solverIterations` is not: it is the largest number of iterations of a single solution, and with `stress` the solutions for the
+derivative of the mean count as well. The solutions for `finished` do not count.
+
+`finished` is `not-carried` if the finished part does not carry the load. This includes a part that is practically not there, where only a support
+or a spring right at the load holds it. The value is 0 if the part carries the load, but has material only where the stress does not count. The
+field requires version 1.1.0; an older core ignores it, and the field `stress` is then missing in the result.
 
 ### Displacements of a finished part
 

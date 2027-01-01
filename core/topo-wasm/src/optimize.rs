@@ -292,9 +292,6 @@ pub struct Evaluated {
     pub stresses: Vec<f64>,
     #[wasm_bindgen(getter_with_clone)]
     pub stress_changes: Vec<Float64Array>,
-    /// The highest stress of the finished part under each load, NaN where that does not carry it; empty unless asked for
-    #[wasm_bindgen(getter_with_clone)]
-    pub highest: Vec<f64>,
     pub volume: f64,
     #[wasm_bindgen(getter_with_clone)]
     pub volume_change: Float64Array,
@@ -405,19 +402,14 @@ impl OptimizationJob {
         Ok(self.running()?.job().zones().iter().map(number).collect())
     }
 
-    /// As `Optimization::evaluate`. `show_density` and `solid` then refer to this design. With `finished` it returns the stress as well,
-    /// if true also that of the finished part.
+    /// As `Optimization::evaluate`. `show_density` and `solid` then refer to this design.
     pub fn evaluate(
         &mut self,
         design: &js_sys::Float64Array,
         beta: f64,
-        finished: Option<bool>,
+        with_stress: bool,
     ) -> Result<Evaluated, Failure> {
-        let stress = match finished {
-            None => Stress::Nothing,
-            Some(false) => Stress::Mean,
-            Some(true) => Stress::MeanAndFinished,
-        };
+        let stress = if with_stress { Stress::Mean } else { Stress::Nothing };
         let cx = context(self.id);
         let Stage::Running(run) = &mut self.stage else {
             return Err(not_running());
@@ -432,11 +424,17 @@ impl OptimizationJob {
             compliance_changes: changes(&found.compliances)?,
             stresses: values(&found.stresses),
             stress_changes: changes(&found.stresses)?,
-            highest: found.highest.iter().map(|stress| stress.unwrap_or(f64::NAN)).collect(),
             volume: found.volume,
             volume_change: float64(&found.volume_change)?,
             solver_iterations: found.solver_iterations,
         })
+    }
+
+    /// As `Optimization::finished_stress`, NaN where the part does not carry the load. A call of its own, so that its time can be told apart.
+    pub fn finished_stress(&mut self) -> Result<Vec<f64>, Failure> {
+        let cx = context(self.id);
+        let found = self.running_mut()?.job_mut().finished_stress(&cx)?;
+        Ok(found.into_iter().map(|stress| stress.unwrap_or(f64::NAN)).collect())
     }
 
     /// As `Optimization::place_density`

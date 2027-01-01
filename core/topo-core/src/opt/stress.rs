@@ -2,11 +2,12 @@
 
 use super::adjoint::{Adjoint, Densities};
 use super::lightest::shown_from;
-use super::{Carried, Optimization};
+use super::{Carried, MOST_IN_VOID, Optimization, weight};
 use crate::discretization::{Discretization, StressMean};
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::problem::Zone;
 use crate::vector::largest;
+use std::mem::swap;
 
 /// How much of the stress counts close to supports and loads. With none of it the material there could be taken away.
 const SPARED: f64 = 0.6;
@@ -77,8 +78,8 @@ impl Counted {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Stress {
     Nothing,
+    /// Of the design; [`Optimization::finished_stress`] then has that of the finished part
     Mean,
-    MeanAndFinished,
 }
 
 /// What the stress under each load needs, kept from one design to the next
@@ -88,6 +89,8 @@ pub struct Stressed {
     loaded: Vec<bool>,
     /// One per load
     adjoints: Vec<Adjoint>,
+    /// As in [`State`](super::State), for the design evaluated last
+    pub contact: Vec<bool>,
 }
 
 impl Stressed {
@@ -121,22 +124,68 @@ impl Optimization {
                 counted: Counted::new(&self.spared, &self.zones, &*self.on)?,
                 loaded: self.loaded_by_any()?,
                 adjoints: adjoints.collect::<Result<_, _>>()?,
+                contact: vec![],
             });
         }
         Ok(())
     }
 
-    /// The highest stress of the finished part under each load, where that is carried. Comes after the analysis of the design, whose
-    /// contacts still hold.
-    pub(super) fn finished_stress(&mut self, cx: &Context<'_>) -> Result<Vec<Option<f64>>, JobError> {
+    /// The highest stress under each load in the finished part of the design that was evaluated last, with its stress; `None` where the
+    /// part does not carry the load. Contacts hold as in that evaluation.
+    pub fn finished_stress(&mut self, cx: &Context<'_>) -> Result<Vec<Option<f64>>, JobError> {
+        let Some(mut stressed) = self.stressed.take() else {
+            return Err(JobError::BadInput("no design was evaluated with its stress".into()));
+        };
+        swap(&mut self.state.contact, &mut stressed.contact);
+        let found = (0..self.loads()).map(|number| self.highest_stress(cx, &stressed, number));
+        let found = found.collect();
+        swap(&mut self.state.contact, &mut stressed.contact);
+        self.stressed = Some(stressed);
+        found
+    }
+
+    fn highest_stress(&mut self, cx: &Context<'_>, of: &Stressed, number: usize) -> Result<Option<f64>, JobError> {
         let level = shown_from(&self.physical);
-        let mut all = vec![];
-        for number in 0..self.loads() {
-            let carried = self.carry_if_solved(cx, level, number)?;
-            let highest = |of: &Stressed, part| of.counted.highest(cx, &*self.on, &of.loaded, part);
-            let found = self.stressed.as_ref().zip(carried.as_ref());
-            all.push(found.map(|(of, part)| highest(of, part)).transpose()?);
+        let Some(part) = self.carry_if_solved(cx, level, number)? else {
+            return Ok(None);
+        };
+        if !self.has_material(&of.counted, &part, level, number)? {
+            return Ok(None);
         }
-        Ok(all)
+        of.counted.highest(cx, &*self.on, &of.loaded, &part).map(Some)
+    }
+
+    /// Whether material of the design carries the load. What is solid under the loads only because they have to act on something may be
+    /// held by a support or a spring right there, without any part. So every body the load acts on needs material whose stress counts.
+    /// Material whose stress does not count will do as well if it reaches the nodes where the load acts: otherwise it may just stand
+    /// beside what a spring holds.
+    fn has_material(&self, counted: &Counted, part: &Carried, level: f64, number: usize) -> Result<bool, JobError> {
+        let is_void = try_collect(self.physical.iter().map(|rho| *rho <= level))?;
+        let size = part.displacement.len();
+        let on_faces = &self.load[size * number..][..size];
+        let load = weight::with(on_faces, part.weight.as_deref())?;
+        let work = |node: usize| -> f64 {
+            let at = 3 * node..3 * node + 3;
+            let both = load[at.clone()].iter().zip(&part.displacement[at]);
+            both.map(|(f, u)| f * u).sum()
+        };
+        let all: f64 = (0..is_void.len()).map(work).sum();
+        // Without work there is only a weight, and nothing that has one.
+        if all <= 0.0 {
+            return Ok(false);
+        }
+        let in_every_body = |material: &dyn Fn(usize) -> bool| -> Result<bool, JobError> {
+            let joined = self.on.around_bodies(&part.density, level, material)?;
+            let without: f64 = (0..joined.len()).filter(|node| !joined[*node]).map(work).sum();
+            Ok(without <= MOST_IN_VOID * all)
+        };
+        if in_every_body(&|node| !is_void[node] && !counted.spared[node])? {
+            return Ok(true);
+        }
+        let filled = self.on.cells_beside(&is_void)?;
+        let apart = self.on.nodes_inside(&|cell| !filled[cell])?;
+        let mut acts_on = (0..apart.len()).filter(|node| on_faces[3 * node..][..3].iter().any(|f| *f != 0.0));
+        let reached = acts_on.clone().next().is_none() || acts_on.any(|node| !apart[node]);
+        Ok(reached && in_every_body(&|node| !is_void[node])?)
     }
 }

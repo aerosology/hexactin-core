@@ -92,7 +92,12 @@ it('is the same for a symmetric part and for half of it', async () => {
 it('says so where the finished part does not carry the load, and refuses a force of uncertain direction', async () => {
   const zones = await place(false);
   const empty = await run({ kind: 'evaluate', design: new Float64Array(zones.length).fill(0.01), beta: 32, stress: { finished: true } });
-  expect(empty.loads[0]?.stress?.finished).toBe('not-carried');
+  expect(empty.loads.map((load) => load.stress?.finished)).toEqual(['not-carried', 'not-carried']);
+  // Without the design only the zone is solid. The second load acts on a face that springs hold at its sides.
+  for (const [density, beta] of [[0, 1], [0, 64], [1e-3, 1], [1e-3, 64]] as const) {
+    const gone = await run({ kind: 'evaluate', design: new Float64Array(zones.length).fill(density), beta, stress: { finished: true } });
+    expect(gone.loads[1]?.stress?.finished).toBe('not-carried');
+  }
 
   const { part: { surface, faces }, grid } = await open(false);
   const on = (face: number) => Uint32Array.from([...faces.ofTriangle.keys()].filter((t) => faces.ofTriangle[t] === face));

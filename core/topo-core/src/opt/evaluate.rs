@@ -12,8 +12,6 @@ pub struct Evaluation {
     /// The mean stress under each load, as in [`StressMean`](crate::discretization::StressMean), with its derivative as above; empty
     /// unless asked for
     pub stresses: Vec<(f64, Vec<f64>)>,
-    /// The highest stress of the finished part under each load, `None` where that does not carry it; empty unless asked for
-    pub highest: Vec<Option<f64>>,
     /// Share of the part that is filled
     pub volume: f64,
     pub volume_change: Vec<f64>,
@@ -66,11 +64,10 @@ impl Optimization {
             self.find_contacts(cx, None)?;
         }
         let analysis = self.analyze(cx, beta, stress != Stress::Nothing)?;
-        let highest = match stress {
-            Stress::MeanAndFinished => self.finished_stress(cx)?,
-            _ => vec![],
-        };
-        self.state.contact = analysis.contact;
+        let contact = std::mem::replace(&mut self.state.contact, analysis.contact);
+        if let Some(stressed) = &mut self.stressed {
+            stressed.contact = contact;
+        }
         let finish = |mut derivative: Vec<f64>, factor: f64| -> Result<Vec<f64>, JobError> {
             if !self.orbits.is_empty() {
                 average(&self.orbits, &mut derivative)?;
@@ -92,7 +89,6 @@ impl Optimization {
         Ok(Evaluation {
             compliances: compliances.collect::<Result<_, JobError>>()?,
             stresses: stresses.collect::<Result<_, JobError>>()?,
-            highest,
             volume: analysis.volume,
             volume_change: finish(analysis.volume_change, 1.0)?,
             solver_iterations: analysis.solver_iterations,

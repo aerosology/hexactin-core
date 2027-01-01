@@ -324,6 +324,8 @@ function deformationOf(job: OptimizationJob, level: number, load = 0): OptimizeR
 
 /** What an iteration takes besides the solver, counted in iterations of the solver; measured with the examples. */
 const BESIDES_SOLVER = 6;
+/** The same for an evaluation with the mean of the stress, which takes 1.3 to 1.4 times as long */
+const BESIDES_WITH_STRESS = 8;
 
 export function createJobs({ api, memory, graphics, threads, mostThreads }: LoadedCore): (id: JobId, spec: JobSpec) => RunningJob | Promise<RunningJob> {
   let part: OpenPart | null = null;
@@ -336,10 +338,10 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   let coarse = 0;
   const newChoice = () => (mostThreads === undefined ? null : new ThreadChoice(threads, mostThreads, api.set_threads));
   /** The threads have no part in what the card did. Without its steps, what is left is about the same in each iteration. */
-  const tellChoice = (ms: number, solverIterations: number, waited: ReturnType<Graphics['takeWaited']> = { set: 0, solve: 0, givenUp: 0 }) => {
+  const tellChoice = (ms: number, solverIterations: number, waited: ReturnType<Graphics['takeWaited']> = { set: 0, solve: 0, givenUp: 0 }, besides = BESIDES_SOLVER) => {
     const own = ms - waited.set - waited.solve;
     // The wait can hold steps before this one, such as those that search for contacts.
-    if (own > 0) choice?.took(own, waited.solve > 0 && waited.givenUp === 0 ? BESIDES_SOLVER : solverIterations + BESIDES_SOLVER);
+    if (own > 0) choice?.took(own, waited.solve > 0 && waited.givenUp === 0 ? besides : solverIterations + besides);
   };
 
   function systemCheck(id: JobId, { cells, faultAt }: JobSpec<'system-check'>): RunningJob {
@@ -610,14 +612,16 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     const used = choice?.inUse ?? threads;
     if (choice) api.set_threads(used);
     const start = performance.now();
-    const found = of.job.evaluate(design, beta, stress?.finished);
-    const { compliances, compliance_changes: changes, stresses, stress_changes: stressChanges, highest, volume, volume_change: volumeDerivative, solver_iterations: solverIterations } = found;
+    const found = of.job.evaluate(design, beta, Boolean(stress));
+    const { compliances, compliance_changes: changes, stresses, stress_changes: stressChanges, volume, volume_change: volumeDerivative, solver_iterations: solverIterations } = found;
     found.free();
     const density = copy(densityIn(of.job));
     of.level = shownFrom(density);
     const waited = graphics?.takeWaited();
-    const solutions = 1 + (stress ? 1 : 0) + (stress?.finished ? 1 : 0); // of each load
-    tellChoice(performance.now() - start, solutions * solverIterations, waited);
+    tellChoice(performance.now() - start, (stress ? 2 : 1) * solverIterations, waited, stress ? BESIDES_WITH_STRESS : BESIDES_SOLVER);
+    // The choice does not hear of it: how long it takes has little to do with these iterations.
+    const highest = stress?.finished ? of.job.finished_stress() : [];
+    const after = graphics?.takeWaited();
     const stressOf = (i: number): EvaluatedStress | undefined => {
       const [meanDerivative, finished] = [stressChanges[i], highest[i]];
       return meanDerivative && { mean: stresses[i] ?? NaN, meanDerivative, ...(finished !== undefined && { finished: Number.isNaN(finished) ? 'not-carried' : finished }) };
@@ -626,7 +630,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       const own = stressOf(i);
       return { compliance: compliances[i] ?? NaN, complianceDerivative, ...(own && { stress: own }) };
     });
-    return { kind: 'evaluate', loads, volume, volumeDerivative, density, ...meshDensityOf(of.job), solverIterations, threads: used, ...(waited && { graphics: waited }) };
+    return { kind: 'evaluate', loads, volume, volumeDerivative, density, ...meshDensityOf(of.job), solverIterations, threads: used, ...(waited && after && { graphics: { set: waited.set + after.set, solve: waited.solve + after.solve, givenUp: waited.givenUp + after.givenUp } }) };
   });
 
   const deform = (id: JobId): RunningJob => analyzed(id, ({ job, loads, level }) => {
