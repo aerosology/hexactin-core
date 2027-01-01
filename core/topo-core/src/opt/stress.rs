@@ -118,7 +118,7 @@ impl Optimization {
             ));
         }
         if self.stressed.is_none() {
-            let adjoints = (0..self.loads()).map(|_| Adjoint::new(self.on.nodes()));
+            let adjoints = (0..self.loads()).map(|_| Adjoint::new(self.on.nodes(), self.parameters.solver_tolerance()));
             self.stressed = Some(Stressed {
                 counted: Counted::new(&self.spared, &self.zones, &*self.on)?,
                 loaded: self.loaded_by_any()?,

@@ -22,6 +22,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 fn block(min: [f64; 3], max: [f64; 3]) -> Vec<Block> {
@@ -216,6 +217,104 @@ fn half_of_a_part_with_weight_agrees_with_the_whole() {
             &[1],
             [false, reversed, false],
         );
+    }
+}
+
+/// Along the axes each of the forces is kept or reversed by another plane, beside a fixed load and a weight, in any unit.
+#[test]
+fn a_share_with_uncertain_directions_agrees_with_the_whole() {
+    for (size, cut) in [(1.0, false), (1e-3, true)] {
+        let grid = grid([12, 8, 6], size);
+        let mut inside = vec![[1.0; 8]; grid.cell_count()];
+        for (cell, shares) in inside.iter_mut().enumerate().filter(|_| cut) {
+            let [i, _, k] = place(grid.cells, cell);
+            *shares = if i > 4 && (k == 0 || k == 5) { [0.3; 8] } else { *shares };
+        }
+        let end = |x: [f64; 2]| block([x[0], 0.0, 0.0].map(|x| x * size), [x[1], 8.0, 6.0].map(|x| x * size));
+        let on_end = |traction: [f64; 3]| {
+            let load = Condition::Load {
+                blocks: end([12.0, 12.0]),
+                traction: traction.map(|t| t / (size * size)),
+            };
+            problem(&grid, &[load]).load
+        };
+        let spread = |x: usize| -> Vec<f64> {
+            let all = on_end([1.0 / 48.0, 0.0, 0.0]);
+            let of = |node| all[3 * (node + 12 - x)];
+            let nodes = (0..grid.node_count()).map(|node| if node % 13 == x { of(node) } else { 0.0 });
+            nodes.collect()
+        };
+        let mut problem = problem(
+            &grid,
+            &[
+                Condition::Fixed {
+                    blocks: end([0.0, 0.0]),
+                    components: [true; 3],
+                },
+                Condition::Zone {
+                    blocks: end([10.0, 12.0]),
+                    zone: Zone::Solid,
+                },
+            ],
+        );
+        let turning = |x, force, aim| Turning {
+            spread: spread(x),
+            force,
+            aim,
+        };
+        problem.turning = vec![
+            turning(12, [0.0, 0.0, -2.0], Aim::Any),
+            turning(11, [0.0, 0.0, 1.0], Aim::Around { normal: 0, angle: 30.0 }),
+        ];
+        let parameters = Parameters {
+            conservatism: Some(0.7),
+            filter_radius: 1.2 * size,
+            ..PARAMETERS
+        };
+        let inside = cut.then_some(&inside);
+        let reversed = [false, false, true];
+        // First without any fixed force
+        for axes in [&[2][..], &[1, 2]] {
+            compare(&grid, inside, &problem, parameters, axes, reversed);
+        }
+        problem.load = on_end([0.0, 0.0, -0.02]);
+        problem.body_force = vec![[0.0, 0.0, -0.01 / size.powi(3)]];
+        for axes in [&[1][..], &[2, 1]] {
+            compare(&grid, inside, &problem, parameters, axes, reversed);
+        }
+        problem.load = on_end([0.03, 0.0, 0.0]);
+        problem.body_force = vec![];
+        problem.turning[1].force = [1.0, 0.0, 0.0];
+        problem.turning[1].aim = Aim::Around { normal: 2, angle: 50.0 };
+        problem.turning[0].force = [3.0, 0.0, 0.0];
+        compare(&grid, inside, &problem, parameters, &[1, 2], [false; 3]);
+    }
+}
+
+/// It has a direct solver of its own.
+#[test]
+fn a_single_layer_with_uncertain_directions_agrees_as_well() {
+    let grid = grid([16, 8, 1], 1.0);
+    let held = Condition::Fixed {
+        blocks: block([0.0; 3], [0.0, 8.0, 1.0]),
+        components: [true; 3],
+    };
+    for force in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        let mut problem = problem(&grid, std::slice::from_ref(&held));
+        let spread = (0..grid.node_count()).map(|node| {
+            let [i, j, _] = place([17, 9, 2], node);
+            if i == 16 && (2..=6).contains(&j) { 0.1 } else { 0.0 }
+        });
+        problem.turning = vec![Turning {
+            spread: spread.collect(),
+            force,
+            aim: Aim::Around { normal: 2, angle: 40.0 },
+        }];
+        let parameters = Parameters {
+            conservatism: Some(0.5),
+            ..PARAMETERS
+        };
+        compare(&grid, None, &problem, parameters, &[1], [false, force[1] != 0.0, false]);
     }
 }
 
@@ -474,23 +573,4 @@ fn a_grid_without_a_plane_in_the_middle_is_not_halved() {
     assert!(refused(Symmetry::new(&[Turn::mirror(1)], [false, true, false])));
     assert!(!refused(Symmetry::new(&[Turn::mirror(1)], [false; 3])));
     assert!(refused(Symmetry::new(&[Turn::diagonal([0, 1], false)], [false; 3])));
-
-    let mut turning = problem.clone();
-    let spread = turning.load.as_chunks::<3>().0.iter().map(|f| f[0]).collect();
-    turning.load.fill(0.0);
-    turning.turning = vec![Turning {
-        spread,
-        force: [1.0, 0.0, 0.0],
-        aim: Aim::Any,
-    }];
-    let parameters = Parameters {
-        conservatism: Some(1.0),
-        ..PARAMETERS
-    };
-    let refused = |halved| {
-        let symmetry = Symmetry::new(&[Turn::mirror(2)], [false, false, halved]);
-        let job = Optimization::on_symmetric_grid(&grid, None, turning.clone(), &symmetry, parameters, None);
-        matches!(job, Err(JobError::BadInput(why)) if why.contains("the whole grid"))
-    };
-    assert!(refused(true) && !refused(false));
 }

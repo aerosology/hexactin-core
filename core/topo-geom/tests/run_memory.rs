@@ -112,6 +112,7 @@ fn measured(planes: usize, fitted: bool) -> (f64, f64, f64) {
         max_stress: None,
         conservatism: None,
         bending_modes: fitted,
+        solver_tolerance: None,
     };
     let start = Start {
         parameters,

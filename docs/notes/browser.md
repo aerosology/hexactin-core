@@ -49,6 +49,9 @@ threads took 1.4 times as long as 10. `module/src/thread-choice.ts` therefore se
 Time spent waiting for the graphics card is not counted. The search requires no additional iterations, because the number of threads does not
 affect the result. A page can also prescribe a fixed number.
 
+The command line (`core/topo-cli/src/threads.rs`) only halves. It starts with all logical processors and measures each number for at least 0.2 s and two
+iterations. On a computer with 32 logical processors a bracket took 8.3 s with 8 threads, and 12 to 16 s with 32.
+
 ## Growth of the memory
 
 The memory of a WebAssembly program grows on demand. The standard allocator requests as little as 64 KB at a time. In Chromium on Windows each

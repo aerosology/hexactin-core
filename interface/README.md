@@ -15,7 +15,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.5.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.6.1/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -130,6 +130,7 @@ in the loads that name it, for example one acceleration along each axis. A load 
 `find-symmetry` reports it with `each` instead of `loaded`, and the share is only used with the field `mirrorEach`. The design then has fewer cells than
 without it, so a stored design fits only an `analyze-part` with the same value. Both fields require version 1.2.0; an older core ignores
 `mirrorEach` and computes the whole part. See [symmetry](../docs/architecture/symmetry.md#several-loads).
+With a force of uncertain direction (`aim`) `analyze-part` always computes the whole part, also where `find-symmetry` says `loaded`.
 
 **Goals of its own.** An optimizer whose goal is not the compliance can move the design evaluated last with `displace` and any nodal forces. For the
 displacements $`\mathbf u_i`$ of a goal it derives from them, `differentiate` returns the derivative of

@@ -65,7 +65,7 @@ const jobs: readonly (readonly [string, Job])[] = [
     ...symmetric, conditions: [...symmetric.conditions, { type: 'body-force', force: [0, 0, -1e-3] }, { type: 'solid', faces: [4], depth: 8 }],
   }, 5)],
   ['with the head of a bolt inside of its hole', coarse({
-    ...symmetric, symmetry: [], parameters: { ...symmetric.parameters, volumeFraction: 0.6 }, conditions: [
+    ...symmetric, symmetry: [], parameters: { ...symmetric.parameters, volumeFraction: 0.6, solverTolerance: 1e-6 }, conditions: [
       { type: 'fixed', faces: [8], components: [true, true, true] },
       { type: 'bolt', faces: [9], head: 16, ends: [true, true], within: { from: [50, 37, 0], to: [50, 37, 40] } },
       { type: 'force', faces: [0], force: [100, 0, 20], per: 'total' },

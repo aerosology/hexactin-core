@@ -1,6 +1,7 @@
 //! Every kind of cell against mechanics, and the whole optimization on a mesh of all four kinds.
 
 use super::*;
+use crate::gradients::TOLERANCE;
 use crate::job::{CancelWord, Job, Status};
 use crate::opt::{Optimization, State};
 use crate::pool::NativePool;
@@ -25,6 +26,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 const BENDING: Parameters = Parameters {
@@ -341,7 +343,7 @@ fn cantilever(cut: Cut, refine: usize) -> f64 {
     with_threads(4, |cx| {
         on.set_density(cx, &vec![1.0; mesh.points.len()]).unwrap();
         let mut u = vec![0.0; load.len()];
-        on.solve(cx, &load, &mut u).unwrap();
+        on.solve(cx, TOLERANCE, &load, &mut u).unwrap();
         dot(&load, &u)
     })
 }
@@ -396,7 +398,7 @@ fn strip(through: usize, parameters: &Parameters, unit: f64) -> [f64; 2] {
     let mut stress = vec![0.0; mesh.points.len()];
     with_threads(4, |cx| {
         on.set_density(cx, &vec![1.0; mesh.points.len()]).unwrap();
-        on.solve(cx, &load, &mut u).unwrap();
+        on.solve(cx, TOLERANCE, &load, &mut u).unwrap();
         on.von_mises(cx, &u, &mut stress).unwrap();
     });
     // Of a force 1: F l³ / 3 E I with the share of shear, and 6 F (l / 2) / (width · thickness²)
@@ -608,6 +610,15 @@ fn the_derivative_of_the_energy_is_its_slope() {
 /// For a part clamped at x = 0 under its own weight: the iterations, and the error of the compliance as the share of
 /// the work that the forces left over do.
 fn bent(mesh: &Mesh, parameters: &Parameters, density: impl Fn([f64; 3]) -> f64) -> (usize, f64) {
+    bent_within(TOLERANCE, mesh, parameters, density)
+}
+
+fn bent_within(
+    tolerance: f64,
+    mesh: &Mesh,
+    parameters: &Parameters,
+    density: impl Fn([f64; 3]) -> f64,
+) -> (usize, f64) {
     let mut problem = problem(mesh);
     clamp(&mut problem, mesh);
     let mut on = Free::new(mesh, &problem, parameters, &[]).unwrap();
@@ -616,10 +627,21 @@ fn bent(mesh: &Mesh, parameters: &Parameters, density: impl Fn([f64; 3]) -> f64)
     with_threads(4, |cx| {
         on.set_density(cx, &physical).unwrap();
         let mut u = vec![0.0; load.len()];
-        let iterations = on.solve(cx, &load, &mut u).unwrap();
+        let iterations = on.solve(cx, tolerance, &load, &mut u).unwrap();
         let off = dot(&u, &forces(&on, cx, &u)) / dot(&u, &load) - 1.0;
         (iterations, off.abs())
     })
+}
+
+#[test]
+fn a_larger_tolerance_ends_earlier() {
+    // By multigrid, and a single layer by its direct solver
+    for cells in [[8, 4, 4], [16, 8, 1]] {
+        let mesh = cut_box(cells, [0.25; 3], CUTS[0]);
+        let iterations = |tolerance| bent_within(tolerance, &mesh, &PARAMETERS, |_| 1.0).0;
+        let (few, many) = (iterations(1e-2), iterations(TOLERANCE));
+        assert!(few < many, "{cells:?}: {few} {many}");
+    }
 }
 
 fn iterations(n: usize, cut: Cut, density: impl Fn([f64; 3]) -> f64) -> usize {
@@ -702,12 +724,12 @@ fn a_single_layer_needs_hardly_any_iterations() {
             with_threads(3, |cx| {
                 on.set_density(cx, &physical).unwrap();
                 let (mut u, mut other) = (vec![0.0; load.len()], vec![0.0; load.len()]);
-                let iterations = on.solve(cx, &load, &mut u).unwrap();
+                let iterations = on.solve(cx, TOLERANCE, &load, &mut u).unwrap();
                 let name = format!("{axis} {cut:?} {flat} {even} {sprung}: {iterations}");
                 println!("{name}");
                 assert!(!on.on_levels && iterations <= 10, "{name}");
                 on.supports.sheet = None;
-                on.solve(cx, &load, &mut other).unwrap();
+                on.solve(cx, TOLERANCE, &load, &mut other).unwrap();
                 let most = other.iter().fold(0.0, |most: f64, u| most.max(u.abs()));
                 assert!(largest_difference(&u, &other) < 1e-5 * most, "{name}");
             });
@@ -818,14 +840,14 @@ fn a_bar_on_rollers_stretches_as_in_the_book() {
             on.set_density(cx, &full).unwrap();
             let both = [load.clone(), load.iter().map(|f| 2.0 * f).collect()].concat();
             let mut u = vec![0.0; both.len()];
-            let needed = on.solve(cx, &both, &mut u).unwrap();
+            let needed = on.solve(cx, TOLERANCE, &both, &mut u).unwrap();
             assert!(needed <= 20, "{cut:?}: {needed} iterations");
             let (one, two) = u.split_at(exact.len());
             assert!(largest_difference(one, &exact) < 1e-7 * 4e-3, "{cut:?}");
             let twice: Vec<f64> = exact.iter().map(|x| 2.0 * x).collect();
             assert!(largest_difference(two, &twice) < 2e-7 * 4e-3, "{cut:?}");
             // From its own solution there is nothing left to do.
-            assert!(on.solve(cx, &both, &mut u).unwrap() <= 1);
+            assert!(on.solve(cx, TOLERANCE, &both, &mut u).unwrap() <= 1);
         });
     }
 }
@@ -864,7 +886,7 @@ fn a_bar_on_springs_moves_as_in_the_book() {
                 let mut on = Free::new(&mesh, &problem, &PARAMETERS, &[]).unwrap();
                 on.set_density(cx, &full).unwrap();
                 let mut u = vec![0.0; load.len()];
-                let needed = on.solve(cx, &problem.load, &mut u).unwrap();
+                let needed = on.solve(cx, TOLERANCE, &problem.load, &mut u).unwrap();
                 assert!(needed <= 40, "{cut:?} {stiffness}: {needed} iterations");
                 let largest = exact.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
                 assert!(largest_difference(&u, &exact) < 1e-6 * largest, "{cut:?} {stiffness}");
@@ -916,7 +938,7 @@ fn stiff_springs_beside_void_do_not_disturb_the_solver() {
             let mut on = Free::new(&mesh, problem, &PARAMETERS, &[]).unwrap();
             on.set_density(cx, &density).unwrap();
             let mut u = vec![0.0; load.len()];
-            (on.solve(cx, &load, &mut u).unwrap(), dot(&u, &load))
+            (on.solve(cx, TOLERANCE, &load, &mut u).unwrap(), dot(&u, &load))
         })
     };
     let (on_springs, first) = run(&problem);
@@ -936,7 +958,7 @@ fn what_nothing_holds_is_reported() {
         on.set_density(cx, &vec![1.0; mesh.points.len()]).unwrap();
         let mut load = vec![0.0; 3 * mesh.points.len()];
         load[2] = 1.0;
-        let result = on.solve(cx, &load, &mut vec![0.0; load.len()]);
+        let result = on.solve(cx, TOLERANCE, &load, &mut vec![0.0; load.len()]);
         assert!(matches!(result, Err(JobError::NotConverged { .. })), "{result:?}");
     });
 }

@@ -40,6 +40,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 /// A beam held at one end and pushed down at the other, of which one length is `unit`.

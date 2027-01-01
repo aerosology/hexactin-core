@@ -15,7 +15,7 @@ mod tests;
 
 use crate::discretization::{CellKind, Discretization, Mesh, StressMean};
 use crate::faces::{Face, Layers, Place};
-use crate::gradients::{Gradients, LIMIT, Preconditioner, TOLERANCE};
+use crate::gradients::{Gradients, LIMIT, Preconditioner};
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::math;
 use crate::pool::{Parts, Pool};
@@ -610,7 +610,7 @@ impl Free {
     }
 
     /// Solves for `gradients.b`; `NotConverged` where that is not possible.
-    fn solve_on_sheet(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
+    fn solve_on_sheet(&mut self, cx: &Context<'_>, tolerance: f64) -> Result<usize, JobError> {
         let (pool, load) = (cx.pool, self.gradients.b[0].as_chunks().0);
         let Some(sheet) = &mut self.supports.sheet else {
             return Err(JobError::NotConverged { iterations: 0 });
@@ -622,7 +622,7 @@ impl Free {
         self.gradients.solve(
             cx,
             Preconditioner::NearlyExact,
-            TOLERANCE,
+            tolerance,
             MOST_ON_SHEET,
             |p, q| {
                 change(pool, slices_mut(q), |_, [q]| q.fill(0.0));
@@ -637,10 +637,10 @@ impl Free {
         )
     }
 
-    fn solve_by_place(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
+    fn solve_by_place(&mut self, cx: &Context<'_>, tolerance: f64) -> Result<usize, JobError> {
         let pool = cx.pool;
         if self.supports.sheet.is_some() {
-            match self.solve_on_sheet(cx) {
+            match self.solve_on_sheet(cx, tolerance) {
                 Err(JobError::NotConverged { iterations: 0 }) => {}
                 Err(JobError::NotConverged { .. }) => self.gradients.x[0].fill(0.0),
                 done => return done,
@@ -663,7 +663,7 @@ impl Free {
         self.gradients.solve(
             cx,
             Preconditioner::Rough,
-            TOLERANCE,
+            tolerance,
             LIMIT,
             |p, q| {
                 change(pool, slices_mut(q), |_, [q]| q.fill(0.0));
@@ -851,7 +851,7 @@ impl Discretization for Free {
             .contact_forces(&self.faces, &self.physical, self.stiffness, displacement)
     }
 
-    fn solve(&mut self, cx: &Context<'_>, f: &[f64], u: &mut [f64]) -> Result<usize, JobError> {
+    fn solve(&mut self, cx: &Context<'_>, tolerance: f64, f: &[f64], u: &mut [f64]) -> Result<usize, JobError> {
         let (pool, size) = (cx.pool, 3 * self.nodes());
         assert!(f.len() == u.len() && f.len().is_multiple_of(size));
         let mut most = 0;
@@ -870,7 +870,7 @@ impl Discretization for Free {
                     }
                 });
             }
-            most = most.max(self.solve_by_place(cx)?);
+            most = most.max(self.solve_by_place(cx, tolerance)?);
             let mut found = std::mem::take(&mut self.gradients.x[0]);
             for (place, frame) in &self.supports.planes.frames {
                 let own = &mut found.as_chunks_mut::<3>().0[*place as usize];

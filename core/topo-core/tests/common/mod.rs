@@ -27,6 +27,7 @@ pub const SOLID: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 pub fn iterate(job: &mut Optimization, steps: usize) -> Result<Vec<Iteration>, JobError> {

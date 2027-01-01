@@ -62,6 +62,9 @@ pub struct Directions {
     shares: Vec<f64>,
     weights: Vec<f64>,
     conservatism: f64,
+    /// On a share, for each [`Discretization::set_load`] the first one that is the same: 0 is for the fixed forces, 1 to 3 for those along
+    /// x, y and z.
+    alike: [usize; 4],
     /// The forces beside the weight, which is one of the fixed ones; empty without
     beside_weight: Vec<f64>,
 }
@@ -112,8 +115,21 @@ impl Directions {
             shares,
             weights,
             conservatism,
+            alike: [0; 4],
             beside_weight,
         })
+    }
+
+    /// On a share, where the loads differ in what they become beyond its planes: what the discretization was given for each of its loads.
+    pub fn on_share<T: PartialEq>(&mut self, by_load: &[T; 4]) {
+        self.alike = std::array::from_fn(|n| by_load.iter().position(|one| *one == by_load[n]).unwrap_or(n));
+    }
+
+    /// For each of the loads the number for [`Discretization::set_load`]
+    fn groups(&self) -> Vec<usize> {
+        let steady = self.entered.len() % 3;
+        let of = |one| if one < steady { 0 } else { 1 + (one - steady) % 3 };
+        (0..self.entered.len()).map(|one| self.alike[of(one)]).collect()
     }
 
     pub fn set_weight(&mut self, acting: Acting<'_>) {
@@ -124,9 +140,29 @@ impl Directions {
             .for_each(|(to, (f, weight))| *to = f + weight);
     }
 
-    /// Loads and start vectors for the solver, which leaves the displacements there.
-    pub fn equations(&mut self) -> (&[f64], &mut [f64]) {
-        (&self.loads, &mut self.displacements)
+    /// Finds the displacements of all loads in the part with this density, and gives the most iterations of the solver.
+    pub fn solve(
+        &mut self,
+        cx: &Context<'_>,
+        on: &mut dyn Discretization,
+        tolerance: f64,
+        physical: &[f64],
+    ) -> Result<usize, JobError> {
+        let (groups, size) = (self.groups(), 3 * physical.len());
+        let mut most = 0;
+        for group in 0..4 {
+            let of_group = (0..groups.len()).filter(|one| groups[*one] == group);
+            for (n, one) in of_group.enumerate() {
+                if n == 0 {
+                    on.set_load(group);
+                    on.set_density(cx, physical)?;
+                }
+                let own = size * one..size * (one + 1);
+                let displacement = &mut self.displacements[own.clone()];
+                most = most.max(on.solve(cx, tolerance, &self.loads[own], displacement)?);
+            }
+        }
+        Ok(most)
     }
 
     /// Adds the turning forces, as entered, to the fixed ones in `load`.
@@ -152,7 +188,10 @@ impl Directions {
         let size = self.loads.len() / count;
         let displacement = |i: usize| &self.displacements[i * size..][..size];
         let mut work = vec![0.0; count * count];
-        for (i, j) in pairs(count) {
+        // Between loads that differ beyond a plane, the work on both sides of it adds up to nothing, and so do their shares in the slopes:
+        // the directions are mirrored as well.
+        let groups = self.groups();
+        for (i, j) in pairs(count).filter(|(i, j)| groups[*i] == groups[*j]) {
             work[i * count + j] = dot(cx.pool, &self.loads[i * size..][..size], displacement(j));
         }
         let (goal, slopes) = self.weigh(&work);

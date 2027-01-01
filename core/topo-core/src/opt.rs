@@ -13,6 +13,7 @@ mod weight;
 
 use crate::accelerator::Accelerator;
 use crate::discretization::{Discretization, Grid, Mesh, Volumes};
+use crate::gradients::TOLERANCE;
 use crate::grid::{Cubes, corners, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, room_for, try_collect, try_vec};
 use crate::mesh::{self, Folded, Free};
@@ -271,7 +272,7 @@ impl Optimization {
         let (mut share, mut planes) = (mesh, vec![]);
         if let Some(folded) = folded {
             folded.reduce(&mut problem)?;
-            (share, planes) = (&folded.mesh, folded.planes()?);
+            (share, planes) = (&folded.mesh, folded.planes(!problem.turning.is_empty())?);
         }
         let on = Box::new(Free::new(share, &problem, &parameters, &planes)?);
         let solid = on.volume_of(|cell| problem.zones[cell] == Zone::Solid);
@@ -287,6 +288,9 @@ impl Optimization {
         if let Some(folded) = folded {
             job.orbits = folded.orbits.clone();
             job.copies = folded.copies() as f64;
+            if let (Some(directions), Ok(by_load)) = (&mut job.directions, <&[_; 4]>::try_from(&planes[..])) {
+                directions.on_share(by_load);
+            }
         }
         Ok(job)
     }
@@ -332,7 +336,11 @@ impl Optimization {
         }
         let half = symmetry.reduce(grid, &mut inside, &mut problem)?;
         let inside = cut.then_some(&inside[..]);
-        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, &symmetry.mirrored())?;
+        let mirrored = symmetry.mirrored(!problem.turning.is_empty());
+        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, &mirrored)?;
+        if let (Some(directions), Ok(by_load)) = (&mut job.directions, <&[_; 4]>::try_from(&mirrored[..])) {
+            directions.on_share(by_load);
+        }
         job.orbits = symmetry.orbits(grid)?;
         job.copies = symmetry.copies() as f64;
         Ok(job)
@@ -461,7 +469,7 @@ impl Optimization {
             (false, Some(max_compliance)) => Some(Movement {
                 output,
                 max_compliance,
-                adjoint: Adjoint::new(nodes)?,
+                adjoint: Adjoint::new(nodes, parameters.solver_tolerance())?,
             }),
         };
         let directions = match (turning.is_empty(), parameters.conservatism) {
@@ -582,7 +590,7 @@ impl Optimization {
             displacement,
             weighing,
             around,
-        }) = self.carry(cx, level, number)?
+        }) = self.carry(cx, TOLERANCE, level, number)?
         else {
             return Ok(None);
         };
@@ -610,7 +618,13 @@ impl Optimization {
         }))
     }
 
-    fn carry(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Carried>, JobError> {
+    fn carry(
+        &mut self,
+        cx: &Context<'_>,
+        tolerance: f64,
+        level: f64,
+        number: usize,
+    ) -> Result<Option<Carried>, JobError> {
         self.placed = None;
         self.on.set_load(number);
         if self.evaluated != Evaluated::None {
@@ -645,7 +659,7 @@ impl Optimization {
             .set_contact(contact_of(&self.state.contact, self.loads(), number));
         self.on.set_solid(cx, &density, level)?;
         let mut displacement = try_collect(self.displacement[own].iter().copied())?;
-        self.on.solve(cx, load, &mut displacement)?;
+        self.on.solve(cx, tolerance, load, &mut displacement)?;
         let work = dot(cx.pool, load, &displacement);
         let in_void = self.on.void_energy(cx, &displacement)?;
         if in_void > MOST_IN_VOID * work {
@@ -661,7 +675,7 @@ impl Optimization {
 
     /// As [`Optimization::carry`]: a part on which the solver does not converge is not carried either.
     fn carry_if_solved(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Carried>, JobError> {
-        match self.carry(cx, level, number) {
+        match self.carry(cx, self.parameters.solver_tolerance(), level, number) {
             Err(JobError::NotConverged { .. }) => Ok(None),
             carried => carried,
         }
@@ -747,7 +761,7 @@ impl Optimization {
     ) -> Result<Option<Vec<f64>>, JobError> {
         self.stand_ready(cx, number, force)?;
         let mut displacement = try_vec(0.0, force.len())?;
-        match self.on.solve(cx, force, &mut displacement) {
+        match self.on.solve(cx, TOLERANCE, force, &mut displacement) {
             Err(JobError::NotConverged { .. }) => return Ok(None),
             solved => solved?,
         };
@@ -832,16 +846,14 @@ impl Optimization {
             weight: self.weight.as_ref(),
             load: 0,
         };
-        let mut solver_iterations = 0;
+        let (tolerance, mut solver_iterations) = (self.parameters.solver_tolerance(), 0);
         let mut next = room_for(self.state.contact.len())?;
         if let Some(directions) = &mut self.directions {
-            self.on.set_density(cx, &self.physical)?;
             let mut change = try_vec(0.0, nodes)?;
             if let Some(weight) = &self.weight {
                 directions.set_weight(weight.acting(0));
             }
-            let (loads, displacements) = directions.equations();
-            solver_iterations = self.on.solve(cx, loads, displacements)?;
+            solver_iterations = directions.solve(cx, &mut *self.on, tolerance, &self.physical)?;
             let weight = self.weight.as_ref().map(|weight| (weight, &self.physical[..]));
             compliances.push((directions.goal(cx, &*self.on, weight, &mut change)?, change));
         } else {
@@ -857,7 +869,7 @@ impl Optimization {
                 let u = &mut self.displacement[size * n..][..size];
                 let weight = self.weight.as_ref().map(|weight| weight.acting(n));
                 let load = weight::with(&self.load[size * n..][..size], weight)?;
-                let iterations = self.on.solve(cx, &load, u)?;
+                let iterations = self.on.solve(cx, tolerance, &load, u)?;
                 solver_iterations = solver_iterations.max(iterations);
                 let u = &*u;
                 let mut compliance = self.on.add_energy(cx, -1.0, u, u, &mut change)?;
@@ -1161,6 +1173,7 @@ mod tests {
         max_stress: None,
         conservatism: None,
         bending_modes: false,
+        solver_tolerance: None,
     };
 
     #[test]

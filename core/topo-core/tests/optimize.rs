@@ -66,6 +66,7 @@ impl Case {
                 max_stress: None,
                 conservatism: None,
                 bending_modes: false,
+                solver_tolerance: None,
             },
         }
     }
@@ -378,6 +379,51 @@ fn the_design_hardly_depends_on_the_mesh() {
             "{results:?}"
         );
         assert!(results.iter().all(|r| (r.1 - 0.4).abs() < 0.02), "{results:?}");
+    }
+}
+
+/// In any unit and with finer cells. A mechanism is left out: it answers to the smallest differences.
+#[test]
+fn a_larger_tolerance_of_the_solver_saves_steps_and_hardly_changes_the_result() {
+    let [cube, cut, on_face, _, turning] = Case::all();
+    let small = Case {
+        length: 1e-3,
+        young: 2e5,
+        ..cube.clone()
+    };
+    let fine = Case {
+        refine: 2,
+        ..cube.clone()
+    };
+    for case in [cube, cut, on_face, turning, small, fine] {
+        let rows = |solver_tolerance| {
+            let mut job = case.clone();
+            job.parameters.solver_tolerance = solver_tolerance;
+            let mut job = job.start(None);
+            let (pool, cancel) = (NativePool::new(3).unwrap(), CancelWord::new());
+            let cx = Context {
+                pool: &pool,
+                cancel: &cancel,
+                id: 1,
+            };
+            let mut rows = vec![];
+            while job.step(&cx).unwrap() == Status::Running {
+                rows.extend(job.last().map(|i| (i.compliance, i.solver_iterations)));
+            }
+            rows
+        };
+        let (exact, larger) = (rows(None), rows(Some(1e-6)));
+        assert!(exact == rows(Some(1e-8)) && exact.len() == larger.len() && exact.len() > 10);
+        let steps = |rows: &[(f64, usize)]| rows.iter().map(|row| row.1).sum::<usize>();
+        assert!(
+            10 * steps(&larger) < 9 * steps(&exact),
+            "{} {}",
+            steps(&larger),
+            steps(&exact)
+        );
+        for ((a, _), (b, _)) in larger.iter().zip(&exact) {
+            assert!((a / b - 1.0).abs() < 1e-5, "{a} {b}");
+        }
     }
 }
 

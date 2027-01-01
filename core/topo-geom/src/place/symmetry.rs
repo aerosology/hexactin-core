@@ -468,7 +468,9 @@ impl<'a> Loads<'a> {
         for one in self.on_faces.iter().filter(acts) {
             let mut image = None;
             for (n, other) in left.iter().enumerate() {
-                if (load.is_some() || one.belongs == other.belongs)
+                // One of uncertain direction has to be its own image: two of them do not turn together.
+                if (one.condition.aim().is_none() || one.number == other.number)
+                    && (load.is_some() || one.belongs == other.belongs)
                     && same_values(&one.condition, &other.condition, turn, kind, &one.axes)
                     && one.spot_falls_onto(other, turn)
                     && one.place_falls_onto(other, turn)
@@ -536,21 +538,21 @@ fn same_values(one: &FaceCondition, other: &FaceCondition, turn: Turn, kind: Kin
     use FaceCondition::{Bolt, Fixed, Force, ForceAt, Output, Spring};
     match (one, other) {
         (Fixed { components: a, .. }, Fixed { components: b, .. }) => turn.along_axes(*a) == *b,
-        // Most directions are not symmetric, so half of the part is not enough.
+        // Across a plane normal to an axis, one of uncertain direction is the sum of forces that are each kept or reversed.
         (
-            Force {
-                force: a,
-                per,
-                aim: None,
-                ..
-            },
+            Force { force: a, per, aim, .. },
             Force {
                 force: b,
                 per: p,
-                aim: None,
+                aim: there,
                 ..
             },
-        ) => per == p && close(vector(*a), *b),
+        ) => {
+            per == p
+                && close(vector(*a), *b)
+                && aim == there
+                && (aim.is_none() || turn.is_mirror() && turn.keeps_axes())
+        }
         (ForceAt { force: a, .. }, ForceAt { force: b, .. })
         | (Output { direction: a, .. }, Output { direction: b, .. }) => close(vector(*a), *b),
         (

@@ -68,6 +68,7 @@ fn bytes_per_cell(filled: Option<usize>, uncertain: usize, mechanism: bool) -> f
         max_stress: None,
         conservatism: (uncertain > 0).then_some(1.0),
         bending_modes: false,
+        solver_tolerance: None,
     };
     let inside: Option<Vec<_>> = filled.map(|layers| {
         (0..grid.cell_count())

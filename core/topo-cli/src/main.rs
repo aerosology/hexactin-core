@@ -16,6 +16,7 @@ mod cut;
 mod evaluate;
 mod part;
 mod pockets;
+mod threads;
 mod tidy;
 
 use case::Case;
@@ -23,6 +24,7 @@ use std::error::Error;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
+use threads::Look;
 use topo_core::check::{Params, SystemCheck, checksum};
 use topo_core::job::{CancelWord, Context, Job, Status};
 use topo_core::pool::NativePool;
@@ -187,11 +189,11 @@ fn mesh(path: &str, size: &str, result: &str, options: &[String]) -> Result<(), 
 }
 
 fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn Error>> {
-    let mut threads = std::thread::available_parallelism()?.get();
-    let (mut evaluated, mut recalculated) = (None, None);
+    let most = std::thread::available_parallelism()?.get();
+    let (mut threads, mut evaluated, mut recalculated) = (None, None, None);
     for pair in options.chunks(2) {
         match pair {
-            [name, value] if name == "--threads" => threads = value.parse()?,
+            [name, value] if name == "--threads" => threads = Some(value.parse()?),
             [name, value] if name == "--evaluate" => evaluated = Some(value),
             [name, value] if name == "--recalculate" => recalculated = Some(value),
             _ => return Err(USAGE.into()),
@@ -199,7 +201,7 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
     }
     // Before the run, which may take hours
     writable(result, [evaluated, recalculated].into_iter().flatten())?;
-    let pool = NativePool::new(threads)?;
+    let pool = NativePool::new(threads.unwrap_or(most))?;
     let cancel = CancelWord::new();
     let cx = Context {
         pool: &pool,
@@ -207,7 +209,7 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
         id: 1,
     };
     println!("iteration     beta         compliance     volume   change");
-    let mut out = part::optimize(Path::new(job), &cx, |i| {
+    let mut out = part::optimize(Path::new(job), &cx, threads.is_none().then(|| Look::new(most)), |i| {
         let limited = match (i.displacement, i.stress) {
             (Some(u), _) => format!("  moves {u:.6}"),
             (_, Some(stress)) => format!("  stress {stress:.6}"),
