@@ -230,7 +230,7 @@ export interface OptimizeParameters {
    */
   readonly bendingModes?: boolean;
   /**
-   * From version 1.5.0 on, 1e-10 to 1e-5, 1e-8 when left out: the solver of each iteration ends once its residual has fallen to this share. For
+   * From version 1.6.0 on, 1e-10 to 1e-5, 1e-8 when left out: the solver of each iteration ends once its residual has fallen to this share. For
    * the stiffest part, 1e-6 saves up to a third of the time and shifts the compliance by less than 0.01 %. A mechanism, `maxDisplacement` and
    * `maxStress` should keep the default: their runs can take another path. The evaluation at the end always uses 1e-8. Ignored with `cases` or
    * `vibration`.
@@ -412,7 +412,7 @@ export interface OptimizePartSpec extends CasesOfPart {
   readonly conditions: readonly FaceCondition[];
   /**
    * Mirror planes that loads and supports share halve what is computed: in a grid those normal to an axis, in a `mesh` all that
-   * `find-symmetry` calls `divided`. From version 1.5.0 on also with an `aim`, across planes normal to an axis; a `from` of the whole part,
+   * `find-symmetry` calls `divided`. From version 1.6.0 on also with an `aim`, across planes normal to an axis; a `from` of the whole part,
    * as older versions saved it then, goes on.
    */
   readonly symmetry?: readonly Symmetry[];
@@ -903,7 +903,7 @@ export interface FoundSymmetry {
 export interface FindSymmetryResult {
   readonly kind: 'find-symmetry';
   /**
-   * Of the shape; `loaded`: the supports have it as well, and the loads have it or are reversed by it. Zones do not count. From version 1.5.0 on
+   * Of the shape; `loaded`: the supports have it as well, and the loads have it or are reversed by it. Zones do not count. From version 1.6.0 on
    * also with an `aim`, where only `optimize-part` and `half` use it: `analyze-part` with `symmetry` still computes the whole then.
    */
   readonly found: readonly FoundSymmetry[];

@@ -75,7 +75,7 @@ reversal.
 
 Most directions of a [load of uncertain direction](optimization.md#loads-of-uncertain-direction) are neither symmetric nor antisymmetric. But the
 analysis solves for one force along each axis, and a reflection at a plane normal to an axis reverses the force along this axis and keeps the other
-two. Each of these solutions therefore has its own condition on the plane, and the reduced model is used from version 1.5.0 on. The work of a
+two. Each of these solutions therefore has its own condition on the plane, and the reduced model is used from version 1.6.0 on. The work of a
 symmetric load on an antisymmetric displacement is zero on the whole part and is left out.
 
 The condition is that the nominal direction, the fixed loads and the supports are symmetric or antisymmetric as above, and that each uncertain force
