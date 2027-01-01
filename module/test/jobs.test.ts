@@ -310,6 +310,16 @@ describe('a part for an optimizer outside', () => {
     expect(standIn.alive()).toEqual(['OptimizationJob']);
   });
 
+  it('says more of each load when asked for the stress', async () => {
+    await start({ shared: true });
+    resultOf('analyze-part', await run(1, placed()));
+    const of = async (id: number, finished: boolean) => resultOf('evaluate', await run(id, { kind: 'evaluate', design, beta: 2, stress: { finished } })).loads.map((load) => load.stress);
+    const means = [{ mean: 6, meanDerivative: design.map(() => 1.5) }, { mean: 8, meanDerivative: design.map(() => 2) }] as const;
+    expect(await of(2, false)).toEqual(means);
+    expect(await of(3, true)).toEqual([{ ...means[0], finished: 10 }, { ...means[1], finished: 'not-carried' }]);
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+  });
+
   it('needs to be placed, and a design to show how that moves', async () => {
     await start({ shared: false });
     const badInput = { type: 'failed', issue: { code: 'bad-input' } };

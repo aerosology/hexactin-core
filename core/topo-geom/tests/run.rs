@@ -116,6 +116,7 @@ impl Case {
             },
             from: self.from,
             coarse: self.coarse,
+            for_evaluation: false,
         };
         let mut stage = Stage::Part(part, start);
         loop {
@@ -456,6 +457,7 @@ fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<On
                 },
                 from: None,
                 coarse: None,
+                for_evaluation: false,
             },
         );
         let mut stage = stage;

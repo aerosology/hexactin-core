@@ -45,6 +45,20 @@ pub struct Start {
     /// or the solver do not get along with these, the run goes on with the cubes of the grid. Needs a grid from
     /// [`plan`](crate::place::plan) for it.
     pub coarse: Option<usize>,
+    /// For [`Optimization::evaluate`] instead of a run: the stress can then be asked for as well.
+    pub for_evaluation: bool,
+}
+
+impl Start {
+    /// So far around supports and loads the stress may be higher: one radius of the filter.
+    fn spared(&self) -> Option<f64> {
+        let Parameters {
+            max_stress,
+            filter_radius,
+            ..
+        } = self.parameters;
+        (self.for_evaluation || max_stress.is_some()).then_some(filter_radius)
+    }
 }
 
 /// A part takes two steps before its first iteration, so that a cancel works in between. Each stage frees the one
@@ -168,24 +182,24 @@ impl Solved for Shared<'_> {
     }
 }
 
-/// Lets a limited stress be higher up to one radius of the filter away from supports and loads, see [`Problem::spared`].
+/// Lets the stress be higher up to `reach` away from supports and loads, see [`Problem::spared`]. `None` where nobody asks for it.
 fn spare(
     problem: &mut Problem,
     surface: &Surface,
     volume: Option<&Volume>,
     grid: &Grid,
     conditions: &[FaceCondition],
-    parameters: &Parameters,
+    reach: Option<f64>,
     cx: &Context<'_>,
 ) -> Result<(), JobError> {
-    if parameters.max_stress.is_some() {
-        let held = Held::new(surface, conditions, cx)?;
-        let reach = parameters.filter_radius;
-        problem.spared = match volume {
-            Some(volume) => held.near(&volume.mesh.points, reach, cx)?,
-            None => held.near_nodes(grid, reach, cx)?,
-        };
-    }
+    let Some(reach) = reach else {
+        return Ok(());
+    };
+    let held = Held::new(surface, conditions, cx)?;
+    problem.spared = match volume {
+        Some(volume) => held.near(&volume.mesh.points, reach, cx)?,
+        None => held.near_nodes(grid, reach, cx)?,
+    };
     Ok(())
 }
 
@@ -257,7 +271,7 @@ impl Stage {
                         Some(&volume),
                         &grid,
                         &conditions,
-                        &start.parameters,
+                        start.spared(),
                         cx,
                     )?;
                     let on_mesh = OnMesh {
@@ -291,7 +305,7 @@ impl Stage {
                     None,
                     &grid,
                     &conditions,
-                    &start.parameters,
+                    start.spared(),
                     cx,
                 )?;
                 Ok(Self::Placed(grid, placed, symmetry, start))
@@ -401,7 +415,7 @@ impl Run {
                 None,
                 &coarse,
                 &part.conditions,
-                parameters,
+                start.spared(),
                 cx,
             )?;
             Optimization::on_symmetric_grid(
@@ -477,7 +491,7 @@ impl Run {
             None,
             &part.grid,
             &part.conditions,
-            &parameters,
+            parameters.max_stress.map(|_| parameters.filter_radius),
             cx,
         )?;
         let mut job = Optimization::on_symmetric_grid(&part.grid, inside, problem, symmetry, parameters, Some(state))?;

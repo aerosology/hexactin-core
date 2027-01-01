@@ -5,13 +5,13 @@ mod support;
 use support::*;
 use topo_core::discretization::{Grid, place};
 use topo_core::job::{CancelWord, Context, JobError, Status};
-use topo_core::opt::Iteration;
+use topo_core::opt::{Iteration, Stress};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Material, Parameters};
 use topo_core::symmetry::Turn;
-use topo_geom::Surface;
-use topo_geom::place::{FaceCondition, Held, Per};
-use topo_geom::run::{PartInGrid, Stage, Start};
+use topo_geom::place::{FaceCondition, Held, Per, plan, sampling_grid};
+use topo_geom::run::{PartInGrid, Run, Stage, Start};
+use topo_geom::{Surface, Volume, body_fitted};
 
 fn with<T>(run: impl FnOnce(&Context<'_>) -> T) -> T {
     let (pool, cancel) = (NativePool::new(4).unwrap(), CancelWord::new());
@@ -78,12 +78,20 @@ fn near_is_what_lies_close_to_supports_and_loads_but_not_to_planes_the_part_slid
     }
 }
 
-fn run(radius: f64, chosen: Vec<Turn>, coarse: Option<usize>) -> Result<Vec<Iteration>, JobError> {
-    let (surface, conditions) = beam(1.0);
+/// A run with a limit of the stress, or without one for evaluations
+fn begin(
+    (surface, volume, conditions): (Surface, Option<Volume>, Vec<FaceCondition>),
+    grid: Grid,
+    radius: f64,
+    chosen: Vec<Turn>,
+    coarse: Option<usize>,
+    max_stress: Option<f64>,
+    cx: &Context<'_>,
+) -> Result<Box<Run>, JobError> {
     let part = PartInGrid {
         surface,
-        volume: None,
-        grid: grid(1.0, 0.5),
+        volume,
+        grid,
         material: Material {
             young: 1000.0,
             poisson: 0.3,
@@ -105,7 +113,7 @@ fn run(radius: f64, chosen: Vec<Turn>, coarse: Option<usize>) -> Result<Vec<Iter
         tolerance: 1e-9,
         max_compliance: None,
         max_displacement: None,
-        max_stress: Some(60.0),
+        max_stress,
         conservatism: None,
         bending_modes: false,
     };
@@ -113,15 +121,22 @@ fn run(radius: f64, chosen: Vec<Turn>, coarse: Option<usize>) -> Result<Vec<Iter
         parameters,
         from: None,
         coarse,
+        for_evaluation: max_stress.is_none(),
     };
-    with(|cx| {
-        let mut stage = Stage::Part(part, start);
-        let mut run = loop {
-            stage = match stage.next(cx)? {
-                Stage::Running(run) => break run,
-                next => next,
-            };
+    let mut stage = Stage::Part(part, start);
+    loop {
+        stage = match stage.next(cx)? {
+            Stage::Running(run) => return Ok(run),
+            next => next,
         };
+    }
+}
+
+fn run(radius: f64, chosen: Vec<Turn>, coarse: Option<usize>) -> Result<Vec<Iteration>, JobError> {
+    let (surface, conditions) = beam(1.0);
+    with(|cx| {
+        let part = (surface, None, conditions);
+        let mut run = begin(part, grid(1.0, 0.5), radius, chosen, coarse, Some(60.0), cx)?;
         let mut rows: Vec<Iteration> = vec![];
         loop {
             let status = run.step(cx)?;
@@ -153,4 +168,61 @@ fn a_run_spares_them_on_every_grid() {
     let refined = run(0.8, vec![], Some(6)).unwrap();
     assert_eq!(refined.last().unwrap().number, 16);
     assert!(refined.last().unwrap().stress.is_some());
+}
+
+/// Each iteration from β = 8 on is evaluated again in a run without a limit, on cubes that the surface cuts and on a mesh. Both start from the
+/// full part, so the values are the same to the last bit.
+#[test]
+fn an_evaluation_spares_what_a_run_with_a_limit_does() {
+    for (on_mesh, chosen) in [(false, vec![]), (false, vec![Turn::mirror(1)]), (true, vec![])] {
+        let compared = with(|cx| {
+            let part = || {
+                let (surface, conditions) = beam(1.0);
+                if !on_mesh {
+                    let grid = plan(&surface, 0.47, &chosen, false, cx).unwrap().grid;
+                    return ((surface, None, conditions), grid);
+                }
+                let part = open("", &text(&cuboid([0.0; 3], [12.0, 4.0, 6.0], 2))).unwrap();
+                let fitted = body_fitted(&part, 30.0, 0.8, cx).unwrap().part;
+                let end = |d: usize, at: f64| where_all(&fitted.surface, |p| (p[d] - at).abs() < 1e-6);
+                let ends = [end(0, 0.0), end(0, 12.0), end(1, 0.0), end(1, 4.0)];
+                let mut conditions = conditions;
+                for (condition, end) in conditions.iter_mut().zip(ends) {
+                    if let FaceCondition::Fixed { triangles, .. } | FaceCondition::Force { triangles, .. } = condition {
+                        *triangles = end;
+                    }
+                }
+                let volume = fitted.volume.unwrap();
+                let grid = sampling_grid(&fitted.surface, &volume).unwrap();
+                ((fitted.surface, Some(volume), conditions), grid)
+            };
+            let new = |max_stress| {
+                let (part, grid) = part();
+                begin(part, grid, 0.8, chosen.clone(), None, max_stress, cx).unwrap()
+            };
+            let (mut limited, mut outside) = (new(Some(60.0)), new(None));
+            let cells = outside.job().zones().len();
+            let full = vec![1.0; cells];
+            outside.job_mut().evaluate(cx, full, 1.0, Stress::Nothing).unwrap();
+            let mut compared = 0;
+            let mut design = limited.job().state().design.clone();
+            while limited.step(cx).unwrap() != Status::Done {
+                let next = limited.job().state().design.clone();
+                if let Some(iteration) = limited.job().last() {
+                    let found = outside
+                        .job_mut()
+                        .evaluate(cx, design, iteration.beta, Stress::MeanAndFinished)
+                        .unwrap();
+                    assert_eq!(found.compliances[0].0, iteration.compliance);
+                    if iteration.beta >= 8.0 {
+                        assert_eq!(found.highest[0], iteration.stress);
+                        compared += 1;
+                    }
+                }
+                design = next;
+            }
+            compared
+        });
+        assert!(compared > 0);
+    }
 }

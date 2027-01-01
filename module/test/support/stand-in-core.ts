@@ -164,6 +164,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     max_stress: number | undefined;
     conservatism: number | undefined;
     bending_modes = false;
+    for_evaluation = false;
     coarse_iterations: number | undefined;
     from: { design?: Float64Array; iterations: number; beta: number; contact?: Uint8Array | undefined; asymptotes?: Float64Array | undefined; finished?: number | undefined } = { iterations: 0, beta: 1 };
     go_on_from(design: Float64Array, iterations: number, beta: number, contact?: Uint8Array, asymptotes?: Float64Array, finished?: number) {
@@ -192,7 +193,10 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
   class Evaluated extends Tracked {
     readonly volume = 0.5;
     readonly solver_iterations = 10;
-    constructor(readonly compliances: Float64Array, readonly compliance_changes: Float64Array[], readonly volume_change: Float64Array) {
+    constructor(
+      readonly compliances: Float64Array, readonly compliance_changes: Float64Array[], readonly volume_change: Float64Array,
+      readonly stresses: Float64Array, readonly stress_changes: Float64Array[], readonly highest: Float64Array,
+    ) {
       super();
     }
   }
@@ -279,14 +283,18 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     started() { this.use(); return this.before === 0; }
     go_on_as(id: number) { this.running(); this.id = id; }
     zones() { this.running(); return new Uint8Array(this.values.length).fill(1, 0, 1); }
-    /** Two loads. The nodes then show ten times β. */
-    evaluate(design: Float64Array, beta: number) {
+    /** Two loads, of which the finished part carries only the first. The nodes then show ten times β. */
+    evaluate(design: Float64Array, beta: number, finished?: boolean) {
       this.running();
       if (design.length !== this.values.length) throw error('bad-input', 'a design needs a density for each cell');
       compute(this.id);
       this.solve();
       this.done = 10 * beta;
-      return new Evaluated(Float64Array.of(beta, 2 * beta), [design.map((x) => -x), design.map((x) => -2 * x)], new Float64Array(design.length).fill(0.1));
+      const stressed = finished !== undefined;
+      return new Evaluated(
+        Float64Array.of(beta, 2 * beta), [design.map((x) => -x), design.map((x) => -2 * x)], new Float64Array(design.length).fill(0.1),
+        Float64Array.from(stressed ? [3 * beta, 4 * beta] : []), stressed ? [design.map((x) => 3 * x), design.map((x) => 4 * x)] : [], Float64Array.from(finished ? [5 * beta, NaN] : []),
+      );
     }
     /** Every node has half of its density as its volume, every eighth of a cell is filled up to the level. */
     place_density(density: Float32Array, level: number) {

@@ -111,6 +111,44 @@ for (const job of ['box', 'long beam', 'half of a box', 'box with springs', 'bra
   });
 }
 
+test('the stress of each load is the same with one thread, several, and nearly so with the graphics card', async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium', 'needs WebGPU and shared memory');
+  test.setTimeout(120_000);
+  const [one, three, card] = await page.evaluate(async () => {
+    const cellSize = 2.5;
+    const found = [];
+    for (const options of [{ build: 'single' }, { threads: 3 }, { graphics: 'software-too' }] as const) {
+      const engine = topo.client(options);
+      const opened = (await engine.run(await topo.bracket('stl'))).result;
+      const { grid } = (await engine.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
+      const { parameters: { penalty, epsilon, filterRadius }, ...rest } = topo.bracketPart(opened, grid, cellSize, 1);
+      const { zones } = (await engine.run({ ...rest, kind: 'analyze-part', loads: [[2], [3]], parameters: { penalty, epsilon, filterRadius } })).result;
+      const design = Float64Array.from(zones, (_, i) => 0.6 + 0.3 * ((i * 31) % 17) / 17);
+      const { result } = await engine.run({ kind: 'evaluate', design, beta: 8, stress: { finished: true } });
+      found.push({
+        solving: result.graphics?.solve ?? 0, givenUp: result.graphics?.givenUp ?? 0,
+        loads: result.loads.map(({ stress }) => stress && { mean: stress.mean, finished: stress.finished, derivative: [...stress.meanDerivative] }),
+      });
+      engine.dispose();
+    }
+    return found;
+  });
+  expect(one?.loads).toHaveLength(2);
+  expect(three?.loads).toEqual(one?.loads);
+  expect(card?.solving).toBeGreaterThan(0);
+  expect(card?.givenUp).toBe(0);
+  for (const [i, exact] of (one?.loads ?? []).entries()) {
+    const found = card?.loads[i];
+    if (!exact || !found || typeof exact.finished !== 'number' || typeof found.finished !== 'number') throw new Error('each load has a stress');
+    // Equal bit for bit would mean that the card did nothing.
+    expect(found.derivative).not.toEqual(exact.derivative);
+    expect(Math.abs(found.mean / exact.mean - 1)).toBeLessThan(1e-6);
+    expect(Math.abs(found.finished / exact.finished - 1)).toBeLessThan(1e-5);
+    const most = Math.max(...exact.derivative.map(Math.abs));
+    expect(Math.max(...exact.derivative.map((x, cell) => Math.abs(x - (found.derivative[cell] ?? NaN))))).toBeLessThan(1e-5 * most);
+  }
+});
+
 test('without a usable graphics card the processor computes and says why', async ({ page }) => {
   test.skip(test.info().project.name === 'chromium', 'has a card');
   const seen = await page.evaluate(async () => {

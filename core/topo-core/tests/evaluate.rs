@@ -5,7 +5,7 @@ mod common;
 use common::{SOLID, corners, iterate, points, unloaded};
 use topo_core::discretization::{Grid, Volumes};
 use topo_core::job::{CancelWord, Context, Job};
-use topo_core::opt::{Evaluation, Iteration, Optimization};
+use topo_core::opt::{Evaluation, Iteration, Optimization, Stress};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Contact, FaceSpring, Parameters, Problem, Turning, Zone};
 use topo_core::symmetry::{Loads, Symmetry, Turn};
@@ -53,7 +53,7 @@ fn run(job: &mut Optimization, iterations: usize) -> Vec<(Vec<f64>, Iteration)> 
 }
 
 fn evaluate(job: &mut Optimization, design: &[f64], beta: f64) -> Evaluation {
-    with(4, |cx| job.evaluate(cx, design.to_vec(), beta)).unwrap()
+    with(4, |cx| job.evaluate(cx, design.to_vec(), beta, Stress::Nothing)).unwrap()
 }
 
 /// Differs from cell to cell, between `least` and 1
@@ -141,7 +141,7 @@ fn each_load_is_solved_as_if_it_were_alone_and_threads_do_not_matter() {
         assert_eq!((both.volume, &both.volume_change), (alone.volume, &alone.volume_change));
     }
     let mut job = start(&grid, beam(&grid, &[DOWN, ASIDE]), PARAMETERS);
-    let single = with(1, |cx| job.evaluate(cx, design.clone(), 2.0)).unwrap();
+    let single = with(1, |cx| job.evaluate(cx, design.clone(), 2.0, Stress::Nothing)).unwrap();
     assert_eq!(single.compliances, both.compliances);
     assert_eq!(single.volume_change, both.volume_change);
 }
@@ -379,7 +379,7 @@ fn a_contact_holds_against_the_load_that_pushes_on_it() {
 fn what_cannot_be_evaluated_is_refused() {
     let grid = grid([4, 2, 2], 1.0);
     let refusal = |job: &mut Optimization, design: Vec<f64>, beta: f64| {
-        with(1, |cx| job.evaluate(cx, design, beta))
+        with(1, |cx| job.evaluate(cx, design, beta, Stress::Nothing))
             .err()
             .map_or(String::new(), |e| e.to_string())
     };
@@ -677,6 +677,21 @@ fn a_design_moves_roughly_as_well() {
     let mut job = start(&grid, beam(&grid, &[DOWN]), PARAMETERS);
     evaluate(&mut job, &uneven(192, 0.2), 4.0);
     assert!(check_rough(&mut job, &beam(&grid, &[ASIDE]).load, 0.1) < 0.2);
+}
+
+#[test]
+fn a_design_moves_the_same_after_its_stress_was_asked_for() {
+    let grid = grid([12, 4, 4], 1.0);
+    let force = beam(&grid, &[ASIDE]).load;
+    let moved = [Stress::Nothing, Stress::Mean, Stress::MeanAndFinished].map(|stress| {
+        let mut job = start(&grid, beam(&grid, &[DOWN]), PARAMETERS);
+        let found = with(4, |cx| job.evaluate(cx, uneven(192, 0.3), 2.0, stress)).unwrap();
+        assert_eq!(found.compliances.len(), 1);
+        let u = with(4, |cx| job.displace(cx, 0, &force, false)).unwrap().unwrap();
+        force.iter().zip(&u).map(|(f, u)| f * u).sum::<f64>()
+    });
+    close(moved[1], moved[0], 1e-6);
+    close(moved[2], moved[0], 1e-6);
 }
 
 #[test]

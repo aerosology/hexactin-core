@@ -131,7 +131,7 @@ A page can use its own optimizer and let the core analyze each design, see the [
 
 | Function | Purpose |
 |---|---|
-| `evaluate` | Compliance of each load, volume and their derivatives for a given design. Filter, projection, zones and symmetry are those of a normal optimization. |
+| `evaluate` | Compliance of each load, volume and their derivatives for a given design, on request also the stress. Filter, projection, zones and symmetry are those of a normal optimization. |
 | `place_density` | Replaces the design by a solid part given by a density and a threshold |
 | `solid` | Stress, displacement and reactions of the solid part derived from the design. The state of a run is not changed: a run that goes on afterwards is bit for bit the same. |
 | `load` | Nodal forces of the conditions |
@@ -141,6 +141,33 @@ A page can use its own optimizer and let the core analyze each design, see the [
 An iteration through `evaluate` takes 1 to 7 % longer than one of the internal optimizer (21,378 and 164,368 cells, 4 threads, Chromium). The
 internal optimizer accepts a single load only. `evaluate` refuses mechanisms and a displacement limit, and it accepts forces of uncertain
 direction only with a single load.
+
+**Stress of each load** (`opt/stress.rs`). On request `evaluate` returns the same quantities that a [limit of the
+stress](../architecture/optimization.md#minimum-volume-under-a-stress-limit) uses, computed by the same code: the power mean $`\sigma_m`$ with its
+derivative, and the highest stress of the solid part. For the same designs, the latter is the stress of the iterations with `maxStress`, bit for bit
+if both series start from the full part.
+
+- **Solutions.** The derivative of the mean requires one adjoint solution for each load. It uses the matrix of this load, and thus the contacts of
+  the bolts under it, and has its own start vector for each load. The solid part requires another solution for each load. It is analyzed after
+  all loads, because it replaces the matrix.
+- **No influence on the rest.** Compliance, volume and their derivatives are bit for bit the same with and without the stress, also in the
+  evaluations that follow. All additional arrays are created with the first request.
+- **Where the stress counts.** `Problem::spared` must be known before the part is discretized. `Start::for_evaluation` therefore requests it for every
+  `analyze-part`. The places near the faces of all loads are excluded for each load, as the solid part has material there under every load.
+- **Symmetry.** The mean is an average over the volume, so a computed share has the same value as the whole. Its derivative is therefore not
+  multiplied by the number of copies, in contrast to that of the compliance.
+- **Solid part without support.** If the solid part does not carry a load, or the solver does not converge on it, there is no highest stress
+  (`not-carried`). The mean of the design still exists.
+
+Time of an evaluation with one load, for the designs of an optimization of the bracket (4 threads, command line):
+
+| Cells | Without stress | With the mean | With the mean and the finished part |
+|--:|--:|--:|--:|
+| 15,056 | 0.07 s | 0.12 s | 0.24 s |
+| 118,176 | 0.4 s | 0.7 s | 1.0 to 9 s up to $`\beta = 4`$, 2.1 to 2.8 s from $`\beta = 8`$ on |
+
+The solution for the finished part takes the longest, above all in early designs: struts that hang together only loosely need many steps of the
+solver. Finding the places near supports and loads takes 0.02 to 0.04 s of every `analyze-part`.
 
 **Forces on the solid part.**
 

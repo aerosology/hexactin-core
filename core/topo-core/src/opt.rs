@@ -1,10 +1,13 @@
+mod adjoint;
 mod asymptotes;
 mod contact;
 mod criteria;
+mod differentiate;
 mod directions;
-mod evaluated;
+mod evaluate;
 mod lightest;
 mod projection;
+mod stress;
 mod update;
 mod weight;
 
@@ -16,11 +19,15 @@ use crate::mesh::{self, Folded, Free};
 use crate::problem::{Parameters, Problem, Zone};
 use crate::symmetry::{Loads, Symmetry, average};
 use crate::vector::{change, dot, lanes, sum};
+use adjoint::{Adjoint, Densities};
+use differentiate::Evaluated;
 use directions::Directions;
-use evaluated::Evaluated;
+pub use evaluate::Evaluation;
 use lightest::{Largest, Lightest};
 use projection::project;
 use std::borrow::Cow;
+pub use stress::Stress;
+use stress::Stressed;
 use weight::Weight;
 
 /// Frees the nodes that no cell uses: what holds only them holds nothing. Refuses a load on one with the message for
@@ -156,16 +163,6 @@ struct Carried {
     around: Vec<bool>,
 }
 
-/// What [`Optimization::evaluate`] returns, of the whole part.
-pub struct Evaluation {
-    /// For each load, with its derivative with respect to the density of each cell of the design
-    pub compliances: Vec<(f64, Vec<f64>)>,
-    /// Share of the part that is filled
-    pub volume: f64,
-    pub volume_change: Vec<f64>,
-    pub solver_iterations: usize,
-}
-
 pub struct Optimization {
     parameters: Parameters,
     state: State,
@@ -194,6 +191,10 @@ pub struct Optimization {
     void: Vec<bool>,
     mechanism: Option<Movement>,
     lightest: Option<Lightest>,
+    /// As in [`Problem::spared`]
+    spared: Vec<bool>,
+    /// From the first [evaluation](Optimization::evaluate) of the stress on
+    stressed: Option<Stressed>,
     /// Derivative of the physical with respect to the filtered density.
     slope: Vec<f64>,
     // Start vectors of the solvers: each is the last solution of its own equation.
@@ -203,13 +204,10 @@ pub struct Optimization {
     volume_filtered: Vec<f64>,
 }
 
-/// A mechanism, with the start vectors of its own equations.
 struct Movement {
     output: Vec<f64>,
     max_compliance: f64,
-    /// The displacement if the output were the load.
-    adjoint: Vec<f64>,
-    filtered: Vec<f64>,
+    adjoint: Adjoint,
 }
 
 impl Optimization {
@@ -374,9 +372,7 @@ impl Optimization {
                 *zone = Zone::Void;
             }
         }
-        if parameters.max_stress.is_some() {
-            spare_slivers(&mut problem, grid, inside)?;
-        }
+        spare_slivers(&mut problem, grid, inside)?;
         problem.check(grid.cell_count(), grid.node_count())?;
         check_solid(&problem.zones, |cell| part[cell], &parameters)?;
         check_saved(
@@ -410,6 +406,7 @@ impl Optimization {
             contacts,
             zones,
             output,
+            spared,
             ..
         } = problem;
         // A light run finds its own start, from the full part.
@@ -456,8 +453,7 @@ impl Optimization {
             (false, Some(max_compliance)) => Some(Movement {
                 output,
                 max_compliance,
-                adjoint: try_vec(0.0, 3 * nodes)?,
-                filtered: try_vec(0.0, nodes)?,
+                adjoint: Adjoint::new(nodes)?,
             }),
         };
         let directions = match (turning.is_empty(), parameters.conservatism) {
@@ -489,6 +485,8 @@ impl Optimization {
             zones,
             mechanism,
             lightest,
+            spared,
+            stressed: None,
             orbits: vec![],
             copies: 1.0,
             slope: try_vec(0.0, nodes)?,
@@ -555,58 +553,6 @@ impl Optimization {
         &self.zones
     }
 
-    /// For an optimizer outside: what each load does to a part with this `design` and how that changes with it. Zones
-    /// keep their density, whatever `design` has there. Which contacts hold is found for the first design; from then on
-    /// each one sets them for the next, as in an optimization. A mechanism is refused.
-    pub fn evaluate(&mut self, cx: &Context<'_>, design: Vec<f64>, beta: f64) -> Result<Evaluation, JobError> {
-        if self.mechanism.is_some() {
-            return Err(JobError::BadInput("a mechanism cannot be evaluated".into()));
-        }
-        if self.lightest.is_some() {
-            return Err(JobError::BadInput(
-                "an evaluation has no goal, so no limit of the displacement".into(),
-            ));
-        }
-        if design.len() != self.zones.len() || !design.iter().all(|x| (0.0..=1.0).contains(x)) {
-            return Err(JobError::BadInput(
-                "a design needs a density from 0 to 1 for each cell that is computed".into(),
-            ));
-        }
-        if !(beta.is_finite() && beta >= 1.0) {
-            return Err(JobError::BadInput(format!("β must be at least 1, not {beta}")));
-        }
-        self.placed = None;
-        self.state.design = design;
-        self.state.beta = beta;
-        for (x, zone) in self.state.design.iter_mut().zip(&self.zones) {
-            match zone {
-                Zone::Free => {}
-                Zone::Solid => *x = 1.0,
-                Zone::Void => *x = 0.0,
-            }
-        }
-        if self.search.is_some() {
-            self.find_physical(cx, beta)?;
-            self.find_contacts(cx, None)?;
-        }
-        let analysis = self.analyze(cx, beta)?;
-        self.state.contact = analysis.contact;
-        // The contacts just found may be others than the solver has.
-        self.evaluated = Evaluated::Design {
-            load: self.state.contact.is_empty().then_some(0),
-        };
-        let compliances = analysis
-            .compliances
-            .into_iter()
-            .map(|(compliance, change)| Ok((self.copies * compliance, self.of_design(change, self.copies)?)));
-        Ok(Evaluation {
-            compliances: compliances.collect::<Result<_, JobError>>()?,
-            volume: analysis.volume,
-            volume_change: self.of_design(analysis.volume_change, 1.0)?,
-            solver_iterations: analysis.solver_iterations,
-        })
-    }
-
     /// The part as it is saved: solid where [`Optimization::physical`] exceeds `level`, void elsewhere, with the load
     /// of this number carried once more by the supports and contacts of the last iteration. `None` if the solid part does
     /// not carry it, `NotConverged` if the solver cannot tell. Under all loads the part is solid everywhere, about half a
@@ -651,13 +597,7 @@ impl Optimization {
         }
         let mut density = try_collect(self.physical.iter().copied())?;
         let size = 3 * density.len();
-        let mut is_loaded = try_vec(false, density.len())?;
-        for load in self.load.chunks_exact(size) {
-            is_loaded
-                .iter_mut()
-                .zip(loaded(load))
-                .for_each(|(any, own)| *any |= own);
-        }
+        let is_loaded = self.loaded_by_any()?;
         for (rho, _) in density
             .iter_mut()
             .zip(&is_loaded)
@@ -696,6 +636,23 @@ impl Optimization {
             weight,
             around,
         }))
+    }
+
+    /// As [`Optimization::carry`]: a part on which the solver does not converge is not carried either.
+    fn carry_if_solved(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Carried>, JobError> {
+        match self.carry(cx, level, number) {
+            Err(JobError::NotConverged { .. }) => Ok(None),
+            carried => carried,
+        }
+    }
+
+    /// For each node whether one of the loads acts on it
+    fn loaded_by_any(&self) -> Result<Vec<bool>, JobError> {
+        let mut any = try_vec(false, self.on.nodes())?;
+        for load in self.load.chunks_exact(3 * any.len()) {
+            any.iter_mut().zip(loaded(load)).for_each(|(any, own)| *any |= own);
+        }
+        Ok(any)
     }
 
     fn weight_of_solid(&self, density: &[f64], level: f64) -> Result<Option<Vec<f64>>, JobError> {
@@ -842,11 +799,18 @@ impl Optimization {
         Ok(())
     }
 
-    fn analyze(&mut self, cx: &Context<'_>, beta: f64) -> Result<Analysis, JobError> {
+    /// `with_stress` needs [`Optimization::prepare_stress`] before it.
+    fn analyze(&mut self, cx: &Context<'_>, beta: f64, with_stress: bool) -> Result<Analysis, JobError> {
         self.find_physical(cx, beta)?;
         let (cells, nodes) = (self.state.design.len(), self.physical.len());
         // With its derivative with respect to the physical density
         let mut compliances: Vec<(f64, Vec<f64>)> = vec![];
+        let mut stresses = vec![];
+        let densities = Densities {
+            physical: &self.physical,
+            slope: &self.slope,
+            weight: self.weight.as_ref(),
+        };
         let mut solver_iterations = 0;
         let mut next = room_for(self.state.contact.len())?;
         if let Some(directions) = &mut self.directions {
@@ -884,6 +848,11 @@ impl Optimization {
                     });
                 }
                 compliances.push((compliance, change));
+                if let Some(stressed) = self.stressed.as_mut().filter(|_| with_stress) {
+                    let (stress, iterations) = stressed.mean(cx, &mut *self.on, &densities, n, u)?;
+                    stresses.push(stress);
+                    solver_iterations = solver_iterations.max(iterations);
+                }
                 // One round for each iteration: the contact changes in few places there, and costs no solve of its own.
                 let forces = self.on.contact_forces(u)?;
                 next.extend(forces.iter().map(|force| *force > 0.0));
@@ -896,23 +865,10 @@ impl Optimization {
         }
         let volume = dot(cx.pool, self.on.volume_shares(), &self.physical);
         let mut movement = None;
-        if let Some(Movement {
-            output,
-            adjoint,
-            filtered,
-            ..
-        }) = &mut self.mechanism
-        {
-            solver_iterations = solver_iterations.max(self.on.solve(cx, output, adjoint)?);
-            let mut change = try_vec(0.0, nodes)?;
-            self.on.add_energy(cx, -1.0, &self.displacement, adjoint, &mut change)?;
-            if let Some(weight) = &self.weight {
-                weight.add_change(cx.pool, 1.0, &self.physical, adjoint, &mut change);
-            }
-            let mut back = try_vec(0.0, nodes)?;
-            multiply(cx, &change, &self.slope, &mut back);
-            let mut change = try_vec(0.0, cells)?;
-            self.on.filter_transposed(cx, &back, filtered, &mut change)?;
+        if let Some(Movement { output, adjoint, .. }) = &mut self.mechanism {
+            let (u, change) = (&self.displacement, try_vec(0.0, nodes)?);
+            let (change, iterations) = adjoint.back_to_cells(cx, &mut *self.on, &densities, u, output, change)?;
+            solver_iterations = solver_iterations.max(iterations);
             movement = Some((dot(cx.pool, output, &self.displacement), change));
         }
         let mut largest = None;
@@ -920,17 +876,11 @@ impl Optimization {
             let mut change = try_vec(0.0, nodes)?;
             let u = &self.displacement;
             let found = lightest.largest(cx, &*self.on, &self.physical, u, &mut change)?;
-            let iterations = self.on.solve(cx, &found.pull, &mut lightest.adjoint)?;
+            let on = &mut *self.on;
+            let (change, iterations) = lightest
+                .adjoint
+                .back_to_cells(cx, on, &densities, u, &found.pull, change)?;
             solver_iterations = solver_iterations.max(iterations);
-            self.on.add_energy(cx, -1.0, u, &lightest.adjoint, &mut change)?;
-            if let Some(weight) = &self.weight {
-                weight.add_change(cx.pool, 1.0, &self.physical, &lightest.adjoint, &mut change);
-            }
-            let mut back = try_vec(0.0, nodes)?;
-            multiply(cx, &change, &self.slope, &mut back);
-            let mut change = try_vec(0.0, cells)?;
-            self.on
-                .filter_transposed(cx, &back, &mut lightest.filtered, &mut change)?;
             largest = Some((found, change));
         }
 
@@ -948,6 +898,7 @@ impl Optimization {
             .filter_transposed(cx, &back, &mut self.volume_filtered, &mut volume_change)?;
         Ok(Analysis {
             compliances,
+            stresses,
             volume,
             volume_change,
             movement,
@@ -1052,6 +1003,8 @@ fn check_saved(
 struct Analysis {
     /// Under each load, with its derivative with respect to the design
     compliances: Vec<(f64, Vec<f64>)>,
+    /// The mean under each load, with the derivative of its logarithm with respect to the design; empty unless asked for
+    stresses: Vec<(f64, Vec<f64>)>,
     volume: f64,
     volume_change: Vec<f64>,
     /// Of the output of a mechanism, with its derivatives.
@@ -1115,7 +1068,7 @@ impl Job for Optimization {
         if number.is_multiple_of(beta_interval) && beta < beta_max {
             beta *= 2.0;
         }
-        let mut analysis = self.analyze(cx, beta)?;
+        let mut analysis = self.analyze(cx, beta, false)?;
         if !self.orbits.is_empty() {
             average(&self.orbits, &mut analysis.compliances[0].1)?;
             average(&self.orbits, &mut analysis.volume_change)?;
@@ -1495,10 +1448,10 @@ mod tests {
         let start = job.state.design.clone();
         let direction: Vec<f64> = (0..start.len()).map(|i| (i * 7919 % 101) as f64 / 101.0).collect();
         let slope = |change: &[f64]| change.iter().zip(&direction).map(|(a, b)| a * b).sum::<f64>();
-        let at = job.analyze(&cx, 4.0).unwrap();
+        let at = job.analyze(&cx, 4.0, false).unwrap();
         let mut moved = |step: f64| {
             job.state.design = start.iter().zip(&direction).map(|(x, d)| x + step * d).collect();
-            let result = job.analyze(&cx, 4.0).unwrap();
+            let result = job.analyze(&cx, 4.0, false).unwrap();
             (result.compliances[0].0, result.volume, result.movement.map(|m| m.0))
         };
         let (more, less) = (moved(1e-4), moved(-1e-4));
