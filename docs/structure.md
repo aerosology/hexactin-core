@@ -84,6 +84,7 @@ The computations.
 | `opt/contact.rs` | Finds which contacts hold. |
 | `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement or stress. |
 | `opt/directions.rs` | `Directions`: forces of uncertain direction. |
+| `opt/evaluated.rs` | The design of an optimizer outside, for any forces and derivatives: `differentiate`. |
 | `opt/update.rs` | One update of the design, by the criteria or the asymptotes. |
 | `opt/weight.rs` | `Weight`: a body force, which follows the density. |
 | `opt/projection.rs` | `project`: pushes densities to 0 and 1. |
