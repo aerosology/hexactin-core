@@ -48,9 +48,10 @@ flowchart LR
 - *Smoother:* Chebyshev polynomials of degree 2 in the matrix preconditioned by the inverted $`3 \times 3`$ blocks of its diagonal
   [[3]](#references).
 - *Coarsest level:* direct solution.
-- *Cycle:* the two levels below the finest are each solved by two steps of conjugate gradients, with the cycle below as preconditioner (K-cycle
-  [[4]](#references)). Coarse cells are too stiff to represent thin struts surrounded by void. The two steps scale each correction appropriately
-  and, late in an optimization, reduce the number of iterations considerably.
+- *Cycle:* each level between the finest and the coarsest is solved by two steps of conjugate gradients, with the cycle below as preconditioner
+  (K-cycle [[4]](#references)). Coarse cells are too stiff to represent thin struts surrounded by void, or the soft surroundings of small solid
+  zones at the start of a run with little material. The two steps scale each correction appropriately and reduce the number of iterations
+  considerably in both cases. On the graphics card only the two levels below the finest are solved in this way.
 
 The same principle accelerates the solution of the [filter equation](optimization.md#filter) where the filter radius spans several cells.
 
