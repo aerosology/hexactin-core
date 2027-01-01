@@ -144,27 +144,44 @@ fn the_limit_is_met_with_no_more_material_than_the_stiffest_part_needs() {
 /// The finished part is solid where the load acts, and there denser than all the rest.
 #[test]
 fn a_part_that_is_grey_everywhere_counts_as_a_whole() {
-    with(4, |cx| {
-        let (grid, problem) = beam(16, 1.0, 1.0);
-        let parameters = Parameters {
-            filter_radius: 0.2,
-            beta_interval: 2,
-            max_iterations: 11,
-            max_displacement: None,
-            max_stress: Some(30.0),
-            ..PARAMETERS
-        };
-        let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
-        let last = *go(&mut job, cx).last().unwrap();
-        let most = job.physical().iter().fold(0.0, |most: f64, x| most.max(*x));
-        let solid = job.solid(cx, 0.5 * most, 0).unwrap().unwrap();
-        assert!(most < 0.4 && solid.density.contains(&1.0), "{most}");
-        let there = solid.stress.iter().zip(&solid.density);
-        let there = there.filter(|(_, rho)| **rho >= 0.5 * most);
-        let highest = there.fold(0.0, |highest: f64, (stress, _)| highest.max(*stress));
-        let has = last.stress.unwrap();
-        assert!((has / highest - 1.0).abs() < 1e-5, "{has} {highest}");
-    });
+    let run = |to_the_middle: usize, parameters: Parameters| {
+        with(4, |cx| {
+            let (grid, mut problem) = beam(16, 1.0, 1.0);
+            problem.load.rotate_left(3 * to_the_middle);
+            let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+            let last = *go(&mut job, cx).last().unwrap();
+            let most = job.physical().iter().fold(0.0, |most: f64, x| most.max(*x));
+            let solid = job.solid(cx, 0.5 * most, 0).unwrap().unwrap();
+            assert!(most < 0.4 && solid.density.contains(&1.0), "{most}");
+            let moved = solid.displacement.chunks(3);
+            let moved = moved.map(|u| u.iter().map(|x| x * x).sum::<f64>().sqrt()).collect();
+            let (has, found) = match last.stress {
+                Some(has) => (has, solid.stress),
+                None => (last.displacement.unwrap(), moved),
+            };
+            let there = found.iter().zip(&solid.density).filter(|(_, rho)| **rho >= 0.5 * most);
+            let highest = there.fold(0.0, |highest: f64, (x, _)| highest.max(*x));
+            assert!((has / highest - 1.0).abs() < 1e-5, "{has} {highest}");
+        });
+    };
+    let parameters = Parameters {
+        filter_radius: 0.2,
+        beta_interval: 2,
+        max_iterations: 11,
+        max_displacement: None,
+        max_stress: Some(30.0),
+        ..PARAMETERS
+    };
+    run(0, parameters);
+    // The end moves farther than the place of the load.
+    let parameters = Parameters {
+        filter_radius: 0.05,
+        beta_interval: 1,
+        max_iterations: 8,
+        max_displacement: Some(0.5 * MOST),
+        ..PARAMETERS
+    };
+    run(16, parameters);
 }
 
 /// A beam as in `beam`, with the limit and the radius in its units, which keeps its best design

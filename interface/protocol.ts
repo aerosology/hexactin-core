@@ -241,7 +241,7 @@ export interface OptimizeParameters {
    * From version 1.8.0 on, only with `maxDisplacement` or `maxStress`; off when left out. The result is then not the last design but the lightest
    * one whose finished part meets the limit, see `OptimizeResult.kept`: where struts are about as thin as the cells, the last one may be far off
    * by chance. Only designs with the largest β that has one count, from β = 8 on, and with `continuation` only those of the small cells. The
-   * run itself stays the same. Without effect with `cases` or `vibration`.
+   * run itself stays the same. Without effect with `vibration` and with `cases` and `maxStress`.
    */
   readonly keepsBest?: boolean;
 }
