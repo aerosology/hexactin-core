@@ -49,9 +49,12 @@ last iteration:
 | | Displacement, limit 0.1 | 0.0956 | 0.1016 | 0.1306 |
 | `bracket-safe.json`, `betaInterval` 25, 200 iterations | Volume fraction | 0.3534 | 0.3199 | 0.2824 |
 
-Even $`10^{-10}`$ and $`10^{-8}`$ differ there, so none of these values is the exact one, but $`10^{-6}`$ also missed the displacement limit by
-30 %. $`10^{-6}`$ is therefore recommended for minimum compliance, also with uncertain load directions. Limits on displacement or stress and
-mechanisms should keep the default.
+These two runs do not settle, because their struts are too thin for cells of 2.5 mm. In the last 25 iterations of `bracket-light.json` the default
+itself varies between 0.092 and 0.131 in volume and between 0.075 and 0.119 in displacement, so part of the difference depends on the iteration
+in which the run ends, and $`10^{-10}`$ gives another part again.
+
+$`10^{-6}`$ is recommended for minimum compliance, also with uncertain load directions. Limits on displacement or stress and mechanisms should
+keep the default.
 
 ## Minimum volume under a displacement limit
 
