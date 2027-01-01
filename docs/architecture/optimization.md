@@ -165,9 +165,9 @@ more, see [accuracy of the limit](../notes/optimization.md#minimum-volume-under-
 ### Best design of a run with a limit
 
 Where struts are about as thin as the cells, single ones appear and disappear until the end, and the displacement or stress varies with them. The
-last iteration can then exceed the limit by a third, or contain far more material than an earlier one. With `keepsBest` the result of a run is
-therefore the lightest design whose solid part satisfies the limit. Only designs with the largest $`eta`$ for which there is one are compared,
-from $`eta = 8`$ on: the smaller $`eta`$, the less the volume of the design says about that of the solid part. If no design satisfies the
+last iteration can then exceed the limit by a third or more, or contain far more material than an earlier one. With `keepsBest` the result of a run is
+therefore the lightest design whose solid part satisfies the limit. Only designs with the largest $`\beta`$ for which there is one are compared,
+from $`\beta = 8`$ on: the smaller $`\beta`$, the less the volume of the design says about that of the solid part. If no design satisfies the
 limit, the last one remains the result. The iteration itself does not change, and a run that continues starts from its last design, not from the
 best one. [Measurements](../notes/optimization.md#best-design-of-a-run)
 

@@ -18,7 +18,7 @@ pub struct Kept {
 #[derive(Default)]
 pub(super) struct Best {
     kept: Option<Kept>,
-    /// Whether it stands in for the design of the last iteration
+    /// Whether it stands in for the design that the run has now
     is_shown: bool,
 }
 
@@ -45,7 +45,8 @@ impl Optimization {
         let contacts = self.search.as_ref().map_or(self.state.contact.len(), |s| s.holds.len());
         let fits = |kept: &Kept| {
             kept.physical.len() == self.on.nodes()
-                && kept.physical.iter().all(|x| (0.0..=1.0).contains(x))
+                // The filter of a free mesh goes a little below 0 and above 1.
+                && kept.physical.iter().all(|x| x.is_finite())
                 && kept.contact.len() == contacts
                 && kept.iteration.number <= self.state.iterations
         };
@@ -65,13 +66,13 @@ impl Optimization {
     }
 
     /// For the end of a run: until the next step [`Optimization::physical`], [`Optimization::contact`] and [`Optimization::solid`] are about
-    /// the best design. Returns its iteration, or `None` if that is the last one or no design meets the limit.
+    /// the best design, if there is one. Returns its iteration unless that is the last one.
     pub fn show_kept(&mut self) -> Option<Iteration> {
-        let last = self.state.iterations;
         let best = self.best.as_mut()?;
         let iteration = best.kept.as_ref()?.iteration;
-        best.is_shown = iteration.number != last;
-        best.is_shown.then_some(iteration)
+        // Also that of the last one: a run that was saved there and does no iteration has only the design after it.
+        best.is_shown = true;
+        (iteration.number != self.state.iterations).then_some(iteration)
     }
 
     pub(super) fn hide_kept(&mut self) {

@@ -260,6 +260,11 @@ fn a_saved_run_goes_on_with_its_best_design() {
             run(200, Some((state.clone(), Some(kept.clone())))).1,
             Some(kept.clone())
         );
+        // Without an iteration the saved design, which is the next one, is not taken for the best.
+        let (state_then, kept_then) = run(195, None);
+        let mut ended = keeping([16, 195], 1.0, 1.0, Some((state_then, kept_then.clone()))).unwrap();
+        assert!(go(&mut ended, cx).is_empty() && ended.physical() != kept.physical);
+        assert!(ended.show_kept().is_none() && ended.physical() == kept.physical && kept_then.as_ref() == Some(&kept));
         let forgotten = run(200, Some((state.clone(), None))).1;
         assert!(forgotten.is_none(), "{:?}", forgotten.map(|k| k.iteration));
         // The one of a looser limit is none.
@@ -415,10 +420,29 @@ fn a_free_mesh_keeps_the_limit() {
             max_displacement: Some(most),
             ..PARAMETERS
         };
-        let mut job = Optimization::on_mesh(&mesh, problem, parameters, None).unwrap();
+        let mut job = Optimization::on_mesh(&mesh, problem.clone(), parameters, None).unwrap();
         let last = *go(&mut job, cx).last().unwrap();
         let share = farthest(&mut job, cx) / most;
         assert!((0.9..1.03).contains(&share) && last.volume < 0.7, "{share} {last:?}");
+        let parameters = Parameters {
+            filter_radius: 0.05,
+            max_iterations: 90,
+            ..parameters
+        };
+        let mut job = Optimization::on_mesh(&mesh, problem.clone(), parameters, None).unwrap();
+        job.keep_best(None).unwrap();
+        go(&mut job, cx);
+        let kept = job.kept().unwrap();
+        // The filter of a mesh leaves this range, and the design goes on all the same.
+        assert!(
+            !kept.physical.iter().all(|x| (0.0..=1.0).contains(x)),
+            "{:?}",
+            kept.iteration
+        );
+        let from = Some(job.state().clone());
+        let mut on = Optimization::on_mesh(&mesh, problem, parameters, from).unwrap();
+        on.keep_best(Some(kept.clone())).unwrap();
+        assert_eq!(on.kept(), job.kept());
     });
 }
 

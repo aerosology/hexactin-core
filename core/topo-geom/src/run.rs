@@ -473,6 +473,10 @@ impl Run {
         if part.volume.is_some() {
             return bad("only a part in a grid of cubes can start with larger ones");
         }
+        // Otherwise `keep_best` refuses this only after the large cubes.
+        if keeps_best && parameters.max_displacement.or(parameters.max_stress).is_none() {
+            return bad("only a run with a limited displacement or stress can keep its best design");
+        }
         if !(1..parameters.max_iterations).contains(&iterations) {
             return bad(format!(
                 "the start with larger cubes must take at least one iteration and leave at least one of the {}, not take {iterations}",

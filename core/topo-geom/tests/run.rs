@@ -457,6 +457,13 @@ fn what_cannot_be_meant_is_refused() {
     let refused = |case: Case| on(1, |cx| case.start(cx).err().unwrap().to_string());
     assert!(refused(Case::new(Some(0))).contains("at least one"));
     assert!(refused(Case::new(Some(24))).contains("at least one"));
+    for coarse in [None, Some(8)] {
+        let keeping = Case {
+            keeps_best: true,
+            ..Case::new(coarse)
+        };
+        assert!(refused(keeping).contains("can keep its best design"));
+    }
 }
 
 /// Compliances, cells computed and the density that the page sees in the grid and at the nodes of the mesh, on the mesh along the surface of
