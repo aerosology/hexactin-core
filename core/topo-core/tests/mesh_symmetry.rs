@@ -260,6 +260,30 @@ fn a_zone_counts_for_all_its_images() {
     assert!(all.fields != with_zones(&[]).fields);
 }
 
+/// Held along x, the image across x = y is held along y, and a node on that plane along both.
+#[test]
+fn a_held_node_counts_for_all_its_images() {
+    let mesh = ring(1.0);
+    let chosen = [image(diagonal(), Loads::Kept), image(Turn::mirror(2), Loads::Kept)];
+    let folded = with(1, |cx| Folded::new(&mesh, &chosen, cx)).unwrap();
+    // At the lower end by the angle, and those at the upper end
+    let top = CELLS[0] * (CELLS[1] + 1) * CELLS[2];
+    let held = |all: &[(usize, usize)]| {
+        let mut fixed = vec![false; 3 * mesh.points.len()];
+        all.iter().for_each(|(node, c)| fixed[3 * node + c] = true);
+        fixed
+    };
+    let joined = |node: usize| {
+        let mut fixed = held(&[(node, 0)]);
+        folded.join_fixed(&mut fixed).unwrap();
+        fixed
+    };
+    let beside = held(&[(1, 0), (3, 1), (top + 1, 0), (top + 3, 1)]);
+    assert!(joined(1) == beside && joined(top + 1) == beside);
+    let on_plane = held(&[(2, 0), (2, 1), (top + 2, 0), (top + 2, 1)]);
+    assert!(joined(2) == on_plane && joined(top + 2) == on_plane);
+}
+
 /// With its movement and the limit of the whole.
 #[test]
 fn a_share_of_a_mechanism_agrees_with_the_whole() {

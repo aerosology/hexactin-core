@@ -2,7 +2,7 @@
 
 use super::Checked;
 use super::shape::Shape;
-use crate::memory::{make_room, room_for};
+use crate::memory::{make_room, push, room_for};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, cross, length, scale, sub};
 use std::collections::BTreeMap;
@@ -12,6 +12,9 @@ use topo_core::job::{JobError, try_vec};
 use topo_core::mesh::Folded;
 use topo_core::problem::{FaceSpring, PAIRS, Problem};
 use topo_core::symmetry::{Symmetry, Turn};
+
+/// Two distances are the same up to this factor.
+const AS_CLOSE: f64 = 1.0 + 1e-6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Effect {
@@ -54,11 +57,8 @@ pub(super) enum On {
     },
     /// [`Spring`]s with the number of the condition
     Faces,
-    /// Each once, with its place
-    Fixed {
-        nodes: Vec<(u32, Vec3)>,
-        components: [bool; 3],
-    },
+    /// Each node once, with its place and the components it is held in
+    Fixed(Vec<(u32, Vec3, [bool; 3])>),
     /// By node, with the stiffness along x, y and z
     Nodes(Vec<(u32, Vec3, [f64; 3])>),
 }
@@ -213,6 +213,41 @@ impl Acts {
         Ok(self)
     }
 
+    /// Nodes that are `fixed` now and were not `before`, as an image of theirs is: the closest support has them, or all that
+    /// are as close.
+    pub(super) fn hold_more(&mut self, before: &[bool], fixed: &[bool], points: &[Vec3]) -> Result<(), JobError> {
+        let mut found: Vec<(usize, usize)> = vec![];
+        for i in (0..fixed.len()).filter(|i| fixed[*i] && !before[*i]) {
+            let at = points[i / 3];
+            let off = |act: &Act| match &act.on {
+                On::Fixed(nodes) => {
+                    let held = nodes.iter().filter(|(_, _, held)| held[i % 3]);
+                    held.map(|(_, place, _)| length(sub(*place, at)))
+                        .fold(f64::INFINITY, f64::min)
+                }
+                _ => f64::INFINITY,
+            };
+            let mut all = room_for(self.all.len())?;
+            all.extend(self.all.iter().map(off));
+            let least = all.iter().copied().fold(f64::INFINITY, f64::min);
+            for (n, _) in all.iter().enumerate().filter(|(_, off)| **off <= least * AS_CLOSE) {
+                push(&mut found, (n, i))?;
+            }
+        }
+        for (n, i) in found {
+            let On::Fixed(nodes) = &mut self.all[n].on else {
+                continue;
+            };
+            let node = (i / 3) as u32;
+            let own = nodes.iter().position(|(own, ..)| *own == node).unwrap_or(nodes.len());
+            if own == nodes.len() {
+                push(nodes, (node, points[i / 3], [false; 3]))?;
+            }
+            nodes[own].2[i % 3] = true;
+        }
+        Ok(())
+    }
+
     /// The same for a mesh of which a share is computed. Where a spring hardly gives, the wrong triangles would answer with
     /// large forces. `cell` as in [`Acts::add_new_springs`].
     pub(super) fn unfolded(
@@ -276,12 +311,12 @@ impl Acts {
         // conditions that hold the same component.
         let mut fixed: BTreeMap<u32, ([f64; 3], [f64; 3])> = BTreeMap::new();
         for act in &self.all {
-            if let On::Fixed { nodes, components } = &act.on {
-                for (node, _) in nodes {
+            if let On::Fixed(nodes) = &act.on {
+                for (node, _, held) in nodes {
                     let (_, count) = fixed
                         .entry(*node)
                         .or_insert_with(|| (on.answer(*node as usize), [0.0; 3]));
-                    (0..3).filter(|c| components[*c]).for_each(|c| count[c] += 1.0);
+                    (0..3).filter(|c| held[*c]).for_each(|c| count[c] += 1.0);
                 }
             }
         }
@@ -315,10 +350,10 @@ impl Acts {
         }
         for (condition, act) in self.all.iter().enumerate() {
             match &act.on {
-                On::Fixed { nodes, components } => {
-                    for (node, place) in nodes {
+                On::Fixed(nodes) => {
+                    for (node, place, held) in nodes {
                         let (left, count) = fixed[node];
-                        let share = |c: usize| if components[c] { left[c] / count[c] } else { 0.0 };
+                        let share = |c: usize| if held[c] { left[c] / count[c] } else { 0.0 };
                         pull(condition, *place, [share(0), share(1), share(2)]);
                     }
                 }
@@ -346,7 +381,7 @@ impl Acts {
                         force: if acts(&n) { *force } else { [0.0; 3] },
                     }
                 }
-                On::Faces | On::Fixed { .. } | On::Nodes(_) => Effect::Holds { center, force, moment },
+                On::Faces | On::Fixed(_) | On::Nodes(_) => Effect::Holds { center, force, moment },
             }
         };
         Ok(self.all.iter().enumerate().map(of).collect())

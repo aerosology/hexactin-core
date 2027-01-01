@@ -23,7 +23,7 @@ use topo_core::problem::{FaceSpring, Material, PAIRS, Problem, Turning, Zone};
 /// faces, and those whose center is at most its depth away. A spot is met exactly instead. A head inside a hole sits on
 /// the sides of cells that its pocket, whole cells as well, leaves there.
 ///
-/// With `folded`, zones count for their images as well, and no load goes there into a void one.
+/// With `folded`, zones and held nodes count for their images as well, and no load goes there into a void zone.
 ///
 /// Of a result, `is_result`, a body may be left that nothing holds: it weighs nothing. In a part that is a mistake.
 ///
@@ -124,12 +124,11 @@ pub fn place_on_mesh(
                     sides
                         .iter()
                         .flat_map(|s| s.nodes())
-                        .map(|n| (*n, mesh.points[*n as usize])),
+                        .map(|n| (*n, mesh.points[*n as usize], *components)),
                 );
                 nodes.sort_by_key(|n| n.0);
                 nodes.dedup_by_key(|n| n.0);
-                let components = *components;
-                all_acts.set(n, On::Fixed { nodes, components });
+                all_acts.set(n, On::Fixed(nodes));
             }
             FaceCondition::Spring { stiffness, per, .. } => {
                 if problem.springs.is_empty() {
@@ -192,6 +191,10 @@ pub fn place_on_mesh(
     }
     check_held(&own, &shape, &conditions, &problem, is_result, cx)?;
     if let Some(folded) = folded {
+        let mut before = room_for(problem.fixed.len())?;
+        before.extend_from_slice(&problem.fixed);
+        folded.join_fixed(&mut problem.fixed)?;
+        all_acts.hold_more(&before, &problem.fixed, &mesh.points)?;
         all_acts = all_acts.unfolded(folded, |cell| own.corners(cell))?;
     }
     Ok((problem, all_acts))

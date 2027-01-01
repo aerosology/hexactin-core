@@ -44,6 +44,12 @@ displacement of its faces. The force at fixed nodes follows from the stiffness o
 and springs that act there. If two conditions fix the same node in the same direction, each is assigned one half of the force. With a symmetry the
 reactions refer to the whole part.
 
+On a mesh of which only a share is computed, the held nodes of a support may differ from those of its image by a narrow row, because a symmetry
+is accepted within 0.2 % of the diagonal of the part. A node is therefore held if one of its images is (`Folded::join_fixed`), and the added
+nodes belong to the closest support (`Acts::hold_more`). Otherwise the forces of such nodes are missing in the reactions: 8 % of a load
+along the plane, and several times a load across it, in the test
+`supports_with_a_rough_end_hold_the_load_from_a_share_of_a_mesh`.
+
 ## Export
 
 The isosurface is extracted from the density, with zero assumed outside the outermost cells, so it extends beyond the faces of the part. The

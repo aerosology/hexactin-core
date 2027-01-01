@@ -574,3 +574,65 @@ fn the_holes_of_a_bracket_hold_what_pulls_its_pin() {
         balance(&effects, &[(1, [100.0, 0.0, 20.0])], 1e-4);
     }
 }
+
+/// The held faces reach a thin row of cells farther on one side of the plane, too little for another symmetry.
+#[test]
+fn supports_with_a_rough_end_hold_the_load_from_a_share_of_a_mesh() {
+    const ROWS: [f64; 7] = [0.0, 1.0, 1.015, 2.0, 2.985, 3.0, 4.0];
+    let part = || {
+        let at = |[x, y, z]: Vec3| [12.0 * x, ROWS[(6.0 * y).round() as usize], 6.0 * z];
+        open("", &bricks([12, 6, 4], Cut::Hexahedra, false, at)).unwrap()
+    };
+    let run = |[from, to]: [f64; 2], load: Vec3, chosen: &[Turn]| {
+        let case = Case {
+            chosen: chosen.to_vec(),
+            ..Case::new(In::Own(Cut::Hexahedra, 1))
+        };
+        case.effects_on(part(), |surface| {
+            let held = |low: f64, high: f64| {
+                let is_in = |p: Vec3| from < 4.0 * p[1] && 4.0 * p[1] < to && low < p[2] && p[2] < high;
+                fixed(face(surface, 0, 0.0, is_in))
+            };
+            vec![
+                held(-1.0, 0.51),
+                held(0.49, 2.0),
+                force(face(surface, 0, 1.0, |_| true), load),
+            ]
+        })
+    };
+    // Once the computed half has the row more, once the other one.
+    for held in [[0.99, 2.99], [1.01, 3.01]] {
+        // The mirroring keeps the first load and reverses the second.
+        for load in [[0.0, 0.0, -100.0], [0.0, 30.0, 0.0]] {
+            let (whole, half) = (run(held, load, &[]), run(held, load, &[Turn::mirror(1)]));
+            balance(&half, &[(2, load)], 1e-4);
+            for n in 0..2 {
+                let (own, there) = (holds(&half[n])[1], holds(&whole[n])[1]);
+                same(own, there, 0.02 * size(there));
+            }
+        }
+    }
+    // The first support holds along x only and alone has the rough end; nodes on its border get no more from the second.
+    let effects = Case {
+        chosen: vec![Turn::mirror(1)],
+        ..Case::new(In::Own(Cut::Hexahedra, 1))
+    }
+    .effects_on(part(), |surface| {
+        let held = |z: [f64; 2], from: f64, components| {
+            let is_in = |p: Vec3| z[0] < p[2] && p[2] < z[1] && from < 4.0 * p[1] && 4.0 * p[1] < 2.99;
+            let triangles = face(surface, 0, 0.0, is_in);
+            FaceCondition::Fixed { triangles, components }
+        };
+        vec![
+            held([0.49, 2.0], 0.99, [true, false, false]),
+            held([-1.0, 0.51], 1.01, [true; 3]),
+            FaceCondition::Spring {
+                triangles: face(surface, 0, 0.0, |_| true),
+                stiffness: [1e5; 3],
+                per: Per::Total,
+            },
+            force(face(surface, 0, 1.0, |_| true), [0.0, 0.0, -100.0]),
+        ]
+    });
+    balance(&effects, &[(3, [0.0, 0.0, -100.0])], 1e-4);
+}
