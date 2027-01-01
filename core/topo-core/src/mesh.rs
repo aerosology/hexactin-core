@@ -131,7 +131,7 @@ pub fn memory(mesh: &Mesh) -> usize {
                 let (Some(x), Some(y)) = (mesh.points.get(*i as usize), mesh.points.get(*j as usize)) else {
                     continue;
                 };
-                let distance = (0..3).map(|d| (x[d] - y[d]).powi(2)).sum();
+                let distance = (0..3).map(|d| math::powi(x[d] - y[d], 2)).sum();
                 (shortest, longest) = (shortest.min(distance), longest.max(distance));
             }
         }

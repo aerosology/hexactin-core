@@ -12,6 +12,7 @@ use super::sorted::NONE;
 use super::sparse::{Graph, Groups, Pattern};
 use crate::banded::Banded;
 use crate::job::{Context, JobError, try_collect, try_vec};
+use crate::math::powi;
 use crate::pool::{Parts, Pool};
 use crate::vector::{change_by, chebyshev, convert, sum};
 use std::ops::{Add, AddAssign, Mul, Neg, Range, SubAssign};
@@ -292,7 +293,7 @@ pub struct Nodes<const B: usize, const M: usize> {
 
 /// The entries between nodes that are close compared to the nearest neighbor of both.
 fn near(pool: &Pool, graph: &Pattern, points: &[[f64; 3]]) -> Result<Pattern, JobError> {
-    let distance = |i: usize, j: usize| (0..3).map(|d| (points[i][d] - points[j][d]).powi(2)).sum::<f64>();
+    let distance = |i: usize, j: usize| (0..3).map(|d| powi(points[i][d] - points[j][d], 2)).sum::<f64>();
     let others = |i: usize| graph.columns(i).iter().map(|j| *j as usize).filter(move |j| *j != i);
     let mut nearest = try_vec([0.0; 1], graph.rows())?;
     change(pool, ROWS, [&mut nearest], |piece, [nearest]| {

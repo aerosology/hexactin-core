@@ -5,6 +5,7 @@ use super::cells::by_kind;
 use crate::bodies::{Bodies, around};
 use crate::faces::{Face, Layers};
 use crate::job::{JobError, try_collect, try_vec};
+use crate::math::powi;
 
 /// For each place the directions in which a support or a spring holds it
 pub fn supported(
@@ -62,7 +63,7 @@ pub fn volumes(on: &Free, physical: &[f64], level: f64) -> Result<Vec<f64>, JobE
         }
     }
     let mut volumes = try_vec(0.0, physical.len())?;
-    let whole = mesh.length.powi(3);
+    let whole = powi(mesh.length, 3);
     for cell in 0..mesh.cells() {
         if !solid(cell)
             .next()

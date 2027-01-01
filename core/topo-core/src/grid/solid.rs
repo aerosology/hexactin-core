@@ -5,6 +5,7 @@ use super::{Cubes, corners, holds, nodes};
 use crate::bodies::{Bodies, around};
 use crate::discretization::{Volumes, number, place, range_of, share_above};
 use crate::job::{JobError, try_vec};
+use crate::math::powi;
 
 /// Of the shape function of corner `a` at the Gauss point `q`, by point and corner
 fn weights() -> [[f64; 8]; 8] {
@@ -21,7 +22,7 @@ fn share(cubes: &Cubes, cell: usize, q: usize) -> f64 {
 }
 
 fn eighth(cubes: &Cubes) -> f64 {
-    cubes.size.iter().product::<f64>() * cubes.edge.powi(3) / 8.0
+    cubes.size.iter().product::<f64>() * powi(cubes.edge, 3) / 8.0
 }
 
 /// The integral of the shape function of each node over the part, without the cells that weigh nothing

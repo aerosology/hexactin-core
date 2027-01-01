@@ -175,7 +175,7 @@ The computations.
 | `job.rs` | `Job`, `Context` with `check_cancelled`, `JobError`, `try_vec`. |
 | `pool.rs` | `Pool`: the threads. |
 | `vector.rs` | `dot`, `sum` and other loops with a fixed order. |
-| `math.rs` | `exp`, `tanh`, `pow`, the same everywhere. |
+| `math.rs` | `exp`, `tanh`, `pow`, `powi`, the same everywhere. |
 | `check.rs` | `SystemCheck`. |
 
 ## `core/topo-geom/src`
