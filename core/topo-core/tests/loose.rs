@@ -82,7 +82,7 @@ fn problem(size: f64, between: Between) -> Problem {
         problem.springs = vec![0.0; problem.load.len()];
     }
     if matches!(between, Between::WeighingBar | Between::HeldWeighingBar) {
-        problem.body_force = [1e-3, 0.0, 0.0];
+        problem.body_force = vec![[1e-3, 0.0, 0.0]];
     }
     let bar = match between {
         Between::Nothing => 0..0,

@@ -11,6 +11,8 @@ pub struct Densities<'a> {
     /// Derivative of the physical with respect to the filtered density
     pub slope: &'a [f64],
     pub weight: Option<&'a Weight>,
+    /// The number of the one that moves it
+    pub load: usize,
 }
 
 /// Start vectors of the equations for one value
@@ -44,11 +46,12 @@ impl Adjoint {
             physical,
             slope,
             weight,
+            load,
         } = *densities;
         let iterations = on.solve(cx, pull, &mut self.displacement)?;
         on.add_energy(cx, -1.0, u, &self.displacement, &mut change)?;
         if let Some(weight) = weight {
-            weight.add_change(cx.pool, 1.0, physical, &self.displacement, &mut change);
+            weight.add_change(cx.pool, load, 1.0, physical, &self.displacement, &mut change);
         }
         let mut back = try_vec(0.0, change.len())?;
         multiply(cx, &change, slope, &mut back);

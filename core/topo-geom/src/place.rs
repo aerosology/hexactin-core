@@ -23,7 +23,7 @@ pub(crate) mod zone;
 use crate::Surface;
 use crate::memory::{CHUNK, make_room, room_for};
 use crate::scan::bad;
-use crate::vector::{Vec3, add, cross, length, sub};
+use crate::vector::{Vec3, cross, length, sub};
 use acts::On;
 pub(crate) use acts::Solved;
 pub use acts::{Acts, Effect};
@@ -110,7 +110,7 @@ pub enum FaceCondition {
     /// The cells of the part with their center in the body, wherever it lies. The last zone on a cell counts.
     ZoneIn { body: Body, zone: Zone },
     /// A force per volume of solid material on the whole part: its density times an acceleration, its weight above all.
-    /// Several add up, and with several loads it acts together with each. Refused on a body that is not held along x, y
+    /// Several add up, and with several loads it acts together with each, unless one of them names it. Refused on a body that is not held along x, y
     /// and z; crumbs as with [`FaceCondition::Force`] weigh nothing.
     BodyForce { force: [f64; 3] },
     /// Any other on triangles, on what lies in the spot only. Refused if it has nothing of the triangles. A bolt takes a
@@ -340,7 +340,7 @@ pub fn place(
                     add_contacts(&mut problem, springs, head.push)?;
                 }
             }
-            FaceCondition::BodyForce { force } => problem.body_force = add(problem.body_force, *force),
+            FaceCondition::BodyForce { force } => acts.weigh(n, &mut problem, *force),
             // They need to know what is held.
             FaceCondition::Force { .. } | FaceCondition::Output { .. } => {}
             FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
@@ -396,8 +396,12 @@ pub fn place(
         symmetry.join_zones(grid, &mut problem.zones)?;
     }
     add_loads(&spread, &conditions, &shape, &mut problem, &mut acts, cx)?;
-    if problem.body_force != [0.0; 3] {
-        problem.weightless = Groups::new(grid, &inside, &problem, cx)?.weightless(&inside)?;
+    if acts.weighs() {
+        match Groups::new(grid, &inside, &problem, cx)?.weightless(&inside) {
+            Ok(cells) => problem.weightless = cells,
+            Err(JobError::BadInput(message)) => acts.refuse_loose(&problem, message)?,
+            Err(other) => return Err(other),
+        }
     }
     if grid.cells[2] == 1 && problem.contacts.is_empty() && is_held_along_z(&shape, &conditions) {
         problem

@@ -181,6 +181,7 @@ fn alike(one: &Effect, other: &Effect) {
             near(*a, *b, 100.0);
             near(*m, *n, 2000.0);
         }
+        (Effect::None, Effect::None) => {}
         _ => panic!("{one:?} {other:?}"),
     }
 }
@@ -233,6 +234,50 @@ fn each_load_of_a_part_is_what_it_would_be_alone() {
     }
 }
 
+fn weight(force: Vec3) -> FaceCondition {
+    FaceCondition::BodyForce { force }
+}
+
+/// One in no load acts with every load.
+#[test]
+fn a_body_force_acts_in_the_loads_that_name_it() {
+    let size = [12.0, 4.0, 5.0];
+    let beam = || open("", &text(&cuboid([0.0; 3], size, 2))).unwrap();
+    let mesh = || {
+        let at = |p: Vec3| [0, 1, 2].map(|d| p[d] * size[d]);
+        open("", &bricks([12, 4, 4], Cut::Hexahedra, false, at)).unwrap()
+    };
+    for part in [&beam as &dyn Fn() -> Part, &mesh] {
+        let surface = part().surface;
+        let held = FaceCondition::Fixed {
+            triangles: on(&surface, 0, 0.0),
+            components: [true; 3],
+        };
+        let pull = force(on(&surface, 0, 12.0), DOWN);
+        let [own, other, common] = [[0.0, 0.2, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, -0.1]].map(weight);
+        let all = vec![pull.clone(), own.clone(), held.clone(), other.clone(), common.clone()];
+        let together = vec![vec![0, 1], vec![3], vec![0]];
+        let found = outcome(part(), all.clone(), together, &[], vec![]).unwrap();
+        let alone = [
+            vec![pull.clone(), own, held.clone(), common.clone()],
+            vec![held.clone(), other, common.clone()],
+            vec![pull, held, common],
+        ];
+        for (n, conditions) in alone.into_iter().enumerate() {
+            let expected = outcome(part(), conditions, vec![], &[], vec![]).unwrap();
+            close(found.compliances[n], expected.compliances[0], 1e-9);
+            let displacements = [&found.shown[n], &expected.shown[0]].map(|(u, _)| u.as_flattened());
+            let largest = displacements[1].iter().fold(0.0, |most: f32, u| most.max(u.abs()));
+            let mut pairs = displacements[0].iter().zip(displacements[1]);
+            assert!(pairs.all(|(a, b)| (a - b).abs() < 1e-5 * largest));
+        }
+        // All in one load act as they do without any.
+        let one = outcome(part(), all.clone(), vec![vec![0, 1, 3, 4]], &[], vec![]).unwrap();
+        let usual = outcome(part(), all, vec![], &[], vec![]).unwrap();
+        close(one.compliances[0], usual.compliances[0], 1e-9);
+    }
+}
+
 #[test]
 fn loads_that_cannot_be_meant_are_named() {
     let refusal = |together: Vec<Vec<usize>>, more: Vec<FaceCondition>, aim: Option<Aim>| {
@@ -264,6 +309,12 @@ fn loads_that_cannot_be_meant_are_named() {
     says(vec![vec![1], vec![7]], "load 2: condition 8 is no force");
     says(vec![vec![1, 2], vec![]], "load 2: there is no load");
     says(vec![vec![1], vec![1]], "condition 3 (force) belongs to no load");
+    let with_weight = |together: Vec<Vec<usize>>, force: Vec3| refusal(together, vec![weight(force)], None);
+    assert_eq!(with_weight(vec![vec![1, 2], vec![3]], DOWN), "");
+    assert!(
+        with_weight(vec![vec![1, 2], vec![3]], [0.0; 3]).contains("load 2: condition 4 is no force, or one of zero")
+    );
+    assert!(with_weight(vec![vec![1, 2, 3], vec![]], DOWN).contains("load 2: there is no load"));
     let two = || vec![vec![1], vec![2]];
     assert!(refusal(two(), vec![], Some(Aim::Any)).contains("uncertain direction"));
     let output = FaceCondition::Output {
@@ -299,8 +350,9 @@ fn a_symmetry_has_to_hold_for_every_load() {
 
 const ALONG: Vec3 = [80.0, 0.0, 0.0];
 
-/// Fixed at one end and pulled at the other one, with springs on the sides, and the three loads apart
-fn pulled(surface: &Surface, length: f64) -> (Vec<FaceCondition>, Vec<Vec<usize>>) {
+/// Fixed at one end and pulled at the other one, with springs on the sides, and the three loads apart. If it `weighs`, each has a
+/// body force along its own.
+fn pulled(surface: &Surface, length: f64, weighs: bool) -> (Vec<FaceCondition>, Vec<Vec<usize>>) {
     let spring = FaceCondition::Spring {
         triangles: where_all(surface, |p| p[1] < 1e-6 || p[1] > 4.0 - 1e-6),
         stiffness: [20.0, 50.0, 30.0],
@@ -313,7 +365,11 @@ fn pulled(surface: &Surface, length: f64) -> (Vec<FaceCondition>, Vec<Vec<usize>
     let end = on(surface, 0, length);
     let mut conditions = vec![fixed, spring];
     conditions.extend([DOWN, ASIDE, ALONG].map(|pull| force(end.clone(), pull)));
-    (conditions, vec![vec![2], vec![3], vec![4], vec![4, 2]])
+    if !weighs {
+        return (conditions, vec![vec![2], vec![3], vec![4], vec![4, 2]]);
+    }
+    conditions.extend([DOWN, ASIDE, ALONG].map(|pull| weight(pull.map(|f| 0.005 * f))));
+    (conditions, vec![vec![2, 5], vec![3, 6], vec![4, 7], vec![4, 2, 5]])
 }
 
 #[test]
@@ -325,8 +381,13 @@ fn a_share_shows_the_same_where_each_load_has_a_mirroring_of_its_own() {
         open("", &bricks([12, 4, 4], Cut::Hexahedra, false, at)).unwrap()
     };
     let (y, z) = (Turn::mirror(1), Turn::mirror(2));
-    for part in [&beam as &dyn Fn() -> Part, &mesh] {
-        let (conditions, together) = pulled(&part().surface, 12.0);
+    for (part, weighs) in [
+        (&beam as &dyn Fn() -> Part, false),
+        (&beam, true),
+        (&mesh, false),
+        (&mesh, true),
+    ] {
+        let (conditions, together) = pulled(&part().surface, 12.0, weighs);
         // The last load is reversed and kept at once across z.
         for (count, chosen) in [(4, vec![y]), (3, vec![z]), (3, vec![y, z])] {
             let together = together[..count].to_vec();
@@ -346,7 +407,7 @@ fn a_share_shows_the_same_where_each_load_has_a_mirroring_of_its_own() {
         }
     }
     // Together with the others, the load that fits no mirroring leaves the whole.
-    let (conditions, together) = pulled(&beam().surface, 12.0);
+    let (conditions, together) = pulled(&beam().surface, 12.0, false);
     let whole = outcome(beam(), conditions, together, &[z], vec![z]).unwrap();
     assert_eq!(whole.computed, 12 * 4 * 6);
 }
@@ -354,7 +415,7 @@ fn a_share_shows_the_same_where_each_load_has_a_mirroring_of_its_own() {
 #[test]
 fn a_mirroring_may_differ_between_the_loads_but_not_within_one() {
     let surface = open("", &text(&cuboid([0.0; 3], [12.0, 4.0, 5.0], 2))).unwrap().surface;
-    let (held, end) = (pulled(&surface, 12.0).0[..2].to_vec(), on(&surface, 0, 12.0));
+    let (held, end) = (pulled(&surface, 12.0, false).0[..2].to_vec(), on(&surface, 0, 12.0));
     // Each load with its forces, and a weight
     let found = |loads: &[&[Vec3]], weight: Vec3| {
         let (mut all, mut together) = (held.clone(), vec![]);
@@ -379,6 +440,19 @@ fn a_mirroring_may_differ_between_the_loads_but_not_within_one() {
     assert_eq!(found(&[&[DOWN], &[ALONG]], down), [ByPart, ByAll, ByPart]);
     assert_eq!(found(&[&[DOWN], &[ALONG]], none), [ByPart, ByAll, ByEach]);
 
+    // Each has its own one.
+    let apart = |weights: [Vec3; 3]| {
+        let mut all = held.clone();
+        all.extend([DOWN, ASIDE, ALONG].map(|pull| force(end.clone(), pull)));
+        all.extend(weights.map(weight));
+        let together = [vec![2, 5], vec![3, 6], vec![4, 7]];
+        with(|cx| symmetries(&surface, &all, &together, cx)).unwrap()[..3].to_vec()
+    };
+    let aside = [0.0, 1.0, 0.0];
+    assert_eq!(apart([down, aside, [1.0, 0.0, 0.0]]), [ByPart, ByEach, ByEach]);
+    assert_eq!(apart([down, aside, down]), [ByPart, ByEach, ByPart]);
+    assert_eq!(apart([aside, down, down]), [ByPart, ByPart, ByPart]);
+
     // What a bolt holds differs between a load and its opposite.
     let plate = open("", &text(&tile(10.0, 4.0, 6.0))).unwrap().surface;
     let bolt = FaceCondition::Bolt {
@@ -390,4 +464,45 @@ fn a_mirroring_may_differ_between_the_loads_but_not_within_one() {
     let all = [bolt, force(end.clone(), DOWN), force(end, ASIDE)];
     let found = with(|cx| symmetries(&plate, &all, &[vec![1], vec![2]], cx)).unwrap();
     assert_eq!(found[1], ByPart);
+}
+
+/// A body that nothing holds matters only where a load has a body force in the end.
+#[test]
+fn body_forces_that_cancel_each_other_are_none() {
+    let size = [12.0, 4.0, 4.0];
+    let boxes = || {
+        open(
+            "",
+            &text(&[cuboid([0.0; 3], size, 2), cuboid([0.0, 8.0, 0.0], size, 2)].concat()),
+        )
+        .unwrap()
+    };
+    let mesh = || {
+        // The cells in the middle are left out.
+        let at = |p: Vec3| [0, 1, 2].map(|d| p[d] * [12.0, 12.0, 4.0][d]);
+        let whole = String::from_utf8(bricks([12, 3, 2], Cut::Hexahedra, false, at)).unwrap();
+        let (points, cells) = whole.split_once("CELLS 72 648\n").unwrap();
+        let own = |(n, line)| (n / 12 % 3 != 1).then_some(line);
+        let cells: Vec<&str> = cells.lines().take(72).enumerate().filter_map(own).collect();
+        let kinds = "12\n".repeat(48);
+        let text = format!("{points}CELLS 48 432\n{}\nCELL_TYPES 48\n{kinds}", cells.join("\n"));
+        open("", text.as_bytes()).unwrap()
+    };
+    for part in [&boxes as &dyn Fn() -> Part, &mesh] {
+        let surface = part().surface;
+        let first = |x: f64| where_all(&surface, |p| (p[0] - x).abs() < 1e-6 && p[1] < 5.0);
+        let held = FaceCondition::Fixed {
+            triangles: first(0.0),
+            components: [true; 3],
+        };
+        let pull = force(first(12.0), DOWN);
+        let bare = effects(part(), vec![held.clone(), pull.clone()], vec![]).unwrap().1;
+        let all = [vec![held, pull], [0.1, -0.1].map(|f| weight([0.0, 0.0, f])).to_vec()].concat();
+        close(effects(part(), all.clone(), vec![]).unwrap().1[0], bare[0], 1e-9);
+        let refused = effects(part(), all, vec![vec![1, 2], vec![1, 3]])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(refused.contains("has weight, but nothing holds it"), "{refused}");
+    }
 }

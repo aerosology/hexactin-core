@@ -73,6 +73,11 @@ fn beam(cells: [usize; 3], size: f64, forces: &[Vec3]) -> Part {
     }
 }
 
+/// Gives each load a body force along its own force, in a unit of length this much smaller.
+fn weigh(part: &mut Part, forces: &[Vec3], unit: f64) {
+    part.problem.body_force = forces.iter().map(|f| f.map(|f| 0.005 * f / unit.powi(3))).collect();
+}
+
 fn mesh_of(grid: &Grid) -> Mesh {
     let count = grid.cells.map(|n| n + 1);
     let mut mesh = Mesh::default();
@@ -120,12 +125,13 @@ struct Share {
 /// What the mirroring along an axis makes of each load
 fn kinds(part: &Part, axis: usize) -> Vec<Loads> {
     let size = 3 * part.grid.node_count();
-    let of = |load: &[f64]| {
+    let of = |(n, load): (usize, &[f64])| {
         let mut alone = unloaded(&part.grid);
         alone.load = load.to_vec();
+        alone.body_force = part.problem.body_force.get(n).copied().into_iter().collect();
         Turn::mirror(axis).loads(&part.grid, &alone).unwrap()
     };
-    part.problem.load.chunks_exact(size).map(of).collect()
+    part.problem.load.chunks_exact(size).enumerate().map(of).collect()
 }
 
 fn share(part: &Part, on: On, axes: &[usize], parameters: Parameters) -> Share {
@@ -322,6 +328,23 @@ fn springs_and_a_cut_part_agree_as_well() {
     compare(&part, On::Cubes, &[1, 2]);
 }
 
+#[test]
+fn a_body_force_of_each_load_agrees_as_well() {
+    let mut part = beam([10, 4, 6], 1.0, &FORCES);
+    weigh(&mut part, &FORCES, 1.0);
+    // The last one is nothing but a body force.
+    let nodes = part.grid.node_count();
+    part.problem.load[6 * nodes..].fill(0.0);
+    for on in [On::Cubes, On::Mesh] {
+        for axes in [&[1][..], &[2], &[1, 2]] {
+            compare(&part, on, axes);
+        }
+    }
+    let mut layer = beam([14, 6, 1], 1.0, &FORCES);
+    weigh(&mut layer, &FORCES, 1.0);
+    compare(&layer, On::Cubes, &[1]);
+}
+
 /// A single layer has a direct solver of its own.
 #[test]
 fn a_single_layer_agrees_as_well() {
@@ -403,7 +426,8 @@ fn units_only_scale_the_result() {
     for on in [On::Cubes, On::Mesh] {
         let of = |unit: f64, force: f64| {
             let forces: Vec<Vec3> = FORCES.iter().map(|f| f.map(|f| force * f)).collect();
-            let part = beam([10, 4, 6], unit, &forces);
+            let mut part = beam([10, 4, 6], unit, &forces);
+            weigh(&mut part, &forces, unit);
             let parameters = Parameters {
                 filter_radius: 1.2 * unit,
                 ..PARAMETERS
@@ -428,7 +452,8 @@ fn units_only_scale_the_result() {
 fn smaller_cells_change_little() {
     for on in [On::Cubes, On::Mesh] {
         let of = |n: usize| {
-            let part = beam([8 * n, 4 * n, 4 * n], 1.0 / n as f64, &FORCES);
+            let mut part = beam([8 * n, 4 * n, 4 * n], 1.0 / n as f64, &FORCES);
+            weigh(&mut part, &FORCES, 1.0);
             let mut job = share(&part, on, &[1, 2], PARAMETERS).job;
             let design = vec![1.0; job.zones().len()];
             let all = with(4, |cx| job.evaluate(cx, design, 1.0, Stress::Nothing)).unwrap();

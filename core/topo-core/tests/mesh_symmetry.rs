@@ -231,10 +231,10 @@ fn a_share_agrees_with_the_whole_where_each_load_has_mirrorings_of_its_own() {
 fn a_share_with_weight_agrees_with_the_whole() {
     let mesh = ring(1.0);
     let mut ovals = problem(&mesh, 1.0, oval);
-    ovals.body_force = [0.0, 0.03, -0.05];
+    ovals.body_force = vec![[0.0, 0.03, -0.05]];
     compare(&mesh, &ovals, PARAMETERS, &[image(Turn::mirror(0), Loads::Kept)], 2);
     let mut twisted = problem(&mesh, 1.0, twist);
-    twisted.body_force = [0.04, -0.04, 0.0];
+    twisted.body_force = vec![[0.04, -0.04, 0.0]];
     compare(&mesh, &twisted, PARAMETERS, &[image(diagonal(), Loads::Reversed)], 2);
 }
 

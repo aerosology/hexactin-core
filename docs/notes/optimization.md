@@ -93,7 +93,8 @@ $`12^4`$. The analysis of the solid part at the end of a run uses the nominal di
 ## Body forces
 
 The method is described under [Body forces](../architecture/optimization.md#body-forces). The body force (`Problem::body_force`, `opt/weight.rs`)
-is added to every load immediately before each solution. `Problem::load` therefore contains only the forces on faces. For a part from
+is added to the loads immediately before each solution. There is one for all loads or one for each (`of_load`); `Weight` keeps the volume that
+weighs at each node once and multiplies it with the force of the load. `Problem::load` therefore contains only the forces on faces. For a part from
 `place_density`, `Optimization::load` returns both.
 
 **Choice of the interpolation.** Several interpolations of the weight were compared for a deck fixed at both ends (192 × 96 cells, 160
