@@ -3,6 +3,7 @@
  * else passes between them. Arrays are moved, not copied, wherever the sender does not need them any more; no memory is shared.
  * README.md describes the order of the messages.
  */
+import type { CasesOfPart, FindBucklingResult, FindBucklingSpec, FindFrequenciesResult, FindFrequenciesSpec, SearchProgress } from './cases';
 
 /** Rises with every change that a page or a core written for the number before would not understand: not before version 2.0 of the core. */
 export const INTERFACE = 3;
@@ -248,11 +249,12 @@ export interface DesignState {
   readonly beta: number;
   /** Whether the part pushes on heads and nuts of bolts, 1 or 0 for each piece. Found anew when empty. */
   readonly contact?: Uint8Array;
-  /** What the optimizer of a mechanism, with `maxDisplacement`, `maxStress` or a `body-force` remembers, four values per cell. */
+  /** What the optimizer of a mechanism, with `maxDisplacement`, `maxStress` or a `body-force` remembers, four values per cell; with `cases` or `vibration` another number of them. */
   readonly asymptotes?: Float64Array;
   /**
    * With `maxDisplacement`: how many times as far as the design the finished part is taken to move. With `maxStress`: how many times the mean
-   * stress of the design its highest one is taken to be. 1 when left out.
+   * stress of the design its highest one is taken to be. With `leastFrequency`: how many times 1 / frequency² of the design that of the finished
+   * part is taken to be. 1 when left out.
    */
   readonly finished?: number;
 }
@@ -392,7 +394,7 @@ export type FaceCondition =
  *
  * No unit is assumed: force, material and stiffness have to fit the length of the surface.
  */
-export interface OptimizePartSpec {
+export interface OptimizePartSpec extends CasesOfPart {
   readonly kind: 'optimize-part';
   /** This job may run on another engine than the one with the open part. */
   readonly surface: Surface;
@@ -422,7 +424,7 @@ export type HalfPart = readonly ['kept' | 'reversed' | null, 'kept' | 'reversed'
  * Places a part for an optimizer that is not in the core: `evaluate` then says what a design does under each of the loads. The engine
  * keeps it until the next one or the next optimization, a cancel, an error or a crash. What the fields mean is as in `optimize-part`.
  */
-export interface AnalyzePartSpec extends Omit<OptimizePartSpec, 'kind' | 'continuation' | 'parameters' | 'from'> {
+export interface AnalyzePartSpec extends Omit<OptimizePartSpec, 'kind' | 'continuation' | 'parameters' | 'from' | keyof CasesOfPart> {
   readonly kind: 'analyze-part';
   /**
    * Each load is the forces with these numbers, counted from 0 in `conditions`, and is solved for itself; what a bolt touches may differ
@@ -627,6 +629,8 @@ export interface Iteration {
   readonly displacement?: number;
   /** With `maxStress`: the highest stress where it counts. Before β has reached 8 that of the design, so only an estimate. As for `displacement`. */
   readonly stress?: number;
+  /** With `vibration`: the slowest natural frequency of the design. */
+  readonly frequency?: number;
   readonly volume: number;
   readonly change: number;
   readonly beta: number;
@@ -693,6 +697,10 @@ export interface OptimizeResult {
   readonly meshDensity?: Float32Array;
   /** `not-carried`: the solid part is in pieces, or a load acts beside it. `not-converged`: the solver gave up, so nobody knows whether it carries the load. */
   readonly deformation: Deformation | 'not-carried' | 'not-converged' | 'no-memory';
+  /** With `cases`: of each, in their order; `deformation` is then that of the first. */
+  readonly deformations?: readonly OptimizeResult['deformation'][];
+  /** With `vibration`: the slowest natural frequency of the finished part; null where a mass is no longer joined to a support, or nothing of the part is left. */
+  readonly frequency?: number | null;
   readonly state: DesignState;
 }
 
@@ -910,6 +918,8 @@ export interface Jobs {
   readonly 'place-density': { readonly spec: PlaceDensitySpec; readonly progress: never; readonly result: PlaceDensityResult };
   readonly displace: { readonly spec: DisplaceSpec; readonly progress: never; readonly result: DisplaceResult };
   readonly differentiate: { readonly spec: DifferentiateSpec; readonly progress: never; readonly result: DifferentiateResult };
+  readonly 'find-frequencies': { readonly spec: FindFrequenciesSpec; readonly progress: SearchProgress; readonly result: FindFrequenciesResult };
+  readonly 'find-buckling': { readonly spec: FindBucklingSpec; readonly progress: SearchProgress; readonly result: FindBucklingResult };
   readonly resume: { readonly spec: ResumeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
 }
 export type JobKind = keyof Jobs;

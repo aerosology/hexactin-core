@@ -10,9 +10,11 @@ the loads with little material.
 - **Input:** STL and mesh files, in the browser also STEP
 - **Loads and supports on faces:** fixed supports, forces, springs, loose bolts, solid and void zones, forces of uncertain
   direction, weight and other accelerations
-- **Objectives:** stiffest part, lightest part with limited displacement or stress, compliant mechanism
+- **Objectives:** stiffest part, lightest part with limited displacement or stress, compliant mechanism; in the browser also several load cases
+  that act apart, and the natural frequency
+- **Analysis of the finished part:** stress and deformation, in the browser also natural frequencies and buckling
 - **Discretization:** grids of cubes with cells cut at the surface, body-fitted meshes, or the user's own mesh
-- **Reproducibility:** the same result bit for bit on every computer and with any number of threads
+- **Reproducibility:** the same result bit for bit on every computer and with any number of threads, with one [exception](docs/ARCHITECTURE.md)
 
 In the browser the graphics card (WebGPU) can be used as an experimental option. Its results are equally accurate, but not identical bit for bit.
 
