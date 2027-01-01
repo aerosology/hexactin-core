@@ -182,3 +182,37 @@ fn what_cannot_be_meant_is_named() {
         assert!(refusal(within(Body::Cone { from, to, radii })).contains("needs a place and a size"));
     }
 }
+
+/// Lines along z through the centers run along the edges between the triangles of the plates, which are not the same ones above and below.
+#[test]
+fn a_gap_between_plates_stays_whatever_way_their_edges_run() {
+    let plate = |low: f64, [long, wide]: [f64; 2]| {
+        let corner = |x: f64, y: f64, z: f64| [0.5 + x * long, 0.5 + y * wide, z];
+        let mut all = cuboid([0.5, 0.5, low], [long, wide, 5.0], 1);
+        all.retain(|t| t.iter().any(|p| p[2] != t[0][2]));
+        let [a, b, c, d] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let level = |z: f64, corners: [[f64; 2]; 3]| corners.map(|[x, y]| corner(x, y, z));
+        all.extend([level(low + 5.0, [a, b, c]), level(low + 5.0, [a, c, d])]);
+        all.extend([level(low, [b, a, d]), level(low, [b, d, c])]);
+        all
+    };
+    for (sides, cell) in [
+        ([100.0, 35.0], 1.0),
+        ([60.0, 21.0], 1.0),
+        ([35.0, 100.0], 1.0),
+        ([40.0, 40.0], 1.0),
+        ([100.0, 35.0], 0.5),
+    ] {
+        let block = surface(&cuboid([0.0; 3], [sides[0] + 1.0, sides[1] + 1.0, 20.0], 1));
+        let both = [plate(0.0, sides), plate(15.0, sides)].concat();
+        let (grid, empty) = emptied(&block, cell, inside(&both));
+        let [nx, ny, nz] = grid.cells;
+        for (n, is_empty) in empty.iter().enumerate() {
+            let center = [n % nx, n / nx % ny, n / nx / ny].map(|i| (i as f64 + 0.5) * cell);
+            let is_level = center[2] < 5.0 || center[2] > 15.0;
+            let is_within = (0..2).all(|d| center[d] > 0.5 - 1e-9 && center[d] < 0.5 + sides[d] + 1e-9);
+            assert_eq!(*is_empty, is_level && is_within, "{sides:?}, {cell}: {center:?}");
+        }
+        assert_eq!(empty.len(), nx * ny * nz);
+    }
+}

@@ -72,7 +72,7 @@ impl Enclosed {
         if clear {
             return if line.is_empty() { vec![] } else { vec![Line::new(line)] };
         }
-        // One in each quarter, and askew, so that they do not run along the same edge again.
+        // One in each quarter, and askew, so that they rarely run along the same edge again.
         let beside = |way: f64| way * self.slack;
         let around = [(2.0, 0.7), (-0.7, 2.0), (-2.0, -0.7), (0.7, -2.0)];
         around
@@ -126,11 +126,21 @@ impl Line {
 
 /// How far the line along z is from the border of the triangle as seen from above, and where it goes through it, if it does.
 fn crossing([a, b, c]: [Vec3; 3], x: f64, y: f64) -> (f64, Option<(f64, i32)>) {
-    // Twice the area between the line and an edge, positive to the left of it
-    let beside = |p: Vec3, q: Vec3| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
-    let [u, v, w] = [beside(b, c), beside(c, a), beside(a, b)];
+    // Twice the area between the line and an edge, positive to the left of it, and whether it is there. Both triangles at an edge
+    // compute it from the same end, so that a line on the edge goes through exactly one of them.
+    let beside = |p: Vec3, q: Vec3| {
+        let from = |p: Vec3, q: Vec3| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+        if p < q {
+            let area = from(p, q);
+            (area, area >= 0.0)
+        } else {
+            let area = -from(q, p);
+            (area, area > 0.0)
+        }
+    };
+    let [(u, left), (v, of_second), (w, of_third)] = [beside(b, c), beside(c, a), beside(a, b)];
+    let is_in = left == of_second && left == of_third;
     let whole = u + v + w;
-    let is_in = (u > 0.0 && v > 0.0 && w > 0.0) || (u < 0.0 && v < 0.0 && w < 0.0);
     let to = |p: Vec3, q: Vec3| {
         let (along, across) = (q[0] - p[0], q[1] - p[1]);
         let square = along * along + across * across;
@@ -144,6 +154,11 @@ fn crossing([a, b, c]: [Vec3; 3], x: f64, y: f64) -> (f64, Option<(f64, i32)>) {
     };
     let off = to(a, b).min(to(b, c)).min(to(c, a));
     // Seen from above, a triangle that faces up runs to the left.
-    let way = if whole > 0.0 { -1 } else { 1 };
-    (off, is_in.then(|| ((u * a[2] + v * b[2] + w * c[2]) / whole, way)))
+    let way = if left { -1 } else { 1 };
+    let height = || {
+        // One that stands upright has no area from above.
+        let (low, high) = (a[2].min(b[2]).min(c[2]), a[2].max(b[2]).max(c[2]));
+        ((u * a[2] + v * b[2] + w * c[2]) / whole).max(low).min(high)
+    };
+    (off, is_in.then(|| (height(), way)))
 }

@@ -89,7 +89,7 @@ The sum of the forces and their moment are thus exact on every mesh. The device 
 force does its work on the rigid motion that fits the displacements of the faces best. Finite element programs call this a distributing coupling.
 A device that in reality stiffens its mounting faces is therefore represented somewhat too flexibly.
 
-For a cantilever with a force on an arm of its own length, the deflection agrees with beam theory within 3 % for 4 cells across its height and within
+For a cantilever with a force on an arm of its own length, the deflection agrees with beam theory within about 3 % for 4 cells across its height and within
 1 % for 8.
 
 ### Plane problems and meshes

@@ -584,7 +584,7 @@ fn add_loads(
         if let FaceCondition::ForceAt { at, .. } = one.condition {
             let arm = sub(*at, acts::center(one, shape));
             // Its moment pushes the faces across the force as well.
-            if length(cross(arm, *load)) > ROUNDING * length(arm) * length(*load) {
+            if length(cross(arm, *load)) > ROUNDING * length(sub(shape.max, shape.min)) * length(*load) {
                 axes = [true; 3];
             }
         }

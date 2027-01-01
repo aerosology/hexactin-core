@@ -677,7 +677,7 @@ export interface Deformation {
 export type Effect =
   /** Of a zone. */
   | { readonly type: 'none' }
-  /** Of a load or an output: the mean displacement of its faces, and all that pulls at them; of an output `force` is its direction. */
+  /** Of a load or an output: the mean displacement of its faces, and all that pulls at them; of an output `force` is its direction. Of a force with `at` its moment is not in it. */
   | { readonly type: 'moved'; readonly center: Vec3; readonly displacement: Vec3; readonly force: Vec3 }
   /** Of a support, spring or bolt: what it does to the part, the moment about `center`. All forces on a part add up to 0. */
   | { readonly type: 'holds'; readonly center: Vec3; readonly force: Vec3; readonly moment: Vec3 };

@@ -33,13 +33,16 @@ impl Shape {
             return bad("the surface has too many triangles");
         }
         if let Some(p) = surface.points.iter().position(|p| !p.iter().all(|x| usable(*x))) {
-            return bad(format!("point {} of the surface is not a place in space", p + 1));
+            return bad(format!(
+                "point {} of the surface of {name} is not a place in space",
+                p + 1
+            ));
         }
         let points = surface.points.len();
         let lost = |t: &[u32; 3]| t.iter().any(|p| *p as usize >= points);
         if let Some(t) = surface.triangles.iter().position(lost) {
             return bad(format!(
-                "triangle {} of the surface has a corner that does not exist",
+                "triangle {} of the surface of {name} has a corner that does not exist",
                 t + 1
             ));
         }
