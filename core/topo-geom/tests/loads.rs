@@ -41,12 +41,14 @@ fn force(triangles: Vec<u32>, force: Vec3) -> FaceCondition {
     }
 }
 
+/// Displacement and stress at each node of the grid
+type Shown = (Vec<[f32; 3]>, Vec<[f32; 1]>);
+
 /// The full part under each load
 struct Outcome {
     effects: Vec<Vec<Effect>>,
     compliances: Vec<f64>,
-    /// Displacement and stress at each node of the grid
-    shown: Vec<(Vec<[f32; 3]>, Vec<[f32; 1]>)>,
+    shown: Vec<Shown>,
     computed: usize,
 }
 
