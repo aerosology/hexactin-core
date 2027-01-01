@@ -166,7 +166,8 @@ The computations.
 | `grid/solid.rs` | `volumes`: what of a grid is solid above a level; `around_bodies`. |
 | `grid/layout.rs` | `Layout`: how values lie in memory, and which blocks of the grid have a place there. |
 | `grid/card.rs` | `Accelerated`: hands the whole box to a graphics card, also where the processor has only some blocks of it. |
-| `grid/tests.rs`, `grid/tests/sparse.rs` | Tests of the grid, and of one with only some blocks against the whole box. |
+| `grid/tests.rs` | Tests of the grid. |
+| `grid/tests/sparse.rs` | The same for a grid that stores only some blocks, against the whole box. |
 | `mesh.rs` | `Free`: a mesh of any cells as a `Discretization`. |
 | `mesh/cells.rs` | The kinds of cells: `Shape`, `Stiffness`, `Bending`. |
 | `mesh/multigrid.rs` | `Multigrid` by smoothed aggregation. |
@@ -199,6 +200,7 @@ Parts, their files and conditions.
 |---|---|
 | `lib.rs` | `OpenFile`, the job that reads a part; `Part`, `Surface`, `Faces`, `Report`. |
 | `run.rs` | `Run`: a part with its conditions, from the grid to the densities; `PartInGrid`, `OnMesh`. |
+| `run/near.rs` | `Around`: small cubes near the material only; how one optimization takes over from another. |
 | `run/refined.rs` | From large cubes to small ones, for mesh continuation. |
 | `recalculate.rs` | `Recalculation`: analyzes a result again, on two meshes along its surface. |
 | `recalculate/bolted.rs` | `Bolted`: finds the holes of a bolt on the mesh of a result. |
