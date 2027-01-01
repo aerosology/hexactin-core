@@ -127,7 +127,7 @@ it('is the same for half of a part that keeps one load and reverses the other', 
 it('gives a load a body force of its own', async () => {
   const { part, grid } = await open(true);
   const { parameters: { penalty, epsilon, filterRadius }, conditions, ...rest } = bracketPart(part, grid, CELL, 1, true);
-  const weights = [[0, 0, -0.01], [0, 0.02, 0]].map((force) => ({ type: 'body-force', force }) as FaceCondition);
+  const weights: FaceCondition[] = [{ type: 'body-force', force: [0, 0, -0.01] }, { type: 'body-force', force: [0, 0.02, 0] }];
   const both = {
     ...rest, kind: 'analyze-part', conditions: [...conditions, ...weights], loads: [[1, 2], [3]], parameters: { penalty, epsilon, filterRadius }, mirrorEach: true,
   } as const;
@@ -135,7 +135,7 @@ it('gives a load a body force of its own', async () => {
   const symmetric = async (loads: number[][]) => (await run({ kind: 'find-symmetry', surface: part.surface, conditions: both.conditions, loads })).found;
   expect(await symmetric(both.loads.map((load) => [...load]))).toEqual([{ symmetry: 'y', loaded: false, each: true }]);
   expect(await symmetric([[1, 2]])).toEqual([{ symmetry: 'y', loaded: false }]);
-  const evaluated = async (change: Partial<typeof both> | { conditions: FaceCondition[]; loads: number[][] }) => {
+  const evaluated = async (change: { conditions?: FaceCondition[]; loads?: number[][] }) => {
     const { zones } = await run<'analyze-part'>({ ...both, ...change });
     return (await run({ kind: 'evaluate', design: new Float64Array(zones.length).fill(0.7), beta: 4 })).loads.map((load) => load.compliance);
   };
