@@ -325,6 +325,23 @@ fn the_solver_copes_with_material_in_a_void() {
     assert!(coarse <= 18 && fine <= 70, "{coarse} {fine}");
 }
 
+/// Small solid bodies in a nearly empty part, as the rings of screws at the start of a run with little material.
+#[test]
+fn the_solver_copes_with_small_bodies_in_little_material() {
+    let near = |x: f64| (x * 3.0).fract() < 0.25;
+    let bodies = |x: [f64; 3]| if x.into_iter().all(near) { 1.0 } else { 0.02 };
+    // 190 with two steps on the first two of the coarser levels only
+    let fine = iterations(48, bodies);
+    assert!(fine <= 120, "{fine}");
+}
+
+#[test]
+fn the_graphics_card_takes_two_steps_on_two_levels_only() {
+    let on = cubes(&grid([64; 3], [1.0; 3]), vec![false; 3 * 65 * 65 * 65], |_| ());
+    let twice: Vec<bool> = on.multigrid.grids().iter().map(|grid| grid.twice).collect();
+    assert_eq!(twice, [false, true, true, false, false]);
+}
+
 #[test]
 fn a_load_on_a_fixed_place_does_nothing() {
     let grid = grid([6, 4, 4], [1.0; 3]);
