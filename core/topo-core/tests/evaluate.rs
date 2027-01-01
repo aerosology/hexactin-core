@@ -293,10 +293,10 @@ fn the_solid_part_moves_with_each_load() {
     assert!(aside[1] > 0.0 && aside[2].abs() < 0.1 * aside[1]);
 }
 
+const PIECES: usize = 24;
+
 /// A block between two plates that only touch it: pushed up it leaves the lower one, pushed down the upper one.
-#[test]
-fn a_contact_holds_against_the_load_that_pushes_on_it() {
-    const PIECES: usize = 24;
+fn between_plates(forces: &[f64]) -> Optimization {
     let grid = grid([6, 4, 4], 1.0);
     let side = |cell: usize, up: bool, stiffness: Vec3| {
         let mut shape = [0.0; 36];
@@ -338,7 +338,12 @@ fn a_contact_holds_against_the_load_that_pushes_on_it() {
         filter_radius: 1.5,
         ..SOLID
     };
-    let new = |forces: &[f64]| start(&grid, block(forces), parameters);
+    start(&grid, block(forces), parameters)
+}
+
+#[test]
+fn a_contact_holds_against_the_load_that_pushes_on_it() {
+    let new = between_plates;
     let (mut up, mut down, mut both) = (new(&[1.0]), new(&[-2.0]), new(&[1.0, -2.0]));
     let mut optimized = new(&[-2.0]);
     for (design, iteration) in run(&mut optimized, 6) {
@@ -359,7 +364,7 @@ fn a_contact_holds_against_the_load_that_pushes_on_it() {
 
     // The full block, placed as a finished one: each load has contacts of its own, whatever force acts then.
     with(4, |cx| both.place_density(cx, vec![1.0; 175], 0.5)).unwrap();
-    let pull = block(&[1.0]).load;
+    let pull = between_plates(&[1.0]).load(0).unwrap().unwrap().into_owned();
     let mut moved = |load: usize, by: f64| {
         let force: Vec<f64> = pull.iter().map(|f| by * f).collect();
         let u = with(4, |cx| both.displace(cx, load, &force, false)).unwrap().unwrap();
@@ -611,4 +616,114 @@ fn a_rough_displacement_needs_a_part_and_a_tolerance() {
     for tolerance in [0.0, 1.0, -0.1, f64::NAN] {
         assert!(refusal(&mut job, tolerance).contains("tolerance"));
     }
+}
+
+/// f·u under a force that is no load of the problem, and Σ gₙ ρₙ, of a design
+fn outside(job: &mut Optimization, design: &[f64], beta: f64, force: &[f64], factors: &[f64]) -> (f64, Vec<f64>, f64) {
+    evaluate(job, design, beta);
+    let u = with(4, |cx| job.displace(cx, 0, force, false)).unwrap().unwrap();
+    let sum = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    (sum(force, &u), u, sum(factors, job.physical()))
+}
+
+#[test]
+fn a_design_moves_under_any_force_and_says_how_that_changes() {
+    // In two units: lengths and forces
+    for (unit, by) in [(1.0, 1.0), (1e-3, 1e3)] {
+        let grid = grid([8, 4, 4], unit);
+        let mut problem = beam(&grid, &[DOWN.map(|f| by * f)]);
+        problem.zones[3] = Zone::Solid;
+        let parameters = Parameters {
+            filter_radius: 1.2 * unit,
+            ..PARAMETERS
+        };
+        let mut job = start(&grid, problem, parameters);
+        let force = beam(&grid, &[ASIDE.map(|f| by * f)]).load;
+        let factors = nodal(&grid, |[x, y, _]| (0.3 * x - y) / unit);
+        let (mut design, beta) = (uneven(128, 0.3), 2.0);
+        let (_, u, _) = outside(&mut job, &design, beta, &force, &factors);
+        let change = |job: &mut Optimization, threads, displacements: &[(f64, Vec<f64>)], factors: &[f64]| {
+            with(threads, |cx| job.differentiate(cx, 0, displacements, factors)).unwrap()
+        };
+        let moved = change(&mut job, 4, &[(-1.0, u.clone())], &vec![0.0; factors.len()]);
+        let dense = change(&mut job, 4, &[], &factors);
+        // Together, in two halves, and after the finished part was looked at
+        with(4, |cx| job.solid(cx, 0.3, 0)).unwrap();
+        let both = change(&mut job, 1, &[(-0.25, u.clone()), (-0.75, u.clone())], &factors);
+        let largest = both.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
+        for ((both, moved), dense) in both.iter().zip(&moved).zip(&dense) {
+            assert!((both - moved - dense).abs() < 1e-9 * largest);
+        }
+        assert_eq!((moved[3], dense[3]), (0.0, 0.0));
+        for cell in [0, 41, 127] {
+            let step = 1e-4;
+            let mut at = |x: f64| {
+                let before = std::mem::replace(&mut design[cell], x);
+                let found = outside(&mut job, &design, beta, &force, &factors);
+                design[cell] = before;
+                (found.0, found.2)
+            };
+            let x = uneven(128, 0.3)[cell];
+            let (less, more) = (at(x - step), at(x + step));
+            close(moved[cell], (more.0 - less.0) / (2.0 * step), 1e-4);
+            close(dense[cell], (more.1 - less.1) / (2.0 * step), 1e-4);
+        }
+    }
+}
+
+#[test]
+fn a_design_moves_roughly_as_well() {
+    let grid = grid([12, 4, 4], 1.0);
+    let mut job = start(&grid, beam(&grid, &[DOWN]), PARAMETERS);
+    evaluate(&mut job, &uneven(192, 0.2), 4.0);
+    assert!(check_rough(&mut job, &beam(&grid, &[ASIDE]).load, 0.1) < 0.2);
+}
+
+#[test]
+fn a_design_under_each_load_has_the_contacts_of_that_load() {
+    let mut job = between_plates(&[1.0, -2.0]);
+    let design = uneven(96, 0.5);
+    for _ in 0..3 {
+        evaluate(&mut job, &design, 1.0);
+    }
+    let compliances = evaluate(&mut job, &design, 1.0).compliances;
+    assert!(job.contact(0) != job.contact(1));
+    for n in [1, 0, 0, 1] {
+        let force = job.load(n).unwrap().unwrap().into_owned();
+        let u = with(4, |cx| job.displace(cx, n, &force, false)).unwrap().unwrap();
+        close(force.iter().zip(&u).map(|(f, u)| f * u).sum(), compliances[n].0, 1e-6);
+        let nothing = vec![0.0; 175];
+        let change = with(4, |cx| job.differentiate(cx, n, &[(-1.0, u)], &nothing)).unwrap();
+        let largest = compliances[n].1.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
+        assert!(farthest(&change, &compliances[n].1) < 1e-5 * largest);
+    }
+}
+
+#[test]
+fn a_design_is_moved_only_after_it_was_evaluated_and_without_symmetry() {
+    let grid = grid([6, 4, 4], 1.0);
+    let mut job = start(&grid, beam(&grid, &[DOWN]), PARAMETERS);
+    let u = beam(&grid, &[DOWN]).load;
+    let refusal = |job: &mut Optimization, number, u: &[f64], factors: usize| {
+        with(1, |cx| {
+            job.differentiate(cx, number, &[(1.0, u.to_vec())], &vec![0.0; factors])
+        })
+        .err()
+        .unwrap()
+        .to_string()
+    };
+    assert!(refusal(&mut job, 0, &u, 175).contains("no design evaluated"));
+    evaluate(&mut job, &[0.5; 96], 1.0);
+    assert!(refusal(&mut job, 1, &u, 175).contains("one of the loads"));
+    assert!(refusal(&mut job, 0, &u[1..], 175).contains("three values"));
+    assert!(refusal(&mut job, 0, &u, 174).contains("one for each density"));
+    placed(&mut job, &[1.0; 175], 0.5);
+    assert!(refusal(&mut job, 0, &u, 175).contains("no design evaluated"));
+
+    let mirror = Turn::mirror(1);
+    let symmetry = Symmetry::new(&[mirror], [false, true, false]);
+    let problem = beam(&grid, &[DOWN]);
+    let mut half = Optimization::on_symmetric_grid(&grid, None, problem, &symmetry, PARAMETERS, None).unwrap();
+    evaluate(&mut half, &[0.5; 48], 1.0);
+    assert!(refusal(&mut half, 0, &u, 175).contains("without symmetry"));
 }

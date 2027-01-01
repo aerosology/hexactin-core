@@ -74,7 +74,8 @@ with the code `bad-input`.
 | Optimize | `optimize-part`, `resume`; `optimize` for a problem that is already discretized |
 | Evaluate and save | `recalculate`, `save-result`, `save-mesh` |
 | Analyze designs for an optimizer of the page | `analyze-part`, `evaluate`, `deform` |
-| Displacements of a finished part under given forces | `analyze-part`, `place-density`, `displace` |
+| Displacements under given forces | `analyze-part`, then `place-density` for a finished part or `evaluate` for a design, `displace` |
+| Derivatives for an optimizer whose goal uses such displacements | `differentiate` |
 | Test the installation | `system-check` |
 
 **State of the core.** Between jobs the core keeps two things: the part opened last, which `group-faces`, `plan-grid` and `fit-mesh` use, and the
@@ -90,6 +91,17 @@ A page can determine the designs itself and use the core only for the analysis:
    iteration.
 3. `deform` returns stress and displacement of the solid part under each load.
 
+**Goals of its own.** An optimizer whose goal is not the compliance can move the design evaluated last with `displace` and any nodal forces. For the
+displacements $`\mathbf u_i`$ of a goal it derives from them, `differentiate` returns the derivative of
+
+```math
+\sum_i w_i\, \mathbf u_i^{\mathsf T} \mathbf K \mathbf u_i + \sum_n g_n\, \bar\rho_n
+```
+
+with respect to the design at fixed $`\mathbf u_i`$, with the weights $`w_i`$ and the factors $`g_n`$ of the densities at the nodes, both chosen by the page.
+This is the explicit part of an adjoint derivative; projection and filter are included. Both need version 1.1.0 and a grid of cubes without
+`symmetry`.
+
 ### Displacements of a finished part
 
 After `analyze-part`, `place-density` takes a finished part instead of a design. It returns the solid share of the cells and the nodal forces of
@@ -103,8 +115,8 @@ the conditions. `displace` then computes the displacements for any given nodal f
 ## Transfer of arrays
 
 Arrays are transferred, not copied. The time for the page is thus independent of their size, but the sender can no longer use them. A page that
-still needs an array has to omit it from the transfer list. `client.ts` transfers the content of a file, the design of `evaluate` and the forces
-of `displace`.
+still needs an array has to omit it from the transfer list. `client.ts` transfers the content of a file, the design of `evaluate`, the forces
+of `displace` and the arrays of `differentiate`.
 
 An optimization reports its progress up to about 20 times per second. A report contains the density only if the page has confirmed the previous
 one with `density-read`; otherwise it contains `null`. A slow page thus receives the newest state and never a queue of outdated ones.

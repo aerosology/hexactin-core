@@ -500,7 +500,11 @@ export interface PlaceDensityResult {
   readonly loads: readonly Float32Array[];
 }
 
-/** What forces at the nodes do to the part of the last `place-density`, instead of those in its conditions; `bad-input` without one. */
+/**
+ * What forces at the nodes do to the part of the last `place-density` or to the design of the last `evaluate`, whichever came later, instead of
+ * those in its conditions; `bad-input` without one. Since version 1.1.0 for a design: of an `analyze-part` without `mesh` and `symmetry`, and
+ * whether the supports hold it is not looked at, as it has material of any density everywhere.
+ */
 export interface DisplaceSpec {
   readonly kind: 'displace';
   /** x, y, z of each node. Each list acts for itself. Moved to the engine: empty afterwards. */
@@ -525,6 +529,30 @@ export interface DisplaceResult {
    * forces themselves where they hardly move the part.
    */
   readonly left?: readonly (Float32Array | null)[];
+}
+
+/**
+ * For an optimizer of the page whose goal depends on displacements under forces of its own: how wᵢ uᵢᵀ K uᵢ + gₙ ρₙ, summed over all displacements uᵢ
+ * and all nodes n, changes with each value of the design evaluated last, while the uᵢ stay as they are. K is the stiffness, ρₙ the `density` that
+ * `evaluate` returned. `bad-input` without an `evaluate` after the last `analyze-part` or `place-density`, and for a `mesh` or a `symmetry`.
+ * Since version 1.1.0.
+ */
+export interface DifferentiateSpec {
+  readonly kind: 'differentiate';
+  /** uᵢ: x, y, z of each node of the grid. Moved to the engine: empty afterwards. */
+  readonly displacements: readonly Float32Array[];
+  /** wᵢ, one for each of them. */
+  readonly weights: readonly number[];
+  /** gₙ, one for each node of the grid. Moved to the engine as well. */
+  readonly byDensity: Float32Array;
+  /** As in `displace`. */
+  readonly load?: number;
+}
+
+export interface DifferentiateResult {
+  readonly kind: 'differentiate';
+  /** With respect to each value of the design, 0 where it is not free. */
+  readonly derivative: Float64Array;
 }
 
 /** The engine keeps it for `resume` until the next one, a cancel, an error or a crash. */
@@ -842,6 +870,7 @@ export interface Jobs {
   readonly deform: { readonly spec: DeformSpec; readonly progress: never; readonly result: DeformResult };
   readonly 'place-density': { readonly spec: PlaceDensitySpec; readonly progress: never; readonly result: PlaceDensityResult };
   readonly displace: { readonly spec: DisplaceSpec; readonly progress: never; readonly result: DisplaceResult };
+  readonly differentiate: { readonly spec: DifferentiateSpec; readonly progress: never; readonly result: DifferentiateResult };
   readonly resume: { readonly spec: ResumeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
 }
 export type JobKind = keyof Jobs;

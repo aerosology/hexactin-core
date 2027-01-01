@@ -471,6 +471,29 @@ impl OptimizationJob {
             .transpose()
     }
 
+    /// As `Optimization::differentiate`, with the `displacements` one after another
+    pub fn differentiate(
+        &mut self,
+        number: usize,
+        weights: &[f64],
+        displacements: &js_sys::Float32Array,
+        by_density: &js_sys::Float32Array,
+    ) -> Result<Float64Array, Failure> {
+        let cx = context(self.id);
+        let each = displacements.length() / weights.len().max(1) as u32;
+        let displacements = weights.iter().zip(0..).map(|(weight, i)| {
+            let own = displacements.subarray(i * each, (i + 1) * each);
+            Ok((*weight, doubled(&own)?))
+        });
+        let displacements: Vec<_> = displacements.collect::<Result<_, Failure>>()?;
+        let by_density = doubled(by_density)?;
+        let found = self
+            .running_mut()?
+            .job_mut()
+            .differentiate(&cx, number, &displacements, &by_density)?;
+        float64(&found)
+    }
+
     pub fn last(&self) -> Option<OptimizationIteration> {
         self.running().ok()?.job().last().map(|i| OptimizationIteration {
             number: i.number,

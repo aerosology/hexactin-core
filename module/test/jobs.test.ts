@@ -341,6 +341,18 @@ describe('a part for an optimizer outside', () => {
     expect(await run(6, { kind: 'displace', forces })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
   });
 
+  it('moves the design evaluated last, and says how that changes with it', async () => {
+    await start({ shared: true });
+    resultOf('analyze-part', await run(1, placed()));
+    resultOf('evaluate', await run(2, { kind: 'evaluate', design, beta: 1 }));
+    expect(resultOf('displace', await run(3, { kind: 'displace', forces: [Float32Array.of(0, 1, 2)], load: 1 })).displacements).toEqual([Float32Array.of(0, 3, 6)]);
+    const displacements = [Float32Array.of(1, 2, 3, 4, 5, 6), Float32Array.of(7, 8, 9, 10, 11, 12)];
+    const question = { kind: 'differentiate', displacements, weights: [0.5, -2], byDensity: Float32Array.of(13, 14), load: 1 } as const;
+    expect(resultOf('differentiate', await run(4, question)).derivative).toEqual(new Float64Array(design.length).fill(7));
+    expect(standIn.given.at(-1)).toEqual(['differentiate', 1, Float64Array.of(0.5, -2), Float32Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Float32Array.of(13, 14)]);
+    expect(await run(5, { ...question, weights: [1] })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
+  });
+
   it('takes half of a finished part, but no design for it', async () => {
     await start({ shared: false });
     resultOf('analyze-part', await run(1, { ...placed(), half: [null, 'reversed', 'kept'] }));

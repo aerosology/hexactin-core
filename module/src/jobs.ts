@@ -326,7 +326,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   let part: OpenPart | null = null;
   let kept: OptimizationJob | null = null;
   /** For `evaluate` and `deform`, with the level of the design evaluated last. Never beside `kept`. */
-  let analysis: { readonly job: OptimizationJob; readonly loads: number; readonly isHalf: boolean; level: number | null } | null = null;
+  let analysis: { readonly job: OptimizationJob; readonly loads: number; readonly isHalf: boolean; readonly onMesh: boolean; level: number | null } | null = null;
   /** For the last optimization, also when that goes on. Each one starts anew, as the best number depends on its size. */
   let choice: ThreadChoice | null = null;
   /** The last iteration on large cells. Small ones may want another number. */
@@ -560,7 +560,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   function analyzePart(id: JobId, spec: JobSpec<'analyze-part'>): RunningJob {
     release();
     const job = createPartOptimization(api, id, spec);
-    analysis = { job, loads: Math.max(1, spec.loads?.length ?? 1), isHalf: spec.half?.some((like) => like !== null) ?? false, level: null };
+    analysis = { job, loads: Math.max(1, spec.loads?.length ?? 1), isHalf: spec.half?.some((like) => like !== null) ?? false, onMesh: spec.mesh !== undefined, level: null };
     if (graphics) job.accelerate(graphics.set, graphics.solve);
     choice = newChoice();
     return {
@@ -630,7 +630,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     return { kind: 'place-density', volumes, filled, loads: Array.from({ length: of.loads }, (_, load) => of.job.load(load)) };
   });
 
-  const displace = (id: JobId, { forces, load = 0, inBalance = false, tolerance }: JobSpec<'displace'>): RunningJob => analyzed(id, ({ job }) => {
+  const displace = (id: JobId, { forces, load = 0, inBalance = false, tolerance }: JobSpec<'displace'>): RunningJob => analyzed(id, ({ job, onMesh }) => {
+    if (onMesh) throw badInput('any forces can only move a part in a grid of cubes, not on a mesh');
     const [number = 0] = whole([load], 'number of the load');
     if (tolerance !== undefined) {
       const all = forces.map((force) => {
@@ -643,6 +644,15 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       return { kind: 'displace', displacements: all.map((of) => of.displacement), left: all.map((of) => of.left) };
     }
     return { kind: 'displace', displacements: forces.map((force) => job.displace(number, force, inBalance) ?? 'not-carried') };
+  });
+
+  const differentiate = (id: JobId, { displacements, weights, byDensity, load = 0 }: JobSpec<'differentiate'>): RunningJob => analyzed(id, ({ job, onMesh }) => {
+    if (onMesh) throw badInput('this derivative is only for a grid of cubes, not for a mesh');
+    if (weights.length !== displacements.length || displacements.some(({ length }) => length !== 3 * byDensity.length)) throw badInput('each displacement needs a weight and three values for each node');
+    const all = new Float32Array(3 * byDensity.length * displacements.length);
+    displacements.forEach((one, i) => { all.set(one, i * one.length); });
+    const [number = 0] = whole([load], 'number of the load');
+    return { kind: 'differentiate', derivative: job.differentiate(number, Float64Array.from(weights), all, byDensity) };
   });
 
   function optimization(job: OptimizationJob): RunningJob {
@@ -749,6 +759,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return placeDensity(id, spec);
       case 'displace':
         return displace(id, spec);
+      case 'differentiate':
+        return differentiate(id, spec);
       case 'resume':
         if (!kept) throw badInput('there is no run to go on with');
         kept.resume(id, spec.maxIterations);

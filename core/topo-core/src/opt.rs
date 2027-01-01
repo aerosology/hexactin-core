@@ -118,6 +118,16 @@ struct Finished {
     weight: Option<Vec<f64>>,
 }
 
+/// Which design [`Optimization::displace`] moves while no finished part is placed
+#[derive(Clone, Copy, PartialEq)]
+enum Evaluated {
+    None,
+    /// That of [`Optimization::physical`]; the load whose contacts the solver has now, if it has the design at all
+    Design {
+        load: Option<usize>,
+    },
+}
+
 /// Void that takes up more than this share of the work of the load stands in for material that is missing.
 const MOST_IN_VOID: f64 = 0.01;
 
@@ -179,6 +189,8 @@ pub struct Optimization {
     /// Until the contact is found.
     search: Option<Search>,
     placed: Option<Finished>,
+    /// Whether the solver still has the design evaluated last, with the contacts of its last load
+    evaluated: Evaluated,
     zones: Vec<Zone>,
     /// As from [`Symmetry::orbits`].
     orbits: Vec<u32>,
@@ -481,6 +493,7 @@ impl Optimization {
             springs,
             search,
             placed: None,
+            evaluated: Evaluated::None,
             zones,
             mechanism,
             lightest,
@@ -586,25 +599,31 @@ impl Optimization {
         }
         let analysis = self.analyze(cx, beta)?;
         self.state.contact = analysis.contact;
-        let finish = |mut derivative: Vec<f64>, factor: f64| -> Result<Vec<f64>, JobError> {
-            if !self.orbits.is_empty() {
-                average(&self.orbits, &mut derivative)?;
-            }
-            for (x, zone) in derivative.iter_mut().zip(&self.zones) {
-                *x = if *zone == Zone::Free { factor * *x } else { 0.0 };
-            }
-            Ok(derivative)
+        // The contacts just found may be others than the solver has.
+        self.evaluated = Evaluated::Design {
+            load: self.state.contact.is_empty().then_some(0),
         };
         let compliances = analysis
             .compliances
             .into_iter()
-            .map(|(compliance, change)| Ok((self.copies * compliance, finish(change, self.copies)?)));
+            .map(|(compliance, change)| Ok((self.copies * compliance, self.of_design(change, self.copies)?)));
         Ok(Evaluation {
             compliances: compliances.collect::<Result<_, JobError>>()?,
             volume: analysis.volume,
-            volume_change: finish(analysis.volume_change, 1.0)?,
+            volume_change: self.of_design(analysis.volume_change, 1.0)?,
             solver_iterations: analysis.solver_iterations,
         })
+    }
+
+    /// A derivative with respect to each cell, as an optimizer outside needs it
+    fn of_design(&self, mut derivative: Vec<f64>, factor: f64) -> Result<Vec<f64>, JobError> {
+        if !self.orbits.is_empty() {
+            average(&self.orbits, &mut derivative)?;
+        }
+        for (x, zone) in derivative.iter_mut().zip(&self.zones) {
+            *x = if *zone == Zone::Free { factor * *x } else { 0.0 };
+        }
+        Ok(derivative)
     }
 
     /// The part as it is saved: solid where [`Optimization::physical`] exceeds `level`, void elsewhere, with the load
@@ -646,6 +665,9 @@ impl Optimization {
 
     fn carry(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Carried>, JobError> {
         self.placed = None;
+        if self.evaluated != Evaluated::None {
+            self.evaluated = Evaluated::Design { load: None };
+        }
         let mut density = try_collect(self.physical.iter().copied())?;
         let size = 3 * density.len();
         let mut is_loaded = try_vec(false, density.len())?;
@@ -732,6 +754,7 @@ impl Optimization {
             ));
         }
         self.placed = None;
+        self.evaluated = Evaluated::None;
         self.physical = density;
         for (rho, share) in self.physical.iter_mut().zip(self.on.volume_shares()) {
             *rho = if *share > 0.0 { *rho } else { 0.0 };
@@ -753,10 +776,10 @@ impl Optimization {
         Ok(volumes)
     }
 
-    /// The displacement of the part from [`Optimization::place_density`] under `force`, three values per node, in place of
-    /// its loads. It is linear in the force: the contacts that hold under the load `number` hold here as well. `None` if the
+    /// The displacement of the part from [`Optimization::place_density`] or of the design from [`Optimization::evaluate`],
+    /// whichever came later, under `force`, three values per node, in place of its loads. It is linear in the force: the contacts that hold under the load `number` hold here as well. `None` if the
     /// supports do not hold the part against it, which nobody asks of a force `in_balance` with itself: however little it moves the part,
-    /// what it does to the void counts for nothing.
+    /// what it does to the void counts for nothing. Nor is it asked of a design, which is still half void.
     pub fn displace(
         &mut self,
         cx: &Context<'_>,
@@ -770,7 +793,7 @@ impl Optimization {
             Err(JobError::NotConverged { .. }) => return Ok(None),
             solved => solved?,
         };
-        if in_balance {
+        if in_balance || self.placed.is_none() {
             return Ok(Some(displacement));
         }
         let work = dot(cx.pool, force, &displacement);
@@ -804,29 +827,96 @@ impl Optimization {
         }
     }
 
-    /// Checks `force` and gives the placed part the contacts of the load `number`.
+    /// The derivative of Σ wᵢ uᵢᵀ K uᵢ + Σ gₙ ρₙ with respect to the density of each cell of the design from
+    /// [`Optimization::evaluate`], at fixed uᵢ: the `displacements` with their weights wᵢ, three values per node each, and
+    /// `by_density` the factors gₙ of the physical densities ρₙ. K has the contacts that hold under the load `number`.
+    pub fn differentiate(
+        &mut self,
+        cx: &Context<'_>,
+        number: usize,
+        displacements: &[(f64, Vec<f64>)],
+        by_density: &[f64],
+    ) -> Result<Vec<f64>, JobError> {
+        self.check_evaluated()?;
+        let nodes = self.physical.len();
+        let fits = |values: &[f64], count: usize| values.len() == count && values.iter().all(|x| x.is_finite());
+        let all_fit = displacements
+            .iter()
+            .all(|(weight, u)| weight.is_finite() && fits(u, 3 * nodes));
+        if !all_fit || !fits(by_density, nodes) || number >= self.loads() {
+            return Err(JobError::BadInput(
+                "a derivative needs three values for each node of a displacement, one for each density, and one of the loads".into(),
+            ));
+        }
+        self.take_up(cx, number)?;
+        let mut change = try_collect(by_density.iter().copied())?;
+        for (weight, u) in displacements {
+            self.on.add_energy(cx, *weight, u, u, &mut change)?;
+        }
+        let (mut back, mut between) = (try_vec(0.0, nodes)?, try_vec(0.0, nodes)?);
+        multiply(cx, &change, &self.slope, &mut back);
+        let mut derivative = try_vec(0.0, self.zones.len())?;
+        self.on.filter_transposed(cx, &back, &mut between, &mut derivative)?;
+        self.of_design(derivative, 1.0)
+    }
+
+    fn check_evaluated(&self) -> Result<(), JobError> {
+        if self.evaluated == Evaluated::None {
+            return Err(JobError::BadInput(
+                "no finished part was placed and no design evaluated".into(),
+            ));
+        }
+        if self.copies != 1.0 || !self.orbits.is_empty() {
+            return Err(JobError::BadInput(
+                "a design can only be moved by any force without symmetry".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks `force` as well.
     fn stand_ready(&mut self, cx: &Context<'_>, number: usize, force: &[f64]) -> Result<(), JobError> {
         let loads = self.loads();
-        let Some(placed) = &mut self.placed else {
-            return Err(JobError::BadInput("no finished part was placed".into()));
-        };
+        if self.placed.is_none() {
+            self.check_evaluated()?;
+        }
         if force.len() != 3 * self.physical.len() || !force.iter().all(|f| f.is_finite()) || number >= loads {
             return Err(JobError::BadInput(
                 "a force needs three values for each node, and one of the loads".into(),
             ));
         }
-        if placed.load != Some(number) {
+        self.take_up(cx, number)
+    }
+
+    /// Gives the solver the placed part or the design with the contacts of the load `number`, unless it has them.
+    fn take_up(&mut self, cx: &Context<'_>, number: usize) -> Result<(), JobError> {
+        let has = match (&self.placed, self.evaluated) {
+            (Some(placed), _) => placed.load,
+            (None, Evaluated::Design { load }) => load,
+            (None, Evaluated::None) => None,
+        };
+        let no_contacts = self.state.contact.is_empty();
+        if has == Some(number) || (has.is_some() && no_contacts) {
+            return Ok(());
+        }
+        if !no_contacts {
+            self.on
+                .set_contact(contact_of(&self.state.contact, self.loads(), number));
+        }
+        if let Some(placed) = &mut self.placed {
             placed.load = None;
-            if !self.state.contact.is_empty() {
-                self.on.set_contact(contact_of(&self.state.contact, loads, number));
-            }
             self.on.set_solid(cx, &self.physical, placed.level)?;
             placed.load = Some(number);
+        } else {
+            self.evaluated = Evaluated::Design { load: None };
+            self.on.set_density(cx, &self.physical)?;
+            self.evaluated = Evaluated::Design { load: Some(number) };
         }
         Ok(())
     }
 
     fn find_physical(&mut self, cx: &Context<'_>, beta: f64) -> Result<(), JobError> {
+        self.evaluated = Evaluated::None;
         self.on.filter(cx, &self.state.design, &mut self.filtered)?;
         if self.physical.is_empty() {
             self.physical = try_vec(0.0, self.filtered.len())?;

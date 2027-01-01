@@ -313,6 +313,12 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       given.push(['displace', load]);
       return force[0] ? undefined : new RoughlyMoved(force.map((f) => 3 * f * (1 - tolerance)), force.map((f) => f * tolerance));
     }
+    differentiate(load: number, weights: Float64Array, displacements: Float32Array, byDensity: Float32Array) {
+      this.running();
+      compute(this.id);
+      given.push(['differentiate', load, weights, displacements, byDensity]);
+      return new Float64Array(this.values.length).fill(7);
+    }
     resume(id: number, limit: number) {
       this.running();
       if (!Number.isInteger(limit)) throw error('bad-input', 'whole number');
