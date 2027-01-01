@@ -63,7 +63,8 @@ pub struct State {
     pub contact: Vec<bool>,
     /// What the update of a [mechanism](Problem::output), with a [limited displacement](Parameters::max_displacement) or
     /// with a [body force](Problem::body_force) keeps, four values per cell: the design before, the one before that, and
-    /// the lower and upper asymptotes. Empty otherwise, and before the first iteration.
+    /// the lower and upper asymptotes. With a body force alone a fifth: the derivative of the compliance at the design before,
+    /// times the number of cells. Empty otherwise, and before the first iteration.
     pub asymptotes: Vec<f64>,
     /// With a [limited displacement](Parameters::max_displacement) how many times as far as the design the finished part
     /// moves, with a [limited stress](Parameters::max_stress) how many times the mean stress of the design its highest one
@@ -863,12 +864,15 @@ fn check_saved(
     let limited = parameters.max_displacement.is_some() || parameters.max_stress.is_some();
     let contacts = problem.contacts.len() * (problem.load.len() / (3 * nodes));
     // By the method of moving asymptotes after its first iteration
-    let kept = |iterations| {
-        if (!problem.output.is_empty() || limited || problem.weighs()) && iterations > 0 {
-            asymptotes::KEPT_ARRAYS * cells
-        } else {
-            0
-        }
+    let is_kept = |iterations, asymptotes: &[f64]| {
+        let arrays = asymptotes.len() / cells;
+        let has_goal = !problem.output.is_empty() || limited;
+        asymptotes.len().is_multiple_of(cells)
+            && if iterations == 0 || !(has_goal || problem.weighs()) {
+                arrays == 0
+            } else {
+                arrays == asymptotes::KEPT_ARRAYS || (!has_goal && arrays == asymptotes::KEPT_IF_FITTED)
+            }
     };
     if let Some(State {
         design,
@@ -879,7 +883,7 @@ fn check_saved(
         finished,
     }) = from
         && (design.len() != cells
-            || asymptotes.len() != kept(*iterations)
+            || !is_kept(*iterations, asymptotes)
             || !asymptotes.iter().all(|x| x.is_finite())
             || !(contact.len() == contacts || contact.is_empty())
             || !design.iter().all(|x| (0.0..=1.0).contains(x))
@@ -959,7 +963,7 @@ impl Job for Optimization {
             }
             largest => largest.as_ref().map(|(largest, _)| largest.value),
         };
-        let change = self.update(cx, number, &mut analysis, apart)?;
+        let change = self.update(cx, number, beta, &mut analysis, apart)?;
         self.state.contact = analysis.contact;
         self.state.iterations = number;
         self.state.beta = beta;

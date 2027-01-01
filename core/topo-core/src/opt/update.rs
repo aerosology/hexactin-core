@@ -1,6 +1,7 @@
 //! One update of the design, by the method that its goal and limits need.
 
 use super::analysis::Analysis;
+use super::asymptotes::Curvature;
 use super::lightest::{Largest, Limit};
 use super::{Optimization, State, asymptotes, criteria};
 use crate::job::{Context, JobError, try_vec};
@@ -25,6 +26,7 @@ impl Optimization {
         &mut self,
         cx: &Context<'_>,
         number: usize,
+        beta: f64,
         analysis: &mut Analysis,
         apart: bool,
     ) -> Result<f64, JobError> {
@@ -42,6 +44,7 @@ impl Optimization {
             ..
         } = analysis;
         let (compliance, compliance_change) = &mut compliances[0];
+        let anew = beta != self.state.beta;
         let State { design, asymptotes, .. } = &mut self.state;
         let scale = |values: &mut [f64], factor: f64| {
             change(cx.pool, [values], |_, [values]| {
@@ -62,6 +65,7 @@ impl Optimization {
                     zones: &self.zones,
                     move_limit,
                     iteration: number,
+                    curvature: Curvature::Least,
                 }
                 .apply(cx.pool, design, asymptotes);
             }
@@ -72,6 +76,7 @@ impl Optimization {
                 zones: &self.zones,
                 move_limit,
                 iteration: number,
+                curvature: Curvature::Least,
             }
             .apply(cx.pool, design, asymptotes);
         }
@@ -86,6 +91,7 @@ impl Optimization {
                 zones: &self.zones,
                 move_limit,
                 iteration: number,
+                curvature: Curvature::Fitted { anew },
             }
             .apply(cx.pool, design, asymptotes);
         }
@@ -111,6 +117,7 @@ impl Optimization {
             zones: &self.zones,
             move_limit,
             iteration: number,
+            curvature: Curvature::Least,
         }
         .apply(cx.pool, design, asymptotes)
     }

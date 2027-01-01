@@ -23,12 +23,22 @@ const FARTHEST: f64 = 1.0;
 const KEPT: f64 = 0.1;
 /// Keeps the approximation of a goal that does not depend on a density convex.
 const CONVEX: f64 = 1e-6;
+/// Curves the approximation on the side where the goal would not, by its derivative.
+const CURVED: f64 = 1e-3;
+/// A density that has moved by less, by the distance between its asymptotes, is at rest: the difference of two derivatives is
+/// then only rounding.
+const MOVED: f64 = 1e-7;
+/// The same as [`CURVED`] for such a density. It leads to a step just large enough to show the curvature again.
+const CURVED_AT_REST: f64 = 1e5;
 /// The largest multiplier, for a goal with the mean derivative 1: from there on a limit is missed, as it must be when
 /// no design within the move limit meets it.
 const DEAREST: f64 = 1000.0;
 
 /// The arrays an update keeps for the next one: the design before, the one before that, and both asymptotes.
 pub const KEPT_ARRAYS: usize = 4;
+/// With [`Curvature::Fitted`] also the derivatives of the goal at the design before, times the number of cells, so that a
+/// finer grid can go on with them.
+pub const KEPT_IF_FITTED: usize = KEPT_ARRAYS + 1;
 
 /// One value per cell in each slice.
 pub struct Update<'a> {
@@ -41,6 +51,17 @@ pub struct Update<'a> {
     pub move_limit: f64,
     /// From 1. The first two start new asymptotes.
     pub iteration: usize,
+    /// Of the approximation of the goal.
+    pub curvature: Curvature,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Curvature {
+    /// Little more than what the asymptotes give.
+    Least,
+    /// The approximation also has the derivatives at the design before, where there is one like that with a minimum
+    /// (Bruyneel and Duysinx, <https://doi.org/10.1007/s00158-004-0484-y>, equation 9). Not if that was `anew` another goal.
+    Fitted { anew: bool },
 }
 
 struct Term {
@@ -90,9 +111,16 @@ impl Update<'_> {
         if kept.is_empty() {
             *kept = try_vec(0.0, KEPT_ARRAYS * len)?;
         }
-        let (designs, asymptotes) = kept.split_at_mut(2 * len);
+        if self.curvature != Curvature::Least && kept.len() < KEPT_IF_FITTED * len {
+            // Versions before 1.6.0 did not save them.
+            let mut more = try_vec(f64::NAN, KEPT_IF_FITTED * len)?;
+            more[..kept.len()].copy_from_slice(kept);
+            *kept = more;
+        }
+        let (designs, others) = kept.split_at_mut(2 * len);
         let (before, earlier) = designs.split_at_mut(len);
-        let (low, high) = asymptotes.split_at_mut(len);
+        let (low, others) = others.split_at_mut(len);
+        let (high, goal_before) = others.split_at_mut(len);
         self.move_asymptotes(pool, design, [before, earlier], [&mut *low, &mut *high]);
 
         // The approximation compares the derivatives with plain numbers. With a mean derivative of 1 for the goal, and
@@ -111,7 +139,17 @@ impl Update<'_> {
             let larger = |a: f64, b: f64| if a > b { a } else { b };
             let smaller = |a: f64, b: f64| if a < b { a } else { b };
             let goal = scale * self.goal[cell];
-            let convex = 0.001 * goal.abs() + CONVEX / (high - low);
+            let fits = self.curvature == Curvature::Fitted { anew: false };
+            let moved = (x - before[cell]).abs() > MOVED * (high - low);
+            let fitted = if fits && moved {
+                through([low, x, high], goal, before[cell], scale / count * goal_before[cell])
+            } else {
+                None
+            };
+            let rests = fits && !moved && x > least && x < most;
+            let curved = if rests { CURVED_AT_REST } else { CURVED };
+            let convex = curved * goal.abs() + CONVEX / (high - low);
+            let [p, q] = fitted.unwrap_or([larger(goal, 0.0) + convex, larger(-goal, 0.0) + convex]);
             let [first, second] = self.limited.map(|d| count * d[cell]);
             Term {
                 x,
@@ -119,8 +157,8 @@ impl Update<'_> {
                 high,
                 from: larger(least, larger(low + KEPT * (x - low), x - step)),
                 to: smaller(most, smaller(high - KEPT * (high - x), x + step)),
-                p: [larger(goal, 0.0) + convex, larger(first, 0.0), larger(second, 0.0)],
-                q: [larger(-goal, 0.0) + convex, larger(-first, 0.0), larger(-second, 0.0)],
+                p: [p, larger(first, 0.0), larger(second, 0.0)],
+                q: [q, larger(-first, 0.0), larger(-second, 0.0)],
             }
         };
         let multipliers = search(self.excess.map(|e| count * e), |multipliers| {
@@ -138,6 +176,13 @@ impl Update<'_> {
                 *new = term(cell).best(multipliers);
             }
         });
+        if !goal_before.is_empty() {
+            change(pool, [goal_before], |piece, [kept]| {
+                for (kept, now) in kept.iter_mut().zip(&self.goal[piece]) {
+                    *kept = count * now;
+                }
+            });
+        }
         Ok(largest(change(
             pool,
             [design, before, earlier],
@@ -176,6 +221,18 @@ impl Update<'_> {
             }
         });
     }
+}
+
+/// The factors of a [`Term`] for the goal that give its derivative at `x` and the one it had at `before`. `None` if the
+/// approximation had no minimum, or if nothing is known about `before`.
+fn through([low, x, high]: [f64; 3], goal: f64, before: f64, goal_before: f64) -> Option<[f64; 2]> {
+    if before <= low || before >= high {
+        return None;
+    }
+    let square = |a: f64| a * a;
+    let (up, down) = (square((high - x) / (high - before)), square((x - low) / (before - low)));
+    let p = (goal_before - goal * down) / (up - down);
+    (p > 0.0 && p > goal && p < f64::INFINITY).then_some([p, p - goal])
 }
 
 /// The multipliers at which both limits are met, or 0 where a limit does not matter, or [`DEAREST`] where it cannot be
@@ -250,7 +307,7 @@ mod tests {
         std::array::from_fn(|i| (WEIGHTS[i] / (1.0 + 2.0 * COSTS[i])).sqrt())
     }
 
-    fn optimized(scale: f64) -> Vec<f64> {
+    fn optimized(scale: f64, curvature: Curvature) -> Vec<f64> {
         let total = |x: &[f64], cost: &[f64]| x.iter().zip(cost).map(|(x, c)| x * c).sum::<f64>();
         let most = [total(&best(), &[1.0; 5]), total(&best(), &COSTS)];
         let (mut design, mut kept) = (vec![0.5; 5], vec![]);
@@ -266,6 +323,7 @@ mod tests {
                 zones: &[Zone::Free; 5],
                 move_limit: 0.1,
                 iteration,
+                curvature,
             }
             .apply(&Pool::new(), &mut design, &mut kept)
             .unwrap();
@@ -275,11 +333,90 @@ mod tests {
 
     #[test]
     fn updates_run_to_the_best_design_whatever_the_size_of_the_goal() {
-        for scale in [1e-12, 1.0, 1e12] {
-            for (x, best) in optimized(scale).iter().zip(best()) {
-                assert!((x - best).abs() < 1e-6, "{scale}: {x} {best}");
+        for curvature in [Curvature::Least, Curvature::Fitted { anew: false }] {
+            for scale in [1e-12, 1.0, 1e12] {
+                for (x, best) in optimized(scale, curvature).iter().zip(best()) {
+                    assert!((x - best).abs() < 1e-6, "{scale}: {x} {best}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_fitted_approximation_has_the_derivatives_of_two_designs() {
+        let [low, x, high] = [0.1, 0.5, 1.3];
+        for (goal, before, goal_before) in [(-2.0, 0.4, -4.0), (1.0, 0.7, 2.5), (-1.0, 0.6, 0.5)] {
+            let [p, q] = through([low, x, high], goal, before, goal_before).unwrap();
+            let derivative = |at: f64| {
+                let (up, down) = ((high - x) / (high - at), (x - low) / (at - low));
+                p * up * up - q * down * down
+            };
+            assert!((derivative(x) - goal).abs() < 1e-12 && (derivative(before) - goal_before).abs() < 1e-12);
+        }
+        // No minimum, an asymptote in between, and nothing known.
+        for (before, goal_before) in [(0.4, -1.0), (0.05, -200.0), (0.4, f64::NAN)] {
+            assert_eq!(through([low, x, high], -2.0, before, goal_before), None);
+        }
+    }
+
+    /// The goal is a parabola each, so nothing but the curvature says how far its best density is.
+    #[test]
+    fn a_fitted_approximation_gets_close_in_fewer_updates_and_stays_there() {
+        let best = [0.31, 0.42, 0.58, 0.66, 0.73];
+        let far = |curvature| {
+            let (mut design, mut kept) = (vec![0.5; 5], vec![]);
+            (1..=60)
+                .map(|iteration| {
+                    let goal: Vec<f64> = design.iter().zip(best).map(|(x, best)| x - best).collect();
+                    Update {
+                        goal: &goal,
+                        limited: [&[1.0; 5], &[0.0; 5]],
+                        excess: [-1.0, -1.0],
+                        zones: &[Zone::Free; 5],
+                        move_limit: 0.1,
+                        iteration,
+                        curvature,
+                    }
+                    .apply(&Pool::new(), &mut design, &mut kept)
+                    .unwrap();
+                    design
+                        .iter()
+                        .zip(best)
+                        .map(|(x, best)| (x - best).abs())
+                        .fold(0.0, f64::max)
+                })
+                .skip(12)
+                .fold(0.0, f64::max)
+        };
+        let [least, fitted] = [Curvature::Least, Curvature::Fitted { anew: false }].map(far);
+        assert!(fitted < 1e-5 && least > 1e-2, "{fitted:e} {least:e}");
+    }
+
+    #[test]
+    fn rounding_is_no_curvature() {
+        // The first density has hardly moved, and its derivative differs in the last digits. Together they say that its goal is
+        // flat below it.
+        let (x, goal) = (0.5, 1e-3);
+        let (before, goal_before) = (x - 1e-12, goal * (1.0 - 4.1e-12));
+        let [p, q] = through([0.0, x, 1.0], goal, before, goal_before).unwrap();
+        assert!(q < 0.1 * p, "{p} {q}");
+        let mut design = [x, 0.9];
+        Update {
+            goal: &[goal, -1.0],
+            limited: [&[0.5; 2], &[0.0; 2]],
+            excess: [-1.0, -1.0],
+            zones: &[Zone::Free; 2],
+            move_limit: 0.1,
+            iteration: 9,
+            curvature: Curvature::Fitted { anew: false },
+        }
+        .apply(
+            &Pool::new(),
+            &mut design,
+            &mut vec![before, 0.8, before, 0.7, 0.0, 0.3, 1.0, 1.3, 2.0 * goal_before, -2.0],
+        )
+        .unwrap();
+        assert!((design[0] - x).abs() < 1e-5 && design[1] > 0.95, "{design:?}");
     }
 
     fn update(start: f64, zone: Zone, excess: [f64; 2]) -> f64 {
@@ -291,6 +428,7 @@ mod tests {
             zones: &[zone; 3],
             move_limit: 0.1,
             iteration: 1,
+            curvature: Curvature::Least,
         }
         .apply(&Pool::new(), &mut design, &mut vec![])
         .unwrap();

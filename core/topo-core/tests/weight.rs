@@ -272,6 +272,37 @@ fn units_threads_and_a_break_change_nothing() {
     }
 }
 
+/// Versions before 1.6.0 saved no derivatives.
+#[test]
+fn a_run_goes_on_without_the_last_derivatives() {
+    let (grid, problem, parameters) = bridge(2, 1.0, 1.0);
+    let start = |from| Optimization::on_grid(&grid, problem.clone(), parameters, from);
+    let mut job = start(None).unwrap();
+    iterate(&mut job, 40).unwrap();
+    let with_arrays = |count: usize| {
+        let mut state = job.state().clone();
+        state.asymptotes.truncate(count * state.design.len());
+        state
+    };
+    let end = |from| iterate(&mut start(Some(from)).unwrap(), 40).unwrap()[39].compliance;
+    close(end(with_arrays(4)), end(with_arrays(5)), 0.01);
+    assert!(start(Some(with_arrays(3))).is_err());
+
+    // Nor are they used when β increases, in iteration 15: before, it was another problem.
+    for (iterations, same) in [(13, false), (14, true)] {
+        let mut job = start(None).unwrap();
+        iterate(&mut job, iterations).unwrap();
+        let [without, with] = [4, 5].map(|count| {
+            let mut state = job.state().clone();
+            state.asymptotes.truncate(count * state.design.len());
+            let mut job = start(Some(state)).unwrap();
+            iterate(&mut job, 1).unwrap();
+            job.state().design.clone()
+        });
+        assert_eq!(without == with, same, "{iterations}");
+    }
+}
+
 #[test]
 fn finer_cells_give_the_same_bridge() {
     let result = |n: usize| {
