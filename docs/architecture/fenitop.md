@@ -78,7 +78,7 @@ These differences affect computing time and memory, but the result only within t
 | Equation systems | Assembled matrix; PETSc solver chosen by the user; in the examples a direct solver in 2D, conjugate gradients with algebraic multigrid in 3D | [Matrix-free with geometric multigrid](solver.md#geometric-multigrid-on-grids) on grids, [algebraic multigrid](solver.md#algebraic-multigrid-on-free-meshes) on free meshes, [direct solution](solver.md#direct-solution-of-plane-problems) of plane problems |
 | Plane problems | Two-dimensional elements | One layer of three-dimensional cells, held in the third direction |
 | Sensitivities | Derived automatically from the weak form | Derived by hand and implemented for each cell type |
-| Subproblem of the moving asymptotes | Primal-dual interior-point method | Search for the two Lagrange multipliers |
+| Subproblem of the moving asymptotes | Primal-dual interior-point method | Search for the Lagrange multipliers, one for each constraint |
 | Parallel execution | Several processes (MPI), also across the nodes of a cluster | Threads on one computer, optionally the graphics card |
 | Reproducibility | Not specified | [Bit-identical](how-it-runs.md#reproducibility) for any number of threads |
 

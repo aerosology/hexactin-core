@@ -348,7 +348,7 @@ fn full(cells: usize) -> State {
         beta: 1.0,
         contact: vec![],
         asymptotes: vec![],
-        finished: 1.0,
+        finished: vec![],
     }
 }
 

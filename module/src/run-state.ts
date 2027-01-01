@@ -5,7 +5,9 @@ type Api = LoadedCore['api'];
 type OptimizationJob = InstanceType<Api['OptimizationJob']>;
 
 export function goOn(api: Api, p: InstanceType<Api['OptimizationParameters']>, { design, iterations, beta, contact, asymptotes, finished, kept }: DesignState): void {
-  p.go_on_from(design, iterations, beta, contact, asymptotes, finished);
+  // Without a limit it is saved as 1, however many loads there are, and with one as long as nobody has looked at a finished part.
+  const isKnown = (p.max_displacement !== undefined || p.max_stress !== undefined) && finished !== undefined && finished !== 1;
+  p.go_on_from(design, iterations, beta, contact, asymptotes, isKnown ? Float64Array.from([finished].flat()) : undefined);
   if (!kept) return;
   const { solverIterations, ...rest } = kept.iteration;
   const iteration = Object.assign(new api.OptimizationIteration(), rest, { solver_iterations: solverIterations });
@@ -17,7 +19,13 @@ export function stateOf(job: OptimizationJob): DesignState {
   const best = job.kept();
   const kept = best && { iteration: iterationOf(best.iteration), density: best.density, contact: best.contact };
   best?.free();
-  return { design: job.design(), iterations: job.iterations(), beta: job.beta(), contact: job.contact(), asymptotes: job.asymptotes(), finished: job.finished(), ...(kept && { kept }) };
+  return { design: job.design(), iterations: job.iterations(), beta: job.beta(), contact: job.contact(), asymptotes: job.asymptotes(), finished: finishedOf(job), ...(kept && { kept }) };
+}
+
+/** As versions before 1.10.0 know it, where one load acts. */
+function finishedOf(job: OptimizationJob): number | number[] {
+  const [first = 1, ...others] = job.finished();
+  return others.length ? [first, ...others] : first;
 }
 
 export function lastIteration(job: OptimizationJob): Iteration | null {

@@ -581,7 +581,7 @@ impl Run {
             beta,
             contact: vec![],
             asymptotes: self.per_cell(&self.job.state().asymptotes)?.into_owned(),
-            finished: self.job.state().finished,
+            finished: self.job.state().finished.clone(),
         };
         let Placed {
             inside,
@@ -721,6 +721,6 @@ fn coarser_state(computed: [usize; 3], state: &State) -> Result<Option<State>, J
         beta: state.beta,
         contact: vec![],
         asymptotes,
-        finished: state.finished,
+        finished: state.finished.clone(),
     }))
 }

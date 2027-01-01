@@ -182,13 +182,140 @@ fn a_saved_run_goes_on_where_it_was() {
             job.state().clone()
         };
         let whole = run(None, 85);
-        assert!(whole.finished != 1.0);
+        assert!(whole.finished[0] != 1.0);
         for at in [5, 80] {
             let rest = run(Some(run(None, at)), 85);
             let far = rest.design.iter().zip(&whole.design).map(|(a, b)| (a - b).abs());
-            let far = far.fold((rest.finished - whole.finished).abs(), f64::max);
+            let far = far.fold((rest.finished[0] - whole.finished[0]).abs(), f64::max);
             assert!(far < 1e-4, "from {at}: {far}");
         }
+    });
+}
+
+/// From β = 8 on the finished part is looked at in every third iteration. In between it is not known to carry the load if it did not before.
+#[test]
+fn a_part_that_has_come_apart_has_no_stress_until_it_is_looked_at_again() {
+    with(2, |cx| {
+        let (grid, problem) = beam(16, 1.0, 1.0);
+        let run = |from, max_iterations| {
+            let parameters = Parameters {
+                beta_interval: 4,
+                max_iterations,
+                max_stress: Some(4.0 * MOST),
+                ..PARAMETERS
+            };
+            let mut job = Optimization::on_grid(&grid, problem.clone(), parameters, from).unwrap();
+            (go(&mut job, cx), job.state().clone())
+        };
+        let (rows, _) = run(None, 60);
+        let formed = || rows.iter().zip(&rows[1..]).filter(|(_, next)| next.beta >= 8.0);
+        for (row, next) in
+            formed().filter(|(row, next)| next.beta == row.beta && next.number % 3 != 0 && next.number < 60)
+        {
+            assert_eq!(row.stress.is_none(), next.stress.is_none(), "{row:?} {next:?}");
+        }
+        // And gets more material, whatever the stress was before.
+        for (row, next) in formed().filter(|(row, next)| next.beta == row.beta && row.stress.is_none()) {
+            assert!(next.volume > 1.07 * row.volume, "{row:?} {next:?}");
+        }
+        // So does a run that was saved then.
+        let at = formed().find(|(row, next)| row.stress.is_none() && next.beta == row.beta && row.number % 3 == 0);
+        let at = at.unwrap().0.number;
+        let (whole, rest) = (run(None, at + 2).1, run(Some(run(None, at).1), at + 2).1);
+        let far = rest
+            .design
+            .iter()
+            .zip(&whole.design)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(far < 1e-4, "from {at}: {far}");
+        for carries in [false, true] {
+            assert!(formed().any(|(row, _)| row.stress.is_some() == carries));
+        }
+    });
+}
+
+/// A sharp design may change by less in one iteration than the tolerance allows, and between two looks its stress is an estimate.
+#[test]
+fn a_run_ends_where_it_rests_and_not_where_its_steps_get_short() {
+    with(2, |cx| {
+        for most in [0.9 * MOST, MOST] {
+            let (grid, problem) = beam(8, 1.0, 1.0);
+            let spared = problem.spared.clone();
+            let parameters = Parameters {
+                tolerance: 0.018,
+                max_iterations: 300,
+                max_stress: Some(most),
+                ..PARAMETERS
+            };
+            let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+            let last = *go(&mut job, cx).last().unwrap();
+            let share = (0.4 / last.beta / PARAMETERS.move_limit).min(1.0);
+            assert!(job.converged() && last.change <= 0.018 * share, "{last:?}");
+            let stress = highest(&mut job, &spared, cx);
+            assert!((last.stress.unwrap() / stress - 1.0).abs() < 1e-4, "{last:?} {stress}");
+        }
+    });
+}
+
+#[test]
+fn a_part_whose_struts_are_all_spared_gets_lighter() {
+    with(2, |cx| {
+        let (grid, mut problem) = beam(16, 1.0, 1.0);
+        // Only a corner where nothing is needed counts.
+        for (node, spared) in problem.spared.iter_mut().enumerate() {
+            let [i, j, _] = place(grid.cells.map(|c| c + 1), node);
+            *spared = i < 44 || j < 15;
+        }
+        let run = |from, max_iterations| {
+            let parameters = Parameters {
+                beta_interval: 5,
+                beta_max: 8.0,
+                max_iterations,
+                ..PARAMETERS
+            };
+            let mut job = Optimization::on_grid(&grid, problem.clone(), parameters, from).unwrap();
+            (go(&mut job, cx), job.state().clone())
+        };
+        let (mut rows, state) = run(None, 30);
+        rows.extend(run(Some(state), 36).0);
+        let sharp = |row: &Iteration| row.beta == 8.0 && row.stress.is_some();
+        for (row, next) in rows.iter().zip(&rows[1..]).filter(|(row, _)| sharp(row)) {
+            assert!(next.volume < 0.99 * row.volume, "{row:?} {next:?}");
+        }
+        assert!(rows.iter().any(|row| row.stress == Some(0.0)));
+    });
+}
+
+/// As versions up to 1.9.0 did with load cases
+#[test]
+fn a_run_for_another_goal_goes_on_with_a_limit() {
+    with(2, |cx| {
+        let (grid, problem) = beam(16, 1.0, 1.0);
+        let run = |from, parameters| {
+            let mut job = Optimization::on_grid(&grid, problem.clone(), parameters, from).unwrap();
+            (go(&mut job, cx), job.state().clone())
+        };
+        let stiff = Parameters {
+            volume_fraction: 0.5,
+            max_iterations: 40,
+            max_stress: None,
+            ..PARAMETERS
+        };
+        let (_, state) = run(None, stiff);
+        assert!(state.asymptotes.is_empty());
+        let one_more = Parameters {
+            max_iterations: 41,
+            ..PARAMETERS
+        };
+        let (_, next) = run(Some(state.clone()), one_more);
+        let (before, others) = next.asymptotes.split_at(state.design.len());
+        let high = others.chunks_exact(before.len()).nth(2).unwrap();
+        let far = high.iter().zip(before).map(|(high, x)| high - x);
+        assert!((far.fold(0.0, f64::max) - 0.5).abs() < 1e-12 && before == state.design);
+        let (rows, _) = run(Some(state), PARAMETERS);
+        let last = rows.last().unwrap();
+        assert!(last.volume < 0.45 && last.stress.unwrap() < 1.1 * MOST, "{last:?}");
     });
 }
 

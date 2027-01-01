@@ -74,7 +74,7 @@ struct Case {
     cell: f64,
     chosen: Vec<Turn>,
     more: Vec<FaceCondition>,
-    /// The worst of these loads counts, if there are any.
+    /// The worst of these loads counts, if there are any, or with a limited stress each of them.
     together: Vec<Vec<usize>>,
     parameters: Parameters,
     coarse: Option<usize>,
@@ -161,8 +161,9 @@ fn state(run: &Run) -> State {
         design: run.per_cell(&own.design).unwrap().into_owned(),
         contact: run.contact().to_vec(),
         asymptotes: run.per_cell(&own.asymptotes).unwrap().into_owned(),
-        finished: own.finished,
-        ..*own
+        finished: own.finished.clone(),
+        iterations: own.iterations,
+        beta: own.beta,
     }
 }
 
@@ -337,15 +338,16 @@ fn a_saved_design_goes_on_where_it_was() {
             ..plain()
         }
     };
+    let safe = || Case {
+        parameters: Parameters {
+            max_displacement: None,
+            max_stress: Some(40.0),
+            ..light().parameters
+        },
+        ..worst()
+    };
     on(2, |cx| {
-        // How much each of two goals counts makes more of the rounding of the solver.
-        let cases = [
-            (&plain as &dyn Fn() -> Case, 1e-4),
-            (&mechanism, 1e-4),
-            (&light, 1e-4),
-            (&worst, 1e-3),
-        ];
-        for (case, close) in cases {
+        for case in [&plain as &dyn Fn() -> Case, &mechanism, &light, &worst, &safe] {
             let mut whole = case().start(cx).unwrap();
             go(&mut whole, cx, 12);
             for at in [5, 8, 10] {
@@ -361,7 +363,7 @@ fn a_saved_design_goes_on_where_it_was() {
                     .iter()
                     .zip(&b.design)
                     .fold(0.0, |most: f64, (a, b)| most.max((a - b).abs()));
-                assert!(far < close, "from {at}: {far}");
+                assert!(far < 1e-4, "from {at}: {far}");
             }
         }
     });

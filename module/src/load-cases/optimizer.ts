@@ -1,4 +1,4 @@
-/** Optimizes a part within an allowed stress in each of several load cases, or for its natural frequency. The solver is asked what each force does to a design; which design comes next is decided here. */
+/** Optimizes a part for its natural frequency. The solver is asked what each force does to a design; which design comes next is decided here. */
 import { EngineError, type Engine, type Finished, type RunOptions } from '../../../interface/client';
 import { shownFrom } from '../../../interface/protocol';
 import type { AnalyzePartSpec, DesignState, Iteration, OptimizePartSpec, OptimizeResult, ResumeSpec } from '../../../interface/protocol';
@@ -9,10 +9,9 @@ import type { FromWorker, ToWorker } from './distribution.worker';
 import { DOES_NOT_FIT } from './moving-asymptotes';
 import { average, orbitsOf } from './symmetry';
 
-/** One that needs this optimizer. */
-export type CasesSpec = OptimizePartSpec & Required<Pick<OptimizePartSpec, 'cases'>>;
+export type FrequencySpec = OptimizePartSpec & Required<Pick<OptimizePartSpec, 'cases' | 'vibration'>>;
 /** What it always returns. */
-export type CasesResult = OptimizeResult & Required<Pick<OptimizeResult, 'deformations'>>;
+export type FrequencyResult = OptimizeResult & Required<Pick<OptimizeResult, 'deformations'>>;
 
 /** The part of a `Worker` that is used here. */
 export interface DistributionWorker {
@@ -40,13 +39,12 @@ interface Swinging {
 }
 
 interface Kept {
-  readonly spec: CasesSpec;
+  readonly spec: FrequencySpec;
   readonly worker: DistributionWorker;
   state: DesignState;
-  /** Null where the frequency does not matter. */
-  readonly swinging: Swinging | null;
+  readonly swinging: Swinging;
   /** Null before the first iteration. */
-  last: CasesResult | null;
+  last: FrequencyResult | null;
 }
 
 /**
@@ -103,19 +101,19 @@ function ask(worker: DistributionWorker, question: ToWorker, signal: AbortSignal
   worker.onerror = (e) => {
     reject(new EngineError('unavailable', e.message || 'a part of the core could not be loaded'));
   };
-  const moved = 'found' in question ? [question.found.volumeDerivative.buffer, ...question.found.loads.flatMap(({ complianceDerivative, stress }) => [complianceDerivative.buffer, ...(stress ? [stress.meanDerivative.buffer] : [])])] : [];
+  const moved = 'found' in question ? [question.found.volumeDerivative.buffer, question.found.derivative.buffer] : [];
   worker.postMessage(question, moved);
   return promise.finally(() => signal?.removeEventListener('abort', abort));
 }
 
-export class CasesOptimizer {
+export class FrequencyOptimizer {
   private kept: Kept | null = null;
   private stopping = false;
 
   constructor(private readonly engine: Engine, private readonly start: () => DistributionWorker = startWorker, private readonly startSwinging?: () => Worker) {}
 
   /** Like an optimization of the core. `resume` goes on with the last run as long as the engine has done nothing else than that. */
-  async run(spec: CasesSpec | ResumeSpec, options: RunOptions<'optimize-part'> = {}): Promise<Finished<'optimize-part'> & { readonly result: CasesResult }> {
+  async run(spec: FrequencySpec | ResumeSpec, options: RunOptions<'optimize-part'> = {}): Promise<Finished<'optimize-part'> & { readonly result: FrequencyResult }> {
     this.stopping = false;
     const began = performance.now();
     try {
@@ -141,83 +139,73 @@ export class CasesOptimizer {
 
   forget(): void {
     this.kept?.worker.terminate();
-    this.kept?.swinging?.frequencies.dispose();
+    this.kept?.swinging.frequencies.dispose();
     this.kept = null;
   }
 
-  private async place(spec: CasesSpec, signal: AbortSignal | undefined): Promise<Kept> {
+  private async place(spec: FrequencySpec, signal: AbortSignal | undefined): Promise<Kept> {
     this.forget();
     const { cases, from, parameters, vibration, ...part } = spec;
     const { penalty, epsilon, filterRadius, bendingModes, volumeFraction, moveLimit } = parameters;
     const { symmetry = [], ...whole } = part;
     const analyzed = { loads: cases.map(({ forces }) => forces), parameters: { penalty, epsilon, filterRadius, ...(bendingModes && { bendingModes }) } };
     const either = signal ?? new AbortController().signal;
-    const swinging = vibration && { components: vibration.masses, density: vibration.massDensity };
-    const frequencies = swinging ? await DesignFrequencies.of(this.engine, { ...whole, ...analyzed, ...swinging }, either, this.startSwinging) : null;
+    const { masses: components, massDensity: density, leastFrequency: least } = vibration;
+    const frequencies = await DesignFrequencies.of(this.engine, { ...whole, ...analyzed, components, density }, either, this.startSwinging);
     const worker = this.start();
     // A symmetric part also swings in ways that are not, so all of it is computed.
     const orbits = symmetry.length ? orbitsOf(part.grid, symmetry) : new Uint32Array();
-    const analysis: AnalyzePartSpec = { ...(swinging ? withOnePull({ ...whole, ...analyzed }, swinging.components) : { ...part, ...analyzed }), kind: 'analyze-part' };
-    const least = vibration?.leastFrequency;
+    const analysis: AnalyzePartSpec = { ...withOnePull({ ...whole, ...analyzed }, components), kind: 'analyze-part' };
     const most = least === undefined ? null : 1 / (2 * Math.PI * least) ** 2;
-    this.kept = { spec, worker, swinging: frequencies && { frequencies, orbits, analysis, most, finished: from?.finished ?? 1, hasHeld: false }, state: { design: new Float64Array(), iterations: from?.iterations ?? 0, beta: from?.beta ?? 1 }, last: null };
+    this.kept = { spec, worker, swinging: { frequencies, orbits, analysis, most, finished: typeof from?.finished === 'number' ? from.finished : 1, hasHeld: false }, state: { design: new Float64Array(), iterations: from?.iterations ?? 0, beta: from?.beta ?? 1 }, last: null };
     const { result: { zones } } = await this.engine.run(analysis, { signal: either });
-    const goal: Goal = {
-      volumeFraction, moveLimit, aim: most !== null ? 'volume' : parameters.maxStress !== undefined ? 'product' : 'compliance', limits: parameters.maxStress !== undefined ? cases.length : most === null ? 0 : 1,
-    };
+    const goal: Goal = { volumeFraction, moveLimit, aim: most === null ? 'value' : 'volume' };
     const design = (await ask(worker, { zones, goal, from }, signal)) as Float64Array<ArrayBuffer>;
     this.kept.state = { ...this.kept.state, design };
     return this.kept;
   }
 
-  private async iterate(kept: Kept, limit: number, { signal, onProgress }: RunOptions<'optimize-part'>): Promise<CasesResult> {
-    const { spec: { cases, parameters: { betaInterval, betaMax, tolerance, volumeFraction, moveLimit, maxStress } }, worker, swinging } = kept;
+  private async iterate(kept: Kept, limit: number, { signal, onProgress }: RunOptions<'optimize-part'>): Promise<FrequencyResult> {
+    const { spec: { cases, parameters: { betaInterval, betaMax, tolerance, volumeFraction, moveLimit } }, worker, swinging } = kept;
     if (kept.last && kept.state.iterations >= limit) return { ...kept.last, ended: 'max-iterations', iterations: [] };
     let iterations: Iteration[] = [];
     let reported = performance.now();
     const options = { ...(signal && { signal }) };
     const [began, sharp] = [kept.state.iterations, Math.min(SHARP, betaMax)];
     let isOther = false;
-    let isFirst = true;
     for (;;) {
       if (signal?.aborted) throw cancelled();
       const number = kept.state.iterations + 1;
       const beta = number % betaInterval === 0 && kept.state.beta < betaMax ? 2 * kept.state.beta : kept.state.beta;
       const isSharper = beta !== kept.state.beta;
       const isSharp = beta >= sharp;
-      const step = swinging?.most || maxStress !== undefined ? Math.min(moveLimit, (2 * STEP) / beta) : moveLimit;
-      // The finished part takes a solution of its own for each load case. Between, its stress follows that of the design.
-      const isLookedAt = isSharp && (isFirst || isSharper || number % COMPARED === 0 || number >= limit);
-      isFirst = false;
+      const step = swinging.most ? Math.min(moveLimit, (2 * STEP) / beta) : moveLimit;
       // A copy, as the engine takes it away and the page may have the state.
-      const { result: found } = await this.engine.run({ kind: 'evaluate', design: kept.state.design.slice(), beta, ...(maxStress !== undefined && { stress: { finished: isLookedAt } }) }, options);
+      const { result: found } = await this.engine.run({ kind: 'evaluate', design: kept.state.design.slice(), beta }, options);
       const { volume, volumeDerivative, density, meshDensity, solverIterations, threads, graphics } = found;
-      const swings = swinging && (await this.swingsOf(swinging, density, volumeDerivative, signal));
-      const loads = swings ? [{ compliance: swings.level, complianceDerivative: swings.derivative }] : found.loads;
-      const own = found.loads[0]?.compliance ?? 0;
-      const { design, compliance, change, solid, stress, asymptotes } = (await ask(worker, { found: { loads, volume, volumeDerivative, sharper: isSharper || isOther, ...(maxStress !== undefined && { allowedStress: maxStress, moveLimit: step }), ...(swings && swinging.most !== null && { limits: [limitOf(swinging, swings, swinging.most)], moveLimit: step }) } }, signal)) as Distributed;
-      if (number === 1 && solid > volumeFraction && !swinging?.most) {
+      const swings = await this.swingsOf(swinging, density, volumeDerivative, signal);
+      const { design, change, solid, asymptotes } = (await ask(worker, { found: { value: swings.level, derivative: swings.derivative, volume, volumeDerivative, sharper: isSharper || isOther, ...(swinging.most !== null && { limit: limitOf(swinging, swings, swinging.most), moveLimit: step }) } }, signal)) as Distributed;
+      if (number === 1 && solid > volumeFraction && !swinging.most) {
         throw new EngineError('bad-input', 'the zones that stay solid need more material than allowed');
       }
-      kept.state = { design, iterations: number, beta, asymptotes, ...(swinging?.most && { finished: swinging.finished }) };
-      iterations.push({ number, compliance: swings ? own : compliance, volume, change, beta, solverIterations, ...(stress !== undefined && { stress }), ...(swings && { frequency: swings.frequency }), ...(threads !== undefined && { threads }), ...(graphics && { graphics }) });
-      // Before, the stress is only estimated, and a design that rests may still have far too much of it or too little.
-      const isSettled = change * (moveLimit / step) < tolerance && (maxStress === undefined || (isLookedAt && stress !== undefined));
+      kept.state = { design, iterations: number, beta, asymptotes, ...(swinging.most && { finished: swinging.finished }) };
+      iterations.push({ number, compliance: found.loads[0]?.compliance ?? 0, volume, change, beta, solverIterations, frequency: swings.frequency, ...(threads !== undefined && { threads }), ...(graphics && { graphics }) });
+      const isSettled = change * (moveLimit / step) < tolerance;
       const ended = isSettled ? 'converged' : number > limit && this.stopping ? 'stopped' : number >= limit ? 'max-iterations' : this.stopping ? 'stopped' : null;
       if (ended) {
         const { result: { loads: all } } = await this.engine.run({ kind: 'deform' }, options);
         // The last one belongs to the components.
-        const deformations = swinging ? all.slice(0, cases.length) : all;
-        const frequency = swinging && (await this.finished(swinging, density, signal));
-        const isUnfit = maxStress !== undefined ? stress === undefined : swinging !== null && isSharp && isTooSlow(swinging, frequency);
+        const deformations = all.slice(0, cases.length);
+        const frequency = await this.finished(swinging, density, signal);
+        const isUnfit = isSharp && isTooSlow(swinging, frequency);
         if (ended !== 'max-iterations' || number >= limit + MORE || limit - began < MORE || this.stopping || !isUnfit) {
           kept.last = {
-            kind: 'optimize', ended, iterations, density, ...(meshDensity && { meshDensity }), deformation: deformations[0] ?? 'not-carried', deformations, state: kept.state, ...(swinging && { frequency }),
+            kind: 'optimize', ended, iterations, density, ...(meshDensity && { meshDensity }), deformation: deformations[0] ?? 'not-carried', deformations, state: kept.state, frequency,
           };
           return kept.last;
         }
-        isOther = swinging !== null && swings !== null && this.adapt(kept, swinging, swings, frequency);
-      } else if (swings && swinging.most !== null && isSharp && (isSharper || number % COMPARED === 0)) {
+        isOther = this.adapt(kept, swinging, swings, frequency);
+      } else if (swinging.most !== null && isSharp && (isSharper || number % COMPARED === 0)) {
         isOther = this.adapt(kept, swinging, swings, await this.finished(swinging, density, signal));
       }
       if (performance.now() - reported >= BETWEEN_REPORTS) {

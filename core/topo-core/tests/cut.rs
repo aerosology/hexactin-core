@@ -286,7 +286,7 @@ fn a_saved_design_is_emptied_beside_the_part() {
         beta: 2.0,
         contact: vec![],
         asymptotes: vec![],
-        finished: 1.0,
+        finished: vec![],
     };
     let job = Optimization::on_cut_grid(&grid, &inside, problem, HALF, Some(from)).unwrap();
     for (x, inside) in job.state().design.iter().zip(&inside) {

@@ -516,7 +516,7 @@ fn solid(part: &Part, material: Material, conditions: &[FaceCondition]) -> f64 {
         beta: 1.0,
         contact: vec![],
         asymptotes: vec![],
-        finished: 1.0,
+        finished: vec![],
     };
     let parameters = Parameters {
         volume_fraction: 1.0,

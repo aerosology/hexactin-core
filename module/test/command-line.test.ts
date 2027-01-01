@@ -99,6 +99,13 @@ const jobs: readonly (readonly [string, Job])[] = [
       { type: 'body-force', force: [0, 0, -1e-3] },
     ], cases: [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }], worst: true,
   }, 5)],
+  ['light and safe in each load case', coarse({
+    ...symmetric, parameters: { ...symmetric.parameters, volumeFraction: 1, maxStress: 2, betaInterval: 3, keepsBest: true }, conditions: [
+      { type: 'fixed', faces: [8, 9], components: [true, true, true] },
+      { type: 'force', faces: [0], force: [100, 0, 20], per: 'total' },
+      { type: 'force', faces: [0], force: [0, 40, 0], per: 'total' },
+    ], cases: [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }],
+  }, 5)],
 ];
 
 /** Of a file with values: each load case has its own */

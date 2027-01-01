@@ -1,4 +1,4 @@
-/** Answers the jobs that a run with load cases needs: bars side by side, one for each cell, and at either end more of one of two loads. */
+/** Answers the jobs that an optimization for a natural frequency needs beside that itself: bars side by side, one for each cell, and at either end more of one of two loads. */
 import { EngineError, type Engine, type EngineStatus, type Finished, type RunOptions } from '../../../interface/client';
 import type { Effect, JobKind, JobResult, JobSpec } from '../../../interface/protocol';
 
@@ -6,6 +6,9 @@ const STATUS: EngineStatus = { state: 'ready', capabilities: { name: 'fake', ver
 
 export class FakeEngine implements Engine {
   private analyzed: JobSpec<'analyze-part'> | null = null;
+  /** The last one evaluated, and how many have been. */
+  design: Float64Array = new Float64Array();
+  evaluated = 0;
 
   constructor(private readonly options: { readonly msPerIteration?: number } = {}) {}
 
@@ -31,24 +34,19 @@ export class FakeEngine implements Engine {
       return { kind: 'analyze-part', zones: new Uint8Array(spec.grid.cells.reduce((count, n) => count * n, 1)) };
     }
     if (!this.analyzed) throw new EngineError('bad-input', 'there is no part that was placed for this');
-    const { grid, conditions, loads = [[]], mesh } = this.analyzed;
+    const { grid, conditions, loads = [[]] } = this.analyzed;
     const nodes = grid.cells.reduce((count, n) => count * (n + 1), 1);
     switch (spec.kind) {
       case 'evaluate': {
         const design = structuredClone(spec.design, { transfer: [spec.design.buffer] }); // like the real engine
+        this.design = design;
+        this.evaluated++;
         const count = design.length;
         const volume = design.reduce((sum, x) => sum + x, 0) / count;
         const needed = (n: number, i: number) => (n % 2 ? i + 1 : count - i) / count;
         return {
           kind: 'evaluate', volume, volumeDerivative: design.map(() => 1 / count), density: new Float32Array(nodes).fill(volume), solverIterations: 12,
-          ...(mesh && { meshDensity: new Float32Array(mesh.points.length / 3).fill(volume) }),
-          loads: loads.map((_, n) => {
-            const stress = design.map((x, i) => needed(n, i) / x);
-            return {
-              ...(spec.stress && { stress: { ...meanOf(stress, design), ...(spec.stress.finished && { finished: Math.max(...stress) }) } }),
-              compliance: stress.reduce((sum, s) => sum + s, 0), complianceDerivative: design.map((x, i) => -needed(n, i) / x / x),
-            };
-          }),
+          loads: loads.map((_, n) => ({ compliance: design.reduce((sum, x, i) => sum + needed(n, i) / x, 0), complianceDerivative: design.map((x, i) => -needed(n, i) / x / x) })),
         };
       }
       case 'deform':
@@ -63,11 +61,4 @@ export class FakeEngine implements Engine {
         throw new Error(`the fake engine does not know ${spec.kind}`);
     }
   }
-}
-
-/** With the exponent 12, where the stress of each bar is in inverse proportion to its density. */
-function meanOf(stress: Float64Array, design: Float64Array): { readonly mean: number; readonly meanDerivative: Float64Array } {
-  const all = stress.reduce((sum, s) => sum + s ** 12, 0) / stress.length;
-  const mean = all ** (1 / 12);
-  return { mean, meanDerivative: stress.map((s, i) => (-mean * s ** 12) / (all * stress.length * (design[i] ?? NaN))) };
 }
