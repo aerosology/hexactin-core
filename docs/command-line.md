@@ -56,7 +56,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 |---|---|
 | `--evaluate` | Writes stress and displacement of the result on the cells of the run, see [Stress and displacement](#stress-and-displacement) |
 | `--recalculate` | Calculates the result again on a body-fitted mesh and writes its stress and displacement |
-| `--threads` | Number of threads, default: all logical processors |
+| `--threads` | Number of threads. Without it the fastest number is searched during the first iterations, starting with all logical processors. The result does not depend on it. |
 
 ### Job file
 
