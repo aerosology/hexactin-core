@@ -329,6 +329,46 @@ fn a_single_layer_agrees_as_well() {
     for on in [On::Cubes, On::Mesh] {
         compare(&part, on, &[1]);
     }
+    // The solution does not show a solver that still has the supports of another load, but it takes longer.
+    let part = beam([14, 6, 1], 1.0, &FORCES[1..]);
+    assert!(outcome(&part, On::Cubes, &[1], 2).0.evaluation.solver_iterations <= 3);
+}
+
+/// Wherever it ends, also between two loads that the planes hold otherwise
+#[test]
+fn a_cancel_leaves_nothing_behind() {
+    let part = beam([10, 4, 6], 1.0, &FORCES);
+    for on in [On::Cubes, On::Mesh] {
+        let mut job = share(&part, on, &[1, 2], PARAMETERS).job;
+        let design = vec![0.6; job.zones().len()];
+        let (pool, cancel) = (NativePool::new(2).unwrap(), CancelWord::new());
+        let cx = Context {
+            pool: &pool,
+            cancel: &cancel,
+            id: 1,
+        };
+        let expected = job.evaluate(&cx, design.clone(), 2.0, Stress::Mean).unwrap();
+        let mut cancelled = 0;
+        for round in 0..20 {
+            cancel.request(0);
+            let ended = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_micros(150 * round));
+                    cancel.request(1);
+                });
+                job.evaluate(&cx, design.clone(), 2.0, Stress::Mean)
+                    .and_then(|_| job.finished_stress(&cx))
+            });
+            cancelled += usize::from(matches!(ended, Err(JobError::Cancelled)));
+            cancel.request(0);
+            let again = job.evaluate(&cx, design.clone(), 2.0, Stress::Mean).unwrap();
+            for load in 0..3 {
+                close(again.compliances[load].0, expected.compliances[load].0, 1e-6);
+                close(again.stresses[load].0, expected.stresses[load].0, 1e-5);
+            }
+        }
+        assert!(cancelled > 0);
+    }
 }
 
 #[test]

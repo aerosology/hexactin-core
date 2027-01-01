@@ -35,7 +35,7 @@ pub enum Allowed {
     ByAll,
     /// Its supports do, and its loads are reversed.
     Reversing,
-    /// Its supports do, and each of its loads is kept or reversed, but not all alike.
+    /// Its supports do, and each of its loads by itself is kept or reversed, but not all of them together.
     ByEach,
 }
 

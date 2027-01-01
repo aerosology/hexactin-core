@@ -45,7 +45,7 @@ const MOST_ON_SHEET: usize = 30;
 
 /// How the part is held, and the solvers for that
 struct Supports {
-    /// For this entry of [`Free::by_load`]
+    /// See [`Free::by_load`].
     number: usize,
     /// By place, components held at zero, in the frame of the place if it has one.
     held: Vec<[bool; 3]>,
@@ -80,8 +80,8 @@ pub struct Free {
     supports: Supports,
     /// What takes the place of `supports` under other loads
     others: Vec<Supports>,
-    /// Where the part goes on as its image: under each load, or once for all
-    by_load: Vec<Vec<Images>>,
+    /// For each load, or once for all, the [`Supports::number`] of what holds the part under it
+    by_load: Vec<usize>,
     /// With what they add to the diagonal of the matrix.
     springs: Vec<(u32, [f64; 3])>,
     faces: Vec<Face<f64>>,
@@ -404,8 +404,11 @@ impl Free {
         };
         let supports = supports_as(0, by_load.first().map_or(&[], |images| images))?;
         let mut others: Vec<Supports> = vec![];
-        for (number, images) in by_load.iter().enumerate().skip(1) {
-            if by_load.iter().position(|known| known == images) == Some(number) {
+        let mut numbers = vec![];
+        for (number, images) in by_load.iter().enumerate() {
+            let first = by_load[..number].iter().position(|known| known == images);
+            numbers.push(first.unwrap_or(number));
+            if number > 0 && first.is_none() {
                 others.push(supports_as(number, images)?);
             }
         }
@@ -414,7 +417,7 @@ impl Free {
         Ok(Self {
             supports,
             others,
-            by_load: by_load.to_vec(),
+            by_load: numbers,
             single: [try_vec([0.0; 3], of_sheet)?, try_vec([0.0; 3], of_sheet)?],
             on_levels: false,
             stiffness,
@@ -827,9 +830,8 @@ impl Discretization for Free {
         if self.others.is_empty() {
             return false;
         }
-        let images = of_load(&self.by_load, number);
-        let first = self.by_load.iter().position(|known| known == images);
-        let Some(other) = self.others.iter_mut().find(|other| Some(other.number) == first) else {
+        let wanted = *of_load(&self.by_load, number);
+        let Some(other) = self.others.iter_mut().find(|other| other.number == wanted) else {
             return false;
         };
         std::mem::swap(&mut self.supports, other);

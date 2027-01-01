@@ -421,8 +421,8 @@ export interface AnalyzePartSpec extends Omit<OptimizePartSpec, 'kind' | 'contin
    */
   readonly loads?: readonly (readonly number[])[];
   /**
-   * From version 1.2.0 on. With several `loads`, a mirror plane of `symmetry` also halves what is computed where it keeps some of them and reverses others, as
-   * `find-symmetry` says with `each`. Without it the whole is computed there. The cells of the design differ, see `zones`.
+   * From version 1.2.0 on. With several `loads`, a mirror plane of `symmetry` also halves what is computed where it keeps or reverses each of them by itself,
+   * as `find-symmetry` says with `each`. Without it the whole is computed there. The cells of the design differ, see `zones`.
    */
   readonly mirrorEach?: boolean;
   /**
@@ -863,7 +863,7 @@ export interface FoundSymmetry {
   readonly loaded: boolean;
   /** `loaded`, but the loads are reversed by it. */
   readonly reversed?: true;
-  /** From version 1.2.0 on. Not `loaded`, because it keeps some of the `loads` and reverses others: see `mirrorEach`. */
+  /** From version 1.2.0 on. Not `loaded`, but it keeps or reverses each of the `loads` by itself: see `mirrorEach`. */
   readonly each?: true;
   /**
    * With `mesh`. `divided`: a mirror plane with borders between cells on it, so with `loaded` or `each` a share of the cells is enough.
