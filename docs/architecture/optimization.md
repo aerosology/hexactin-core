@@ -180,7 +180,8 @@ standard deviation $`\sigma_c`$ of the compliance [[5]](#references), with the w
 
 Every direction is a linear combination of forces along the axes, so the displacement fields for these determine the compliance for all
 directions. The compliance is a quadratic form in the direction. Twelve quadrature directions per force integrate $`\mu_c`$ and $`\sigma_c`$
-exactly, without a sampling error. Up to four independent forces may be uncertain. This objective cannot be combined with mechanisms, bolts or a
+exactly, without a sampling error. Up to four independent forces may be uncertain. On symmetric parts the analysis is [reduced to one
+side](symmetry.md#loads-of-uncertain-direction). This objective cannot be combined with mechanisms, bolts or a
 limit on displacement or stress.
 
 ## Body forces

@@ -212,11 +212,11 @@ The run ends when no density changes by more than the tolerance, or at the maxim
 | Mean: one load case compared with the same job without `cases` | Same design bit for bit |
 | Mean: several equal load cases compared with one; weights with the same ratio | Same design |
 | Mean: different units; half the cell size | Same design with scaled values; compliance within 5 % |
-| Mean: bracket with three load cases, compared with the separate optimizer that versions up to 1.5.0 had for it | Compliance 0.1 to 0.2 % higher after 80 iterations |
+| Mean: bracket with three load cases, compared with the separate optimizer that versions up to 1.6.0 had for it | Compliance 0.1 to 0.2 % higher after 80 iterations |
 | The same with gravity, 20 runs with weights from small to predominant | Compliance after 100 iterations between 1.9 % lower and 0.1 % higher, in 19 of them lower or the same |
 | Worst of two load cases on a beam, with and without a body force: gain per volume in the free cells, with the shares of the load cases at which it varies least | Equal within 3 % in all cells with a density between the bounds, as the optimality conditions require; both weighted compliances equal to $`10^{-3}`$ |
 | Worst load case on the bracket, 40 iterations | Highest compliance 14 % lower than with the mean; the two load cases that count agree to $`10^{-4}`$, a third with a tenth of the force has no influence |
-| Worst load case: seven runs on the bracket, compared with the separate optimizer that versions up to 1.5.0 had for it | Highest compliance between 0.06 % lower and 0.08 % higher |
+| Worst load case: seven runs on the bracket, compared with the separate optimizer that versions up to 1.6.0 had for it | Highest compliance between 0.06 % lower and 0.08 % higher |
 | Light and safe: bars with several load cases, compared with the analytical optimum | Volume within 2 %, allowed stress reached |
 | Light and safe: bracket with one load case, compared with the same | Volume 1 % higher with cells of 5 mm, 7 % higher with cells of 4 mm |
 | Light and safe: bracket with three load cases | Highest stress within 1 % of the allowed value |

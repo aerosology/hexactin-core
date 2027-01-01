@@ -1,9 +1,11 @@
 //! Own parts: the faces of a file, and a job file computed to an STL file. `docs/command-line.md` describes both.
 
 use crate::job_file::{self, AimEntry, BodyEntry, Entry, ParametersEntry, PerEntry, ZoneEntry};
+use crate::threads::Look;
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 use topo_core::check::checksum;
 use topo_core::discretization::Grid;
 use topo_core::job::{Context, Job, Status};
@@ -249,7 +251,13 @@ impl Outcome {
     }
 }
 
-pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration)) -> Result<Outcome> {
+/// With a `look` the pool ends up with the number of threads that computes fastest.
+pub fn optimize(
+    path: &Path,
+    cx: &Context<'_>,
+    mut look: Option<Look>,
+    mut each: impl FnMut(&Iteration),
+) -> Result<Outcome> {
     let file = job_file::read(path)?;
     let open = |name: &str| read(&path.parent().unwrap_or(Path::new("")).join(name), cx);
     let part = open(&file.file)?;
@@ -270,10 +278,10 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         .iter()
         .map(turn)
         .collect::<std::result::Result<Vec<Turn>, _>>()?;
-    let coarse_start = file.continuation.is_some();
+    let coarse = file.continuation.map(|c| c.coarse_iterations);
     let grid = match (&part.volume, file.cell_size) {
         (Some(volume), None) => sampling_grid(&part.surface, volume)?,
-        (None, Some(cell)) => plan(&part.surface, cell, &chosen, coarse_start, cx)?.grid,
+        (None, Some(cell)) => plan(&part.surface, cell, &chosen, coarse.is_some(), cx)?.grid,
         (Some(_), Some(_)) => return Err("a mesh file is computed on its own cells: leave out \"cellSize\"".into()),
         (None, None) => return Err("\"cellSize\", the edge of the cubes, is missing".into()),
     };
@@ -292,6 +300,7 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         max_stress,
         conservatism,
         bending_modes,
+        solver_tolerance,
     } = file.parameters;
     let start = Start {
         parameters: Parameters {
@@ -309,9 +318,10 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
             max_stress,
             conservatism,
             bending_modes,
+            solver_tolerance,
         },
         from: None,
-        coarse: file.continuation.map(|c| c.coarse_iterations),
+        coarse,
         for_evaluation: false,
     };
     let material = Material {
@@ -342,13 +352,23 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
             next => next,
         };
     };
-    let mut shown = 0;
+    let (mut shown, mut before, mut cells) = (0, Instant::now(), run.job().zones().len());
     loop {
         let status = run.step(cx)?;
         // Bolts take some steps without an iteration.
         if let Some(last) = run.job().last().filter(|i| i.number > shown) {
             shown = last.number;
             each(&last);
+            if let Some(look) = &mut look {
+                // The small cubes, which follow the large ones, need a look of their own.
+                if run.job().zones().len() != cells {
+                    cells = run.job().zones().len();
+                    look.restart();
+                }
+                cx.pool
+                    .set_threads(look.took(before.elapsed().as_secs_f64(), last.solver_iterations));
+            }
+            before = Instant::now();
         }
         if status == Status::Done {
             break;
@@ -419,7 +439,7 @@ mod tests {
         job["file"] = fixture("geometry/bracket.stl").to_str().unwrap().into();
         let path = std::env::temp_dir().join(format!("topo-{}-{name}.json", std::process::id()));
         std::fs::write(&path, job.to_string()).unwrap();
-        let result = with(2, |cx| optimize(&path, cx, |_| ()));
+        let result = with(2, |cx| optimize(&path, cx, None, |_| ()));
         std::fs::remove_file(&path).unwrap();
         result.err().map_or(String::new(), |e| e.to_string())
     }
@@ -436,7 +456,10 @@ mod tests {
         let run = |threads| {
             with(threads, |cx| {
                 let mut iterations = vec![];
-                let out = optimize(&fixture("jobs/bracket-symmetric.json"), cx, |i| iterations.push(*i)).unwrap();
+                let out = optimize(&fixture("jobs/bracket-symmetric.json"), cx, None, |i| {
+                    iterations.push(*i)
+                })
+                .unwrap();
                 (out.checksum(), stl(&out.part.solid(cx).unwrap()), iterations)
             })
         };

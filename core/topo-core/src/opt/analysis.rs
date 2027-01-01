@@ -68,16 +68,14 @@ impl Optimization {
             weight: self.weight.as_ref(),
             load: 0,
         };
-        let mut solver_iterations = 0;
+        let (tolerance, mut solver_iterations) = (self.parameters.solver_tolerance(), 0);
         let mut next = room_for(self.state.contact.len())?;
         if let Some(directions) = &mut self.directions {
-            self.on.set_density(cx, &self.physical)?;
             let mut change = try_vec(0.0, nodes)?;
             if let Some(weight) = &self.weight {
                 directions.set_weight(weight.acting(0));
             }
-            let (loads, displacements) = directions.equations();
-            solver_iterations = self.on.solve(cx, loads, displacements)?;
+            solver_iterations = directions.solve(cx, &mut *self.on, tolerance, &self.physical)?;
             let weight = self.weight.as_ref().map(|weight| (weight, &self.physical[..]));
             compliances.push((directions.goal(cx, &*self.on, weight, &mut change)?, change));
         } else {
@@ -98,7 +96,7 @@ impl Optimization {
                 let u = &mut self.displacement[size * n..][..size];
                 let weight = self.weight.as_ref().map(|weight| weight.acting(n));
                 let load = weight::with(&self.load[size * n..][..size], weight)?;
-                let iterations = self.on.solve(cx, &load, u)?;
+                let iterations = self.on.solve(cx, tolerance, &load, u)?;
                 solver_iterations = solver_iterations.max(iterations);
                 let u = &*u;
                 let mut compliance = self.on.add_energy(cx, -share, u, u, &mut change)?;

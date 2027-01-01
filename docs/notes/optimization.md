@@ -17,6 +17,46 @@ and the chain rule therefore exist only once. The filter equation, in contrast, 
 - **Start vectors** belong to the caller, one for each quantity, also for the filter equation and its transpose.
 - **Volume** is linear in the physical density. `volume_shares` is therefore both the weights of the volume and its derivative.
 
+## Accuracy of the solutions
+
+All solutions of an iteration end at the relative residual `solverTolerance`, which is $`10^{-8}`$ unless a job sets it: the solution for the
+loads, the adjoint solution for a mechanism or for a limit on displacement or stress, and the analysis of the solid part that such a limit needs.
+Finding the contacts and the evaluation at the end of a run always use $`10^{-8}`$.
+
+**$`10^{-6}`$ compared with the default.** Native, 1 thread, symmetric half of the bracket with 1.6 mm and 60 iterations unless stated otherwise,
+largest relative difference of the compliance in any iteration:
+
+| Case | Time, default | Time, $`10^{-6}`$ | Compliance |
+|---|--:|--:|--:|
+| Minimum compliance | 16.5 s | 11.7 s | $`6 \cdot 10^{-7}`$ |
+| Minimum compliance, quarter of a beam of 24 × 72 × 24 cells, 400 iterations, in Chromium on 3 threads | 28.7 s | 23.2 s | $`5 \cdot 10^{-4}`$, up to iteration 366 $`10^{-5}`$ |
+| Uncertain load direction | 42.9 s | 28.7 s | $`4 \cdot 10^{-7}`$ |
+| Displacement limit | 56.0 s | 38.7 s | $`8 \cdot 10^{-7}`$ |
+| Stress limit | 54.6 s | 38.9 s | $`4 \cdot 10^{-7}`$ |
+| Minimum compliance, body-fitted mesh of the whole part with 16,616 cells | 15.8 s | 14.6 s | $`2 \cdot 10^{-6}`$ |
+| Mechanism | 76.5 s | 54.3 s | $`2 \cdot 10^{-2}`$, in the last iteration $`2 \cdot 10^{-5}`$ |
+
+On the reference cases of `fixtures/reference/` the difference stays below $`7.1 \cdot 10^{-5}`$.
+
+**Limits on displacement and stress react to small differences when struts are only a few cells wide.** A strut that is present or missing in
+the solid part changes the ratio of the next section abruptly, so a run can take another path. The jobs of `fixtures/jobs/` with cells of 2.5 mm,
+last iteration:
+
+| Job | Quantity | $`10^{-10}`$ | $`10^{-8}`$ | $`10^{-6}`$ |
+|---|---|--:|--:|--:|
+| `bracket.json`, volume fraction 0.12, 100 iterations | Compliance | 21.42710 | 21.42713 | 21.42702 |
+| `bracket-symmetric.json` with a force of uncertain direction, same settings | Compliance | | 1.62318 | 1.62325 |
+| `bracket-light.json`, `betaInterval` 25, 200 iterations | Volume fraction | 0.1007 | 0.1140 | 0.0815 |
+| | Displacement, limit 0.1 | 0.0956 | 0.1016 | 0.1306 |
+| `bracket-safe.json`, `betaInterval` 25, 200 iterations | Volume fraction | 0.3534 | 0.3199 | 0.2824 |
+
+These two runs do not settle, because their struts are too thin for cells of 2.5 mm. In the last 25 iterations of `bracket-light.json` the default
+itself varies between 0.092 and 0.131 in volume and between 0.075 and 0.119 in displacement, so part of the difference depends on the iteration
+in which the run ends, and $`10^{-10}`$ gives another part again.
+
+$`10^{-6}`$ is recommended for minimum compliance, also with uncertain load directions. Limits on displacement or stress and mechanisms should
+keep the default.
+
 ## Minimum volume under a displacement limit
 
 **Displacement of the solid part.** Cells of intermediate density at the boundary make the design softer than the solid part, by 10 to 50 %, and
@@ -90,6 +130,11 @@ happens with a safety of 1.2: the struts are about one cell thick, and the recal
 Several uncertain forces vary independently of each other, so all combinations of their twelve quadrature directions are evaluated, at most
 $`12^4`$. The analysis of the solid part at the end of a run uses the nominal directions.
 
+On a [reduced model](../architecture/symmetry.md#loads-of-uncertain-direction) `set_load` distinguishes four loads: 0 is the nominal load, which the
+fixed loads and the body force follow, 1 to 3 are forces along x, y and z. `Directions::solve` takes the equations with the same conditions on the
+planes together, so the matrix is set up at most twice per iteration for one plane and three times for two. The slopes need no exception for pairs of
+loads with different conditions, because the quadrature directions are mapped onto each other by the reflection.
+
 ## Body forces
 
 The method is described under [Body forces](../architecture/optimization.md#body-forces). The body force (`Problem::body_force`, `opt/weight.rs`)
@@ -117,7 +162,8 @@ With the curvature from the asymptotes alone, as for the other objectives, the d
 approximation therefore also takes the derivatives of the previous design (`Curvature::Fitted`, `opt/asymptotes.rs`). For a bracket with three load
 cases, 20 runs of 100 iterations with cells of 3 and 4 mm, the compliance became up to 4.6 % lower where the weight is most of the load and changed by
 less than 0.2 % where it is small. The derivatives are kept as a fifth array, for the worst of several load cases as one more array for each of them, times the
-number of cells, so that a run that changes to smaller cubes can use them. A state saved by version 1.5.0 or before has four arrays and goes on without them for one iteration.
+number of cells, so that a run that changes to smaller cubes can use them. A state saved by version 1.6.0 or before has four arrays and goes
+on without them for one iteration.
 
 A density that has hardly moved (`MOVED`) has no usable curvature, since the difference of both derivatives is then rounding. Taken as it is, a
 density at its optimum jumped by the whole move limit from time to time, at different iterations in different units. Such a density makes a very small

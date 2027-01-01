@@ -83,6 +83,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 /// How far the compliance of the solid part is from the reference, in percent; below 0 the part is too stiff.

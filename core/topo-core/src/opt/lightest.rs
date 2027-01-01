@@ -5,6 +5,7 @@ use super::stress::Counted;
 use super::weight;
 use super::{APART, Optimization};
 use crate::discretization::{Discretization, StressMean};
+use crate::gradients::TOLERANCE;
 use crate::job::{Context, JobError, try_vec};
 use crate::pool::Pool;
 use crate::problem::{Parameters, Problem, Zone};
@@ -102,7 +103,7 @@ impl Lightest {
             started,
             counted,
             loaded: super::loaded(&problem.load),
-            adjoint: Adjoint::new(nodes)?,
+            adjoint: Adjoint::new(nodes, parameters.solver_tolerance())?,
         }))
     }
 
@@ -205,7 +206,7 @@ impl Optimization {
         self.on.set_contact(&self.state.contact);
         self.on.set_density(cx, &self.physical)?;
         let load = weight::with(&self.load, self.weight.as_ref().map(|weight| weight.acting(0)))?;
-        self.on.solve(cx, &load, &mut self.displacement)?;
+        self.on.solve(cx, TOLERANCE, &load, &mut self.displacement)?;
         let Some(lightest) = &mut self.lightest else {
             return Ok(());
         };
@@ -344,6 +345,7 @@ mod tests {
             max_stress: None,
             conservatism: None,
             bending_modes: false,
+            solver_tolerance: None,
         };
         let stressed = Parameters {
             max_displacement: None,

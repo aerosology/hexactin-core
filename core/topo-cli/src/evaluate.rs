@@ -354,7 +354,7 @@ mod tests {
         let path = folder.0.join("job.json");
         std::fs::write(&path, job.to_string()).unwrap();
         with(|cx| {
-            let mut out = optimize(&path, cx, |_| ()).unwrap();
+            let mut out = optimize(&path, cx, None, |_| ()).unwrap();
             let evaluated = evaluate(&mut out, load, cx).unwrap().report;
             let solid = out.part.solid(cx).unwrap();
             let cut = cut_out(out.part, solid, cx).unwrap();
@@ -490,7 +490,7 @@ mod tests {
         let path = folder.0.join("job.json");
         std::fs::write(&path, job.to_string()).unwrap();
         with(|cx| {
-            let mut out = optimize(&path, cx, |_| ()).unwrap();
+            let mut out = optimize(&path, cx, None, |_| ()).unwrap();
             let refused = evaluate(&mut out, 0, cx).err().expect("no values").to_string();
             assert!(refused.contains("does not carry its loads"));
             let solid = out.part.solid(cx).unwrap();

@@ -82,7 +82,7 @@ The core for the browser.
 | `symmetry.ts` | Keeps a design symmetric that is computed as a whole: `orbitsOf`, `average`. |
 | `stress-limits.ts` | `stressLimits`: what makes a part light and safe in each load case, from the stress of a design. |
 | `distribution.worker.ts` | Runs it in a worker. |
-| `from-earlier.ts` | `fromEarlier`: goes on with the mean or the worst of load cases that version 1.5.0 or before has saved. |
+| `from-earlier.ts` | `fromEarlier`: goes on with the mean or the worst of load cases that version 1.6.0 or before has saved. |
 
 ## `module/src/vibration`
 
@@ -145,7 +145,7 @@ The computations.
 | `opt/multipliers.rs` | `Balance`: how much each of several goals counts, so that the highest becomes as low as possible; `Place` of a density between its asymptotes. |
 | `opt/contact.rs` | Finds which contacts hold. |
 | `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement or stress. |
-| `opt/directions.rs` | `Directions`: forces of uncertain direction. |
+| `opt/directions.rs` | `Directions`: forces of uncertain direction, on a share each with what it becomes beyond the planes. |
 | `opt/update.rs` | One update of the design, by the criteria or the asymptotes. |
 | `opt/weight.rs` | `Weight`: a body force, which follows the density. |
 | `opt/projection.rs` | `project`: pushes densities to 0 and 1. |
@@ -274,6 +274,7 @@ What the module calls.
 | `job_file.rs` | The entries of a job file, `read`; `cases` counts its load cases. |
 | `evaluate.rs` | Stress and displacement of a result: `evaluate` on the cells of the run, `recalculate` along its surface. |
 | `cut.rs` | `cut`: the surface of a result cut with the part, as `result-mesh.ts` does; `bodies_of`. |
+| `threads.rs` | `Look`: the number of threads that computes an optimization fastest. |
 | `tidy.rs` | `tidy`, as `result-tidy.ts`. |
 | `pockets.rs` | `up_to_pockets`, `pocket_in`, as `pockets.ts`. |
 | `case.rs` | `Case`: the reference cases, and how far a result is from them. |

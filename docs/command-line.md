@@ -56,7 +56,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 |---|---|
 | `--evaluate` | Writes stress and displacement of the result on the cells of the run, see [Stress and displacement](#stress-and-displacement) |
 | `--recalculate` | Calculates the result again on a body-fitted mesh and writes its stress and displacement |
-| `--threads` | Number of threads, default: all logical processors |
+| `--threads` | Number of threads. Without it the fastest number is searched during the first iterations, starting with all logical processors. The result does not depend on it. |
 
 ### Job file
 
@@ -88,7 +88,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 | `parameters` | Yes | Parameters of the optimization, see [Parameters](#parameters) |
 | `symmetry` | No | Symmetries that the design has to keep, see [Symmetry](#symmetry) |
 | `cases` | No | Groups of forces that do not act at the same time, see [Load cases](#load-cases) |
-| `worst` | No | With `true` the worst of the `cases` counts instead of their mean. Default `false` |
+| `worst` | No | `true`: the worst of the `cases` counts instead of their mean |
 | `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. |
 
 **Units.** The program does not assume any units. Force, material and stiffness have to be consistent with the length unit of the file. With
@@ -185,7 +185,7 @@ cases need not behave alike. Only the symmetric share of the part is computed.
 
 **Results.** `--evaluate` and `--recalculate` write one file for each load case, `values-1.vtu`, `values-2.vtu` and so on for `values.vtu`.
 
-The method is described in [Load cases](architecture/load-cases.md). `cases` requires version 1.6.0, `worst` version 1.7.0.
+The method is described in [Load cases](architecture/load-cases.md). These entries require version 1.7.0.
 
 ### Parameters
 
@@ -211,6 +211,7 @@ All of these are required. Further parameters apply to certain problems:
 | `maxDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. |
 | `maxStress` | Minimum weight, optional, instead of `maxDisplacement` | Makes the part as light as possible with a von Mises stress of at most this value. The stress is not limited within one `filterRadius` of supports and loads; supports that hold a face only along its normal are not excepted. Single iterations can exceed the value by some percent. The same restrictions apply. |
 | `bendingModes` | Mesh files, optional | `true` improves the bending of hexahedra, so thin walls need fewer cells, see [Incompatible modes](architecture/cells.md#incompatible-modes) |
+| `solverTolerance` | All, optional | Relative residual at which the solver ends in each iteration, $`10^{-10}`$ to $`10^{-5}`$, default $`10^{-8}`$. For minimum compliance, $`10^{-6}`$ saves up to a third of the time and [changes the compliance by less than 0.1 %](notes/optimization.md#accuracy-of-the-solutions). Mechanisms and jobs with `maxDisplacement` or `maxStress` should keep the default. Requires version 1.6.0. |
 
 ### Symmetry
 

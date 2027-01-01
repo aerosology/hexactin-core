@@ -17,6 +17,11 @@ pub enum Loads {
 }
 
 impl Loads {
+    /// What a turn that keeps the axes makes of a force along one of them
+    pub(crate) fn along(axis: usize, turn: Turn) -> Self {
+        if turn.flip[axis] { Self::Reversed } else { Self::Kept }
+    }
+
     /// Of the image of a force, a displacement or a direction
     pub fn of(self, image: [f64; 3]) -> [f64; 3] {
         match self {
@@ -114,6 +119,10 @@ impl Turn {
     pub fn axis(self, axis: usize) -> (usize, bool) {
         let to = (0..3).find(|d| self.from[*d] == axis).unwrap_or(axis);
         (to, self.flip[to])
+    }
+
+    pub fn keeps_axes(self) -> bool {
+        self.from == Self::SAME.from
     }
 
     /// Of a cell or node among `count` of them along x, y and z.
@@ -294,10 +303,15 @@ impl Symmetry {
     }
 
     /// What lies beyond the end of the computed grid along each axis: nothing, or its image as under these loads. For each
-    /// load, or once for all of them.
-    pub(crate) fn mirrored(&self) -> Vec<Mirrored> {
+    /// load, or once for all of them. With `turning` forces of uncertain direction: for the load as entered, then for a force along x, y and z.
+    pub(crate) fn mirrored(&self, turning: bool) -> Vec<Mirrored> {
         let of = |load| std::array::from_fn(|d| self.halved[d].then(|| self.movement(load, d)));
-        (0..self.reversed.len()).map(of).collect()
+        let mut all: Vec<Mirrored> = (0..self.reversed.len()).map(of).collect();
+        if turning && !self.is_share_alone() {
+            let along = |axis| std::array::from_fn(|d| self.halved[d].then(|| Loads::along(axis, Turn::mirror(d))));
+            all.extend((0..3).map(along));
+        }
+        all
     }
 
     fn loads(&self, load: usize, axis: usize) -> Loads {
@@ -353,7 +367,7 @@ impl Symmetry {
     }
 
     /// The half, quarter or eighth of the problem that is computed. What two halves have in common only nearly, because
-    /// the triangles of a surface differ, becomes their mean.
+    /// the triangles of a surface differ, becomes their mean. Each force of uncertain direction has to fall onto itself.
     pub(crate) fn reduce(
         &self,
         grid: &Grid,
@@ -362,11 +376,6 @@ impl Symmetry {
     ) -> Result<Grid, JobError> {
         self.join_zones(grid, &mut problem.zones)?;
         let mut half = *grid;
-        if self.halved.contains(&true) && !problem.turning.is_empty() {
-            return Err(JobError::BadInput(
-                "forces of uncertain direction need the whole grid".into(),
-            ));
-        }
         for axis in (0..3).filter(|d| self.halved[*d]) {
             half = halve(&half, axis, &|load| self.loads(load, axis), inside, problem)?;
         }
@@ -504,6 +513,15 @@ fn halve(
     }
     problem.load = halves;
     problem.output = halved(&problem.output, loads(0))?;
+    for turning in &mut problem.turning {
+        let mut spread = room_for(nodes)?;
+        spread.extend((0..nodes).map(|node| {
+            let at = place(count, node);
+            let share = if at[axis] == cells[axis] { 0.25 } else { 0.5 };
+            share * (turning.spread[number(all, at)] + turning.spread[number(all, mirror.place(all, at))])
+        }));
+        turning.spread = spread;
+    }
     // One that acts with every load goes on as all of them do.
     for (n, force) in problem.body_force.iter_mut().enumerate() {
         let image = loads(n).of(mirror.vector(*force));

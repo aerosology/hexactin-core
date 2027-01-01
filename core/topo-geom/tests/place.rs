@@ -1518,6 +1518,7 @@ fn a_single_layer_between_held_faces_does_not_move_along_z() {
             max_stress: None,
             conservatism: None,
             bending_modes: false,
+            solver_tolerance: None,
         };
         let (young, poisson) = (STEEL.young, STEEL.poisson);
         let mut job = Optimization::on_cut_grid(&grid(1), &held.inside, held.problem, parameters, None).unwrap();

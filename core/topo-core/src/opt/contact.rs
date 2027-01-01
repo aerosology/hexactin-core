@@ -3,6 +3,7 @@
 use super::weight;
 use super::{MOST_ROUNDS, Optimization, Search};
 use crate::discretization::LOOSE;
+use crate::gradients::TOLERANCE;
 use crate::job::{Context, JobError};
 
 /// The contact is found once the force on contacts that hold and pull, or push and do not hold, is at most this share
@@ -38,7 +39,7 @@ impl Optimization {
             self.on.set_load(n);
             self.on.set_contact(holds);
             self.on.set_density(cx, &self.physical)?;
-            self.on.solve(cx, load, displacement)?;
+            self.on.solve(cx, TOLERANCE, load, displacement)?;
             let forces = self.on.contact_forces(displacement)?;
             // The load counts as well: pulled across its bolts, a part hardly pushes on them.
             let load: f64 = load.iter().map(|f| f.abs()).sum();

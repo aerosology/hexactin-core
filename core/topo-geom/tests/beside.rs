@@ -155,6 +155,7 @@ fn effects(part: Part, cell: f64, conditions: Vec<FaceCondition>) -> Result<(f64
             max_stress: None,
             conservatism: None,
             bending_modes: false,
+            solver_tolerance: None,
         };
         let start = Start {
             parameters,

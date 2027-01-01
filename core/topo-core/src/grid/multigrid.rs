@@ -1211,6 +1211,7 @@ mod tests {
                 max_stress: None,
                 conservatism: None,
                 bending_modes: false,
+                solver_tolerance: None,
             };
             let mut on = Cubes::new(&grid, None, &problem, &parameters, &[[None; 3]]).unwrap();
             let (pool, cancel) = (Pool::new(), CancelWord::new());
@@ -1354,6 +1355,7 @@ mod tests {
             max_stress: None,
             conservatism: None,
             bending_modes: false,
+            solver_tolerance: None,
         };
         let mut on = Cubes::new(&grid, Some(&inside), &problem, &parameters, &[[None; 3]]).unwrap();
         let (pool, cancel) = (Pool::new(), CancelWord::new());

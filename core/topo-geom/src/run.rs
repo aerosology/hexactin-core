@@ -65,6 +65,44 @@ impl Start {
         } = self.parameters;
         (self.for_evaluation || max_stress.is_some()).then_some(filter_radius)
     }
+
+    fn take_half(&mut self, conditions: &[FaceCondition], grid: &Grid, symmetry: &Symmetry) -> Result<(), JobError> {
+        let cells = [grid.cell_count(), symmetry.computed(grid.cells).iter().product()];
+        self.take_share(conditions, cells, |cell| symmetry.computed_cell(grid.cells, cell).0)
+    }
+
+    /// Whether the whole is computed in spite of a symmetry. An optimizer outside that is made for version 1.4 or older has designs of the
+    /// whole with forces of uncertain direction.
+    fn needs_whole(&self, conditions: &[FaceCondition]) -> bool {
+        self.for_evaluation && conditions.iter().any(is_turning)
+    }
+
+    /// Up to version 1.4 a symmetric part with forces of uncertain direction was computed as a whole. A design saved from there becomes that
+    /// of the share: `of_cell` gives for each of the `whole` cells the computed one that stands for it.
+    fn take_share(
+        &mut self,
+        conditions: &[FaceCondition],
+        [whole, computed]: [usize; 2],
+        of_cell: impl Fn(usize) -> usize,
+    ) -> Result<(), JobError> {
+        let Some(State { design, asymptotes, .. }) = &mut self.from else {
+            return Ok(());
+        };
+        let differs = design.len() != whole || !asymptotes.len().is_multiple_of(whole);
+        if differs || whole == computed || !conditions.iter().any(is_turning) {
+            return Ok(());
+        }
+        for values in [design, asymptotes] {
+            let mut share = try_vec(0.0, values.len() / whole * computed)?;
+            for (share, values) in share.chunks_exact_mut(computed).zip(values.chunks_exact(whole)) {
+                for (cell, x) in values.iter().enumerate() {
+                    share[of_cell(cell)] += x * computed as f64 / whole as f64;
+                }
+            }
+            *values = share;
+        }
+        Ok(())
+    }
 }
 
 /// A part takes two steps before its first iteration, so that a cancel works in between. Each stage frees the one
@@ -211,6 +249,14 @@ fn spare(
     Ok(())
 }
 
+fn is_turning(condition: &FaceCondition) -> bool {
+    match condition {
+        FaceCondition::Within { condition, .. } => is_turning(condition),
+        FaceCondition::Force { aim, .. } => aim.is_some(),
+        _ => false,
+    }
+}
+
 fn single(from: &[f64], to: &mut [f32]) {
     to.iter_mut().zip(from).for_each(|(to, x)| *to = *x as f32);
 }
@@ -243,7 +289,7 @@ impl Stage {
         match self {
             Self::Part(part, mut start) => {
                 let part = match start.coarse.take() {
-                    Some(iterations) => match Run::coarse(part, &start, iterations, cx)? {
+                    Some(iterations) => match Run::coarse(part, &mut start, iterations, cx)? {
                         Ok(run) => return Ok(Self::Running(Box::new(run))),
                         Err(part) => part,
                     },
@@ -270,9 +316,17 @@ impl Stage {
                     let folded = if chosen.is_empty() {
                         None
                     } else {
-                        let images = images(&surface, &conditions, &together, &chosen, mirror_each, cx)?;
+                        let mut images = images(&surface, &conditions, &together, &chosen, mirror_each, cx)?;
+                        if start.needs_whole(&conditions) {
+                            images.iter_mut().flatten().for_each(|image| image.loads = None);
+                        }
                         Some(Folded::by_load(&volume.mesh, &images, cx)?)
                     };
+                    if let Some(folded) = &folded {
+                        let whole = volume.mesh.kinds.len();
+                        let cells = [whole, whole / folded.copies()];
+                        start.take_share(&conditions, cells, |cell| folded.computed_cell(cell).0)?;
+                    }
                     let (mut problem, mut acts) =
                         place_on_mesh(&surface, &volume, material, &conditions, folded.as_ref(), false, cx)?;
                     acts.split(&mut problem, &together, &weights, worst)?;
@@ -306,7 +360,13 @@ impl Stage {
                     }
                     half_alone(&surface, &conditions, &together, half, cx)?
                 } else {
-                    symmetry(&surface, &conditions, &together, &chosen, mirror_each, cx)?
+                    let symmetry = symmetry(&surface, &conditions, &together, &chosen, mirror_each, cx)?;
+                    if start.needs_whole(&conditions) {
+                        Symmetry::new(&chosen, [false; 3])
+                    } else {
+                        start.take_half(&conditions, &grid, &symmetry)?;
+                        symmetry
+                    }
                 };
                 let mut placed = place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?
                     .split(&together, &weights, worst)?;
@@ -383,11 +443,11 @@ impl Run {
     /// Gives the part back if the run has to begin with the cubes of its grid.
     fn coarse(
         part: PartInGrid,
-        start: &Start,
+        start: &mut Start,
         iterations: usize,
         cx: &Context<'_>,
     ) -> Result<Result<Self, PartInGrid>, JobError> {
-        let Start { parameters, from, .. } = start;
+        let Start { parameters, .. } = *start;
         if part.volume.is_some() {
             return bad("only a part in a grid of cubes can start with larger ones");
         }
@@ -409,7 +469,8 @@ impl Run {
             cx,
         )?;
         let computed = symmetry.computed(coarse.cells);
-        let from = match from {
+        start.take_half(&part.conditions, &part.grid, &symmetry)?;
+        let from = match &start.from {
             Some(state) if state.iterations >= iterations => return Ok(Err(part)),
             Some(state) => match coarser_state(computed, state)? {
                 Some(state) => Some(state),
@@ -441,7 +502,7 @@ impl Run {
                 Some(placed.inside),
                 placed.problem,
                 &symmetry,
-                *parameters,
+                parameters,
                 from,
             )
             .map(|job| (job, placed.acts))
@@ -458,7 +519,7 @@ impl Run {
             finer: Some(Finer {
                 part,
                 symmetry,
-                parameters: *parameters,
+                parameters,
                 iterations,
                 computed,
             }),

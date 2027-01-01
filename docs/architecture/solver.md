@@ -15,10 +15,10 @@ dominates the computing time.
 
 ## Conjugate gradients
 
-All cases use the preconditioned conjugate gradient method [[1]](#references) in double precision. The multigrid variants start from the solution
-of the previous design. The iteration ends when the Euclidean norm of the preconditioned residual has fallen to $`10^{-8}`$ of its value for
-$`\mathbf u = \mathbf 0`$. After 1000 iterations without convergence the job fails with an error. This occurs above all when the supports leave a
-rigid body motion free.
+All cases use the preconditioned conjugate gradient method [[1]](#references) in double precision. The multigrid variants start from the solution of
+the previous design. The iteration ends when the Euclidean norm of the preconditioned residual has fallen to $`10^{-8}`$ of its value for
+$`\mathbf u = \mathbf 0`$, or to the value of [`solverTolerance`](../notes/optimization.md#accuracy-of-the-solutions). After 1000 iterations
+without convergence the job fails with an error. This occurs above all when the supports leave a rigid body motion free.
 
 The preconditioners work in single precision, except for the coarse levels of the algebraic multigrid method. This halves their memory traffic.
 They only affect the number of iterations: the residual is computed in double precision, so the accuracy of the solution remains that of the

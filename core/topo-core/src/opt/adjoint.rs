@@ -17,14 +17,17 @@ pub struct Densities<'a> {
 
 /// Start vectors of the equations for one value
 pub struct Adjoint {
+    /// Of the solver
+    tolerance: f64,
     /// The displacement if the derivative of the value with respect to the displacement were the load
     displacement: Vec<f64>,
     filtered: Vec<f64>,
 }
 
 impl Adjoint {
-    pub fn new(nodes: usize) -> Result<Self, JobError> {
+    pub fn new(nodes: usize, tolerance: f64) -> Result<Self, JobError> {
         Ok(Self {
+            tolerance,
             displacement: try_vec(0.0, 3 * nodes)?,
             filtered: try_vec(0.0, nodes)?,
         })
@@ -48,7 +51,7 @@ impl Adjoint {
             weight,
             load,
         } = *densities;
-        let iterations = on.solve(cx, pull, &mut self.displacement)?;
+        let iterations = on.solve(cx, self.tolerance, pull, &mut self.displacement)?;
         on.add_energy(cx, -1.0, u, &self.displacement, &mut change)?;
         if let Some(weight) = weight {
             weight.add_change(cx.pool, load, 1.0, physical, &self.displacement, &mut change);

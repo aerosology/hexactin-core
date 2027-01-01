@@ -129,7 +129,7 @@ impl Update<'_> {
         }
         let with_goals = kept_if_fitted(goals.len()) * len;
         if self.curvature != Curvature::Least && kept.len() < with_goals {
-            // Versions before 1.6.0 did not save them.
+            // Versions before 1.7.0 did not save them.
             let mut more = try_vec(f64::NAN, with_goals)?;
             more[..kept.len()].copy_from_slice(kept);
             *kept = more;
