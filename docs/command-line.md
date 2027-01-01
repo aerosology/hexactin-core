@@ -173,7 +173,8 @@ Without `cases` all forces act at the same time. With it they act in groups, one
 | `weight` | Above 0. The optimization minimizes the weighted mean of the compliances; only the ratios of the weights matter. |
 
 With `"worst": true` beside `cases` the optimization minimizes the highest compliance instead, each multiplied by its weight. The mean can hide a load
-case in which the part is much less stiff than in the others.
+case in which the part is much less stiff than in the others. The program prints the compliance of the worst load case without its weight. With
+different weights this value jumps when another load case becomes the worst; that does not mean that the optimization diverges.
 
 Supports and zones belong to every load case, and so does a body force unless one of the load cases names it: then it acts only in those that do.
 Twice the force already counts four times as much at equal weight, because the compliance is proportional to its square. Load cases are not available

@@ -127,10 +127,12 @@ replaces the absolute constant of [[5]](#references), which would depend on unit
 | Bounds of $`d_e`$ | 0.002 and 1, for the worst load case 0.002 and 10 | 0.01 and 10 |
 | $`r_e`$ | $`10^{-6} / (2\, d_e)`$ times the mean absolute derivative of the objective | $`10^{-5}\, c\; \partial V / \partial \rho_e`$ |
 | A density between its bounds that has not moved | Gets a step just large enough to show the curvature again, because the difference of its two derivatives is only rounding | Follows the rule above |
-| Volume | Approximated like the objective | Linear |
+| Volume | Approximated as $`d_e^2 / (\rho_e + d_e - y_e)`$ times its derivative | Linear; in the dual below approximated as well |
+| Prescribed zones | Densities stay within [0.99, 1] and [0, 0.01] | Densities stay 1 and 0 |
 
-With the upper bound 10 the worst load case of a bracket had after 50 iterations the compliance that took more than 80 with the bound 1. For a single
-objective that consists mostly of weight, the bound 1 gives the better parts.
+With the upper bound 10 the worst load case of a bracket with cells of 2 mm had after 50 iterations the compliance that took more than 80 with the
+bound 1. With a body force the compliance after 100 iterations became between 2 % lower and 2 % higher. For a single objective that consists mostly
+of weight, the bound 1 gives the better parts.
 
 With a multiplier $`\lambda \ge 0`$ for the volume, $`P_e = p_e + \lambda\, d_e^2\, \partial V / \partial \rho_e`$, the new density for a single
 objective is
@@ -139,7 +141,7 @@ objective is
 \rho_e^{\text{new}} = \mathrm{clip}\!\left( \rho_e + d_e\, \frac{\sqrt{q_e} - \sqrt{P_e}}{\sqrt{q_e} + \sqrt{P_e}} \right) .
 ```
 
-`clip` limits the change to `moveLimit` and to $`0.9\, d_e`$, and the value to the interval $`[0, 1]`$. Prescribed zones keep the densities 1 and 0.
+`clip` limits the change to `moveLimit` and to $`0.9\, d_e`$, and the value to its bounds.
 If the approximated volume stays below the admissible value with $`\lambda = 0`$, this is the next design. Otherwise $`\lambda`$
 is found such that it reaches that value. The actual volume can
 deviate slightly, because of the approximation and the projection; it is determined in the next iteration. In the first iterations the move limit can prevent the value from being reached. The last
@@ -158,9 +160,10 @@ apart. Each weighted compliance gets its own approximation $`\tilde c_k`$ of the
 Its dual [[4]](#references) has one multiplier $`\mu_k \ge 0`$ for each load case, with $`\sum_k \mu_k = 1`$, and the multiplier $`\lambda`$ of the volume. For given
 multipliers the densities follow from the formula above with $`p_e = \sum_k \mu_k\, p_{k,e}`$ and $`q_e = \sum_k \mu_k\, q_{k,e}`$. The dual is concave;
 it is maximized by Newton's method with a logarithmic barrier [[6]](#references), which is reduced to $`10^{-8}`$ of the highest compliance. This
-takes about 26 passes over the cells. With the $`\mu_k`$ found, $`\lambda`$ is determined
+usually takes 20 to 35 passes over the cells. With the $`\mu_k`$ found, $`\lambda`$ is determined
 as before. The derivatives of all load cases belong to the saved state, which
-therefore has 4 plus the number of load cases values per cell. The `compliance` of an iteration is that of the worst load case without its weight.
+therefore has 4 plus the number of load cases values per cell. The `compliance` of an iteration is that of the worst load case without its weight, so with different weights it jumps when another load
+case becomes the worst.
 
 ### Update for a light and safe part
 
@@ -174,7 +177,7 @@ the relative derivatives of the load cases, so a load case with small forces cou
 represented by the power mean of its stress with exponent 12, scaled to the highest stress of the finished part [[7]](#references). The finished
 part consists of the cells with a density of at least 0.5; it is analyzed from $`\beta = 8`$ on in every third iteration, whenever $`\beta`$ is increased and at the end. In between, its highest stress is assumed to change
 as the power mean does, which shortened a run on a bracket with three load cases by 25 %. Before $`\beta = 8`$, twice the power mean is used as an estimate. Each
-limit is one more constraint $`\tilde s_k(\mathbf y) \le 1`$ with an approximation and a multiplier of its own in the dual described above. The volume has the approximation $`d_e^2 / (\rho_e + d_e - y_e)`$ there. The multipliers are bounded, so
+limit is one more constraint $`\tilde s_k(\mathbf y) \le 1`$ with an approximation and a multiplier of its own in the dual described above. The multipliers are bounded, so
 that a design far outside the limits still has a next one. No step asks for more than about 10 % less stress. If the finished part does not carry
 a load case, the compliance of that load case takes the place of its stress.
 

@@ -21,7 +21,7 @@ const CLOSER: f64 = 0.7;
 /// …and stay within these distances.
 const NEAREST: f64 = 0.002;
 const FARTHEST: f64 = 1.0;
-/// For the highest of several goals, which is as low in half the iterations with it. A single goal that is mostly weight gets worse.
+/// For the highest of several goals: a bracket settled in about half the iterations with it. A single goal that is mostly weight got worse.
 const FARTHEST_OF_SEVERAL: f64 = 10.0;
 /// A density keeps this share of its distance to an asymptote.
 const KEPT: f64 = 0.1;

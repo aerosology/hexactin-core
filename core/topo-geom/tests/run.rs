@@ -73,6 +73,8 @@ struct Case {
     cell: f64,
     chosen: Vec<Turn>,
     more: Vec<FaceCondition>,
+    /// The worst of these loads counts, if there are any.
+    together: Vec<Vec<usize>>,
     parameters: Parameters,
     coarse: Option<usize>,
     from: Option<State>,
@@ -85,6 +87,7 @@ impl Case {
             cell: 1.0,
             chosen: vec![],
             more: vec![],
+            together: vec![],
             parameters: PARAMETERS,
             coarse,
             from: None,
@@ -105,9 +108,9 @@ impl Case {
                 poisson: 0.3,
             },
             conditions,
-            together: vec![],
-            weights: vec![],
-            worst: false,
+            weights: vec![1.0; self.together.len()],
+            worst: !self.together.is_empty(),
+            together: self.together,
             chosen: self.chosen,
             mirror_each: false,
             half: [None; 3],
@@ -313,8 +316,22 @@ fn a_saved_design_goes_on_where_it_was() {
         },
         ..Case::new(Some(8))
     };
+    let worst = || {
+        let (surface, _) = beam(1.0);
+        let force = FaceCondition::Force {
+            triangles: where_all(&surface, |p| p[0] == 24.0),
+            force: [0.0, 70.0, 0.0],
+            per: Per::Total,
+            aim: None,
+        };
+        Case {
+            more: vec![force],
+            together: vec![vec![1], vec![3]],
+            ..plain()
+        }
+    };
     on(2, |cx| {
-        for case in [&plain as &dyn Fn() -> Case, &mechanism, &light] {
+        for case in [&plain as &dyn Fn() -> Case, &mechanism, &light, &worst] {
             let mut whole = case().start(cx).unwrap();
             go(&mut whole, cx, 12);
             for at in [5, 8, 10] {

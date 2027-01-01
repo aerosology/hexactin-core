@@ -5,8 +5,8 @@
 With the field `vibration` of `optimize-part` the module looks for the part that, with a given amount of material, has the highest lowest natural
 frequency. Devices that the part carries swing along. The loads have no influence on the shape; stress and displacement are only evaluated for them
 at the end. With `leastFrequency` it looks for the lightest part whose lowest natural frequency is at least as high as asked for; this is
-described under [Least frequency](#least-frequency). The method belongs to the optimizer for [load cases](load-cases.md) and is, like it, available in
-the browser only.
+described under [Least frequency](#least-frequency). The method belongs to the optimizer in TypeScript that also treats a limited stress in several
+[load cases](load-cases.md#course-of-an-optimization), and is, like it, available in the browser only.
 
 ## Problem statement
 

@@ -223,23 +223,8 @@ mod tests {
             }
             factors[3..].copy_from_slice(&[[1.0, 0.0], [0.0; 2]]);
         };
-        let balance = Balance {
-            goals: &goals,
-            excess: [0.0, -1.0],
-            place: &place,
-            factors: &factors,
-        };
-        let shares = balance.shares(&NativePool::new(3).unwrap(), cells);
-        let rounds = calls.load(Relaxed) / cells;
-        assert!(rounds < 30, "{rounds}");
-        assert_eq!(shares, balance.shares(&Pool::new(), cells));
-        assert!(
-            (shares.iter().sum::<f64>() - 1.0).abs() < 1e-12 && shares[2] < 1e-5,
-            "{shares:?}"
-        );
-
         // The highest goal by its approximation, with the multiplier of the volume by bisection
-        let highest = |share: f64| {
+        let highest = |excess: f64, share: f64| {
             let all = [share, 1.0 - share, 0.0];
             let (mut low, mut high) = (0.0f64, 1e3);
             let mut found = 0.0;
@@ -254,7 +239,7 @@ mod tests {
                     (0..2).for_each(|n| sums[n] -= own[n] * down * (y - at.x) / 4.0);
                     sums[2] += up * (y - at.x);
                 }
-                if sums[2] > 0.0 {
+                if sums[2] / 4.0 + excess > 0.0 {
                     low = price
                 } else {
                     high = price
@@ -263,9 +248,26 @@ mod tests {
             }
             found
         };
-        let best = highest(shares[0]);
-        for other in [0.0, 0.25, 0.5, 0.75, 1.0, shares[0] - 1e-3, shares[0] + 1e-3] {
-            assert!(best < highest(other), "{other} {shares:?}");
+        for excess in [0.0, 0.05, -0.02] {
+            let balance = Balance {
+                goals: &goals,
+                excess: [excess, -1.0],
+                place: &place,
+                factors: &factors,
+            };
+            calls.store(0, Relaxed);
+            let shares = balance.shares(&NativePool::new(3).unwrap(), cells);
+            let rounds = calls.load(Relaxed) / cells;
+            assert!(rounds < 35, "{rounds}");
+            assert_eq!(shares, balance.shares(&Pool::new(), cells));
+            assert!(
+                (shares.iter().sum::<f64>() - 1.0).abs() < 1e-12 && shares[2] < 1e-5,
+                "{shares:?}"
+            );
+            let best = highest(excess, shares[0]);
+            for other in [0.0, 0.25, 0.5, 0.75, 1.0, shares[0] - 1e-3, shares[0] + 1e-3] {
+                assert!(best < highest(excess, other), "{excess} {other} {shares:?}");
+            }
         }
     }
 

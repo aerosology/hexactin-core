@@ -883,7 +883,7 @@ fn check_saved(
     let contacts = problem.contacts.len() * (problem.load.len() / (3 * nodes));
     let has_goal = !problem.output.is_empty() || limited;
     // By the method of moving asymptotes after its first iteration
-    let goals = if problem.worst { problem.weights.len() } else { 1 };
+    let goals = if problem.worst { problem.weights.len().max(1) } else { 1 };
     let moves = has_goal || problem.weighs() || goals > 1;
     let is_kept = |iterations, asymptotes: &[f64]| {
         if iterations == 0 || !moves {
