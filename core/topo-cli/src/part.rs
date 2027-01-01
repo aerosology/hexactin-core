@@ -1,6 +1,6 @@
 //! Own parts: the faces of a file, and a job file computed to an STL file. `docs/command-line.md` describes both.
 
-use serde::Deserialize;
+use crate::job_file::{self, AimEntry, BodyEntry, Entry, ParametersEntry, PerEntry, ZoneEntry};
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
@@ -10,197 +10,14 @@ use topo_core::job::{Context, Job, Status};
 use topo_core::opt::Iteration;
 use topo_core::problem::{Aim, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
-use topo_geom::place::{Body, FaceCondition, Per, Spot, plan, sampling_grid, turns};
+use topo_geom::place::{Body, FaceCondition, Spot, plan, sampling_grid, turns};
 use topo_geom::run::{PartInGrid, Run, Stage, Start};
 use topo_geom::{AtNodes, Fitted, OpenFile, Part, Surface, Volume, body_fitted, flat_fitted, iso_surface, msh, vtu};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-/// The names are those of `OptimizePartSpec` in `interface/protocol.ts`, with faces instead of triangles.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct JobFile {
-    /// Relative to the job file.
-    file: String,
-    /// Between the triangles of two faces, in degrees.
-    angle: f64,
-    /// Edge of the cubes. A mesh file has its own cells and none of these.
-    cell_size: Option<f64>,
-    material: MaterialEntry,
-    conditions: Vec<Entry>,
-    /// Without it all forces act together.
-    cases: Option<Vec<CaseEntry>>,
-    #[serde(default)]
-    symmetry: Vec<String>,
-    continuation: Option<ContinuationEntry>,
-    parameters: ParametersEntry,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MaterialEntry {
-    young: f64,
-    poisson: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CaseEntry {
-    weight: f64,
-    /// Their numbers among the conditions, from 0
-    forces: Vec<usize>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ContinuationEntry {
-    coarse_iterations: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ParametersEntry {
-    volume_fraction: f64,
-    penalty: f64,
-    epsilon: f64,
-    filter_radius: f64,
-    move_limit: f64,
-    beta_interval: usize,
-    beta_max: f64,
-    max_iterations: usize,
-    tolerance: f64,
-    max_compliance: Option<f64>,
-    max_displacement: Option<f64>,
-    max_stress: Option<f64>,
-    conservatism: Option<f64>,
-    #[serde(default)]
-    bending_modes: bool,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum PerEntry {
-    Total,
-    Area,
-}
-
-impl From<PerEntry> for Per {
-    fn from(per: PerEntry) -> Self {
-        match per {
-            PerEntry::Total => Self::Total,
-            PerEntry::Area => Self::Area,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(
-    rename_all = "lowercase",
-    deny_unknown_fields,
-    expecting = "`aim` needs \"any\", or `normal` and `angle` and nothing else"
-)]
-enum AimEntry {
-    Any,
-    #[serde(untagged)]
-    Around {
-        normal: usize,
-        angle: f64,
-    },
-}
-
-/// The condition then acts on what lies at most `radius` away from `center` only, or between the planes through both
-/// points, across the line from one to the other.
-#[derive(Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SpotEntry {
-    center: Option<[f64; 3]>,
-    radius: Option<f64>,
-    from: Option<[f64; 3]>,
-    to: Option<[f64; 3]>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
-enum Entry {
-    Fixed {
-        faces: Vec<u32>,
-        within: Option<SpotEntry>,
-        components: [bool; 3],
-    },
-    Force {
-        faces: Vec<u32>,
-        within: Option<SpotEntry>,
-        force: [f64; 3],
-        per: PerEntry,
-        aim: Option<AimEntry>,
-        /// Where the whole force acts, which may be beside the part.
-        at: Option<[f64; 3]>,
-    },
-    Output {
-        faces: Vec<u32>,
-        within: Option<SpotEntry>,
-        direction: [f64; 3],
-    },
-    Spring {
-        faces: Vec<u32>,
-        within: Option<SpotEntry>,
-        stiffness: [f64; 3],
-        per: PerEntry,
-    },
-    Bolt {
-        faces: Vec<u32>,
-        within: Option<SpotEntry>,
-        head: Option<f64>,
-        ends: [bool; 2],
-    },
-    #[serde(rename = "body-force")]
-    BodyForce {
-        force: [f64; 3],
-    },
-    Solid(ZoneEntry),
-    Void(ZoneEntry),
-}
-
-#[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum ZoneEntry {
-    Near {
-        faces: Vec<u32>,
-        within: Option<SpotEntry>,
-        depth: f64,
-        #[serde(default)]
-        straight: bool,
-    },
-    In {
-        body: BodyEntry,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
-enum BodyEntry {
-    Box {
-        min: [f64; 3],
-        max: [f64; 3],
-    },
-    Cylinder {
-        from: [f64; 3],
-        to: [f64; 3],
-        radius: f64,
-    },
-    Cone {
-        from: [f64; 3],
-        to: [f64; 3],
-        radii: [f64; 2],
-    },
-    /// What the surface in a file encloses, in the coordinates of the part. Relative to the job file.
-    File {
-        file: String,
-    },
-}
-
 /// In the order of [`turns`].
-const SYMMETRIES: [&str; 12] = [
+pub const SYMMETRIES: [&str; 12] = [
     "x", "y", "z", "x=y", "x=-y", "y=z", "y=-z", "z=x", "z=-x", "turn-x", "turn-y", "turn-z",
 ];
 
@@ -432,22 +249,8 @@ impl Outcome {
     }
 }
 
-fn read_job(path: &Path) -> Result<JobFile> {
-    let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let file: JobFile = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if file.cases.as_ref().is_some_and(Vec::is_empty) {
-        return Err("\"cases\" has no load case".into());
-    }
-    Ok(file)
-}
-
-/// How many load cases a job has; `None` if all its forces act together.
-pub fn cases(path: &Path) -> Result<Option<usize>> {
-    Ok(read_job(path)?.cases.map(|cases| cases.len()))
-}
-
 pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration)) -> Result<Outcome> {
-    let file = read_job(path)?;
+    let file = job_file::read(path)?;
     let open = |name: &str| read(&path.parent().unwrap_or(Path::new("")).join(name), cx);
     let part = open(&file.file)?;
     let of_triangle = part.faces(file.angle)?.of_triangle;
@@ -724,55 +527,6 @@ mod tests {
         assert!(missing.contains("none.stl"), "{missing}");
     }
 
-    /// Every entry there is in version 1.0. This text only changes with version 2.0.
-    #[test]
-    fn a_job_file_of_version_1_0_is_read() {
-        let read = |job: &str| serde_json::from_str::<JobFile>(job).unwrap();
-        let all = read(
-            r#"{
-                "file": "part.stl", "angle": 30, "cellSize": 2.5, "material": {"young": 2000, "poisson": 0.3},
-                "symmetry": ["x", "y", "z", "x=y", "x=-y", "y=z", "y=-z", "z=x", "z=-x", "turn-x", "turn-y", "turn-z"],
-                "continuation": {"coarseIterations": 60},
-                "conditions": [
-                    {"type": "fixed", "faces": [8], "components": [true, false, true], "within": {"center": [1, 2, 3], "radius": 6}},
-                    {"type": "force", "faces": [0], "force": [100, 0, 20], "per": "total", "aim": "any"},
-                    {"type": "force", "faces": [0], "force": [1, 0, 2], "per": "area", "aim": {"normal": 1, "angle": 15}},
-                    {"type": "spring", "faces": [3], "stiffness": [1, 0, 3], "per": "area", "within": {"from": [1, 2, 3], "to": [1, 2, 6]}},
-                    {"type": "bolt", "faces": [9], "head": 22, "ends": [true, false], "within": {"from": [1, 2, 3], "to": [1, 2, 6]}},
-                    {"type": "bolt", "faces": [9], "head": null, "ends": [true, true]},
-                    {"type": "output", "faces": [1], "direction": [0, 0, 1], "within": {"center": [1, 2, 3], "radius": 6}},
-                    {"type": "body-force", "force": [0, 0, -7.7e-5]},
-                    {"type": "solid", "faces": [1], "depth": 5, "straight": true, "within": {"center": [1, 2, 3], "radius": 6}},
-                    {"type": "void", "faces": [7], "depth": 5},
-                    {"type": "void", "body": {"kind": "box", "min": [0, 0, 0], "max": [5, 5, 5]}},
-                    {"type": "solid", "body": {"kind": "cylinder", "from": [0, 0, 0], "to": [0, 0, 5], "radius": 2}}
-                ],
-                "parameters": {
-                    "volumeFraction": 0.4, "penalty": 3, "epsilon": 1e-6, "filterRadius": 3.75, "moveLimit": 0.05,
-                    "betaInterval": 10, "betaMax": 128, "maxIterations": 100, "tolerance": 1e-5,
-                    "maxCompliance": 1, "maxDisplacement": 0.1, "maxStress": 50, "conservatism": 1, "bendingModes": true
-                }
-            }"#,
-        );
-        assert!(all.symmetry.iter().all(|name| SYMMETRIES.contains(&name.as_str())));
-        assert!(all.parameters.bending_modes);
-        let least = read(
-            r#"{
-                "file": "part.msh", "angle": 30, "material": {"young": 2000, "poisson": 0.3},
-                "conditions": [{"type": "solid", "faces": [1], "depth": 5}],
-                "parameters": {
-                    "volumeFraction": 0.4, "penalty": 3, "epsilon": 1e-6, "filterRadius": 3.75, "moveLimit": 0.05,
-                    "betaInterval": 10, "betaMax": 128, "maxIterations": 100, "tolerance": 1e-5
-                }
-            }"#,
-        );
-        assert!(least.symmetry.is_empty() && !least.parameters.bending_modes);
-        assert!(matches!(
-            least.conditions[0],
-            Entry::Solid(ZoneEntry::Near { straight: false, .. })
-        ));
-    }
-
     #[test]
     fn a_job_that_cannot_be_meant_is_refused_by_name() {
         let face = refusal("face", |job| job["conditions"][0]["faces"][0] = 99.into());
@@ -789,16 +543,6 @@ mod tests {
         assert!(fixed.contains("load 1: condition 1 is no force"), "{fixed}");
         let symmetry = refusal("symmetry", |job| job["symmetry"] = serde_json::json!(["w"]));
         assert!(symmetry.contains("\"w\""), "{symmetry}");
-    }
-
-    #[test]
-    fn a_force_may_point_anywhere_or_turn_in_a_plane() {
-        let aim = |text: &str| serde_json::from_str::<AimEntry>(text).unwrap();
-        assert!(matches!(aim("\"any\""), AimEntry::Any));
-        assert!(matches!(
-            aim("{\"normal\": 2, \"angle\": 15}"),
-            AimEntry::Around { normal: 2, .. }
-        ));
     }
 
     #[test]

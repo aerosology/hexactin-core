@@ -10,16 +10,16 @@ still right is for whoever changes the file and for the review.
 | To change | Start at |
 |---|---|
 | a message or a kind of job | `interface/protocol.ts`; `module/src/jobs.ts` has one case per kind; its struct in `core/topo-wasm/src/`; `INTERFACE` only with version 2.0 |
-| a parameter of an optimization | `Parameters` in `core/topo-core/src/problem.rs`; `core/topo-wasm/src/optimize.rs`; `OptimizeParameters` in `interface/protocol.ts` and `parametersOf` in `module/src/jobs.ts`; for the command line `core/topo-cli/src/part.rs` |
+| a parameter of an optimization | `Parameters` in `core/topo-core/src/problem.rs`; `core/topo-wasm/src/optimize.rs`; `OptimizeParameters` in `interface/protocol.ts` and `parametersOf` in `module/src/jobs.ts`; for the command line `core/topo-cli/src/job_file.rs` and `core/topo-cli/src/part.rs` |
 | the loop of an optimization, or its goal | `core/topo-core/src/opt.rs` and the files in `opt/` |
-| load cases | their mean: `core/topo-core/src/opt/analysis.rs`, `Problem::weights` in `core/topo-core/src/problem.rs`, for the command line `core/topo-cli/src/part.rs`; the worst of them and a limited stress as in the next line |
+| load cases | their mean: `core/topo-core/src/opt/analysis.rs`, `Problem::weights` in `core/topo-core/src/problem.rs`, for the command line `core/topo-cli/src/job_file.rs` and `core/topo-cli/src/part.rs`; the worst of them and a limited stress as in the next line |
 | the worst load case, a limited stress with load cases, or the goals of a frequency | `module/src/conducted.ts`; `module/src/load-cases/optimizer.ts`; `interface/cases.ts` |
 | natural frequencies, buckling | `module/src/vibration/frequencies.ts`, `module/src/buckling/factors.ts`; the search of both: `module/src/vibration/search.ts` |
 | the solver for grids of cubes | `core/topo-core/src/grid.rs`; its preconditioner `core/topo-core/src/grid/multigrid.rs` |
 | the solver for free meshes | `core/topo-core/src/mesh.rs`; its preconditioner `core/topo-core/src/mesh/multigrid.rs` |
 | the solver for a single layer | `core/topo-core/src/fronts.rs`, `core/topo-core/src/grid/plane.rs`, `core/topo-core/src/mesh/sheet.rs` |
 | the graphics card | `core/topo-core/src/accelerator.rs`, `core/topo-wasm/src/graphics.rs`, `module/src/graphics.ts`, `module/src/graphics-worker.ts`, `module/src/graphics-shaders.ts` |
-| loads, supports, zones and bolts on faces | `core/topo-geom/src/place.rs` and the files in `place/`; on a mesh `core/topo-geom/src/place/on_mesh.rs`; their way in: `FaceCondition` in `interface/protocol.ts`, `module/src/jobs.ts`, `core/topo-wasm/src/part.rs`, `core/topo-cli/src/part.rs` |
+| loads, supports, zones and bolts on faces | `core/topo-geom/src/place.rs` and the files in `place/`; on a mesh `core/topo-geom/src/place/on_mesh.rs`; their way in: `FaceCondition` in `interface/protocol.ts`, `module/src/jobs.ts`, `core/topo-wasm/src/part.rs`, `core/topo-cli/src/job_file.rs`, `core/topo-cli/src/part.rs` |
 | the analysis for an optimizer outside | `core/topo-core/src/opt/evaluate.rs`, `core/topo-core/src/opt/stress.rs`; `evaluate` in `core/topo-wasm/src/optimize.rs` and `module/src/jobs.ts` |
 | stress and what a support holds | `Optimization::solid` in `core/topo-core/src/opt.rs`, `core/topo-core/src/stress.rs`; `core/topo-geom/src/place/acts.rs`; for the command line `core/topo-cli/src/evaluate.rs` |
 | cutting a result with the part | `module/src/result-mesh.ts`, `module/src/result-tidy.ts`, `module/src/pockets.ts`, and the same in Rust: `core/topo-cli/src/cut.rs`, `core/topo-cli/src/tidy.rs`, `core/topo-cli/src/pockets.rs` |
@@ -53,6 +53,7 @@ The core for the browser.
 | `host.ts` | `serveEngine` connects the engine to its worker. |
 | `engine.ts` | `createEngine`: one job at a time, in steps. |
 | `jobs.ts` | `createJobs`: one case per kind of job, from message to WebAssembly and back. |
+| `opened-part.ts` | For `jobs.ts` the faces, holes, mesh and report of an opened part, as the messages have them. |
 | `core-load.ts` | `loadThreaded`, `loadSingle`, `defaultThreads`. |
 | `pool-worker.ts` | A thread of the pool. |
 | `thread-choice.ts` | `ThreadChoice` looks for the fastest number of threads during a run. |
@@ -269,6 +270,7 @@ What the module calls.
 |---|---|
 | `main.rs` | The commands of `hexactine`. |
 | `part.rs` | Own parts: `faces`, `optimize` a job file, `mesh_file`. |
+| `job_file.rs` | The entries of a job file, `read`; `cases` counts its load cases. |
 | `evaluate.rs` | Stress and displacement of a result: `evaluate` on the cells of the run, `recalculate` along its surface. |
 | `cut.rs` | `cut`: the surface of a result cut with the part, as `result-mesh.ts` does; `bodies_of`. |
 | `tidy.rs` | `tidy`, as `result-tidy.ts`. |

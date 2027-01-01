@@ -14,6 +14,7 @@
 mod case;
 mod cut;
 mod evaluate;
+mod job_file;
 mod part;
 mod pockets;
 mod tidy;
@@ -197,7 +198,7 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
             _ => return Err(USAGE.into()),
         }
     }
-    let cases = part::cases(Path::new(job))?;
+    let cases = job_file::cases(Path::new(job))?;
     let [evaluated, recalculated] =
         [evaluated, recalculated].map(|name| name.map_or(vec![], |name| names(name, cases)));
     // Before the run, which may take hours
