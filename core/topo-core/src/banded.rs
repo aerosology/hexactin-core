@@ -4,13 +4,10 @@ use crate::job::{JobError, try_vec};
 use std::simd::f64x8;
 use std::simd::num::SimdFloat;
 
-/// A pivot below this share of its diagonal entry is lost in single precision. It belongs to a motion that nothing
-/// holds, which the correction leaves out.
-const LOST: f64 = 1e-7;
-
 pub struct Banded {
     pub n: usize,
     band: usize,
+    lost: f64,
     /// Row `i` holds the columns `i - band` to `i`.
     rows: Vec<f64>,
 }
@@ -25,11 +22,13 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 impl Banded {
-    pub fn new(n: usize, band: usize) -> Result<Self, JobError> {
+    /// A pivot below the share `lost` of its diagonal entry belongs to a motion that nothing holds. The solution leaves it out.
+    pub fn new(n: usize, band: usize, lost: f64) -> Result<Self, JobError> {
         let band = band.min(n - 1);
         Ok(Self {
             n,
             band,
+            lost,
             rows: try_vec(0.0, n * (band + 1))?,
         })
     }
@@ -40,6 +39,10 @@ impl Banded {
 
     pub fn set(&mut self, row: usize, column: usize, value: f64) {
         self.rows[row * (self.band + 1) + column + self.band - row] = value;
+    }
+
+    pub fn add(&mut self, row: usize, column: usize, value: f64) {
+        self.rows[row * (self.band + 1) + column + self.band - row] += value;
     }
 
     pub fn factorize(&mut self) {
@@ -56,7 +59,7 @@ impl Banded {
             }
             let diagonal = row[band];
             let pivot = diagonal - dot(&row[..band], &row[..band]);
-            row[band] = if pivot > LOST * diagonal {
+            row[band] = if pivot > self.lost * diagonal {
                 pivot.sqrt()
             } else {
                 f64::INFINITY
@@ -101,7 +104,7 @@ mod tests {
                 }
             }
         }
-        let mut banded = Banded::new(n, 11).unwrap();
+        let mut banded = Banded::new(n, 11, 1e-9).unwrap();
         for (i, row) in full.iter().enumerate() {
             for (j, value) in row.iter().enumerate().take(i + 1).skip(i.saturating_sub(11)) {
                 banded.set(i, j, *value);

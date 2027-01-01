@@ -148,7 +148,7 @@ impl Placed {
     }
 }
 
-/// The solver needs about 850 bytes for each that it computes and 100 for each other one (measured), and a browser gives a
+/// The solver needs about 860 bytes for each that it computes and 100 for each other one (measured), and a browser gives a
 /// page at most 4 GiB: enough for this many with three mirror planes.
 const MOST_CELLS: f64 = 2e7;
 

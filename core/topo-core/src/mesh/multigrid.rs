@@ -23,6 +23,9 @@ const MARGIN: f64 = 1.05;
 const FIRST: usize = 30;
 /// A level with fewer unknowns is solved directly.
 const COARSEST: usize = 600;
+/// A pivot of that level below this share of its diagonal entry is lost in the rounding of the finest level, which is in
+/// single precision.
+const FREE: f64 = 1e-7;
 const ROWS: usize = 256;
 /// A pivot below this share of its diagonal entry is lost in single precision; its direction is left out.
 const LOST: f64 = 1e-6;
@@ -732,7 +735,7 @@ impl<const B: usize, const M: usize> Multigrid<B, M> {
                 let pattern = level.matrix.pattern();
                 let reach =
                     (0..nodes).flat_map(|i| pattern.columns(i).iter().map(move |j| i.saturating_sub(*j as usize)));
-                let direct = Banded::new(M * nodes, M * (reach.max().unwrap_or(0) + 1) - 1)?;
+                let direct = Banded::new(M * nodes, M * (reach.max().unwrap_or(0) + 1) - 1, FREE)?;
                 coarser.push(Coarse { level, step: None });
                 return Ok(Self {
                     smoothing,

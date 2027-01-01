@@ -335,6 +335,43 @@ fn the_solver_copes_with_small_bodies_in_little_material() {
     assert!(fine <= 120, "{fine}");
 }
 
+/// The displacement of the end and the iterations of a part of even density that is held at one end and bent at the other
+fn bent(cells: [usize; 3], density: f64) -> Result<(f64, usize), JobError> {
+    let grid = grid(cells, [1.0; 3]);
+    let end = cells[0] as f64;
+    let share = 1.0 / ((cells[1] + 1) * (cells[2] + 1)) as f64;
+    let load = everywhere(&grid, |x| [0.0, 0.0, if x[0] == end { share } else { 0.0 }]);
+    with_threads(4, |cx| {
+        let mut on = cubes(&grid, clamped(&grid), |_| ());
+        on.set_density(cx, &vec![density; grid.node_count()]).unwrap();
+        let mut u = vec![0.0; load.len()];
+        let iterations = on.solve(cx, &load, &mut u)?;
+        Ok((u[u.len() - 1], iterations))
+    })
+}
+
+/// Where the matrices of the coarser grids lose what a slender part resists bending, the iterations grow a hundredfold, or
+/// there is no end.
+#[test]
+fn the_solver_copes_with_slender_parts() {
+    for (cells, most) in [([300, 4, 4], 10), ([1040, 4, 4], 20), ([200, 120, 1], 60)] {
+        let (moved, iterations) = bent(cells, 1.0).unwrap();
+        assert!(iterations <= most, "{cells:?}: {iterations}");
+        if cells[1] == 4 {
+            // Cells without bending of their own are 3 % too stiff, four across the thickness.
+            let book = (cells[0] as f64).powi(3) / (3.0 * YOUNG * 4f64.powi(4) / 12.0);
+            assert!((moved / book - 0.967).abs() < 2e-3, "{cells:?}: {}", moved / book);
+        }
+    }
+}
+
+/// A bar 2000 times as long as thick: double precision is not enough, and the residual does not show it.
+#[test]
+fn a_wrong_solution_is_refused() {
+    let result = bent([4000, 8, 2], 0.5);
+    assert!(matches!(result, Err(JobError::NotConverged { .. })), "{result:?}");
+}
+
 #[test]
 fn the_graphics_card_takes_two_steps_on_two_levels_only() {
     let on = cubes(&grid([64; 3], [1.0; 3]), vec![false; 3 * 65 * 65 * 65], |_| ());
@@ -623,11 +660,11 @@ fn a_single_layer_is_solved_directly_and_as_exactly() {
                 let first = solve(&density);
                 solve(&vec![1.0; density.len()]);
                 let again = solve(&density);
-                // The multigrid method goes on with its estimates of the eigenvalues.
+                // The multigrid method goes on with its estimates of the eigenvalues, which shifts the iterations a little.
                 assert!(if directly {
                     again == first
                 } else {
-                    again.0 <= first.0 + 2
+                    again.0 <= first.0 + first.0 / 5
                 });
                 first
             })

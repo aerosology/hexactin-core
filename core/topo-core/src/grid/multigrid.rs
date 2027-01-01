@@ -7,9 +7,10 @@
 //! one cycle (a K-cycle: Notay, Vassilevski 2008), which finds the right length of each correction.
 
 use super::coarsen::Coarsening;
+use super::corners;
 use super::elasticity::{BLOCK, Density, Elasticity, FAR, NEAR, cell_matrices, stored_row};
 use super::layout::{Field, Lanes, Layout};
-use super::stencil::{STENCIL, assemble, invert_diagonal, multiply};
+use super::stencil::{Stencil, assemble, invert_diagonal, multiply};
 use crate::accelerator::Grid;
 use crate::banded::Banded;
 use crate::faces::Face;
@@ -28,6 +29,8 @@ const RANGE: f64 = 6.0;
 const MARGIN: f64 = 1.1;
 /// A level with fewer cells is solved directly.
 const COARSEST: usize = 200;
+/// Far above the rounding in double precision, and below what a bar resists that is 500 times as long as thick.
+const LOST: f64 = 1e-9;
 /// On the graphics card only so many of the coarser levels get two steps: there a small level takes as long as a large one.
 const TWICE_ON_CARD: usize = 2;
 
@@ -96,8 +99,7 @@ type Shares = [Packed; 8];
 
 enum Matrix {
     None,
-    /// For each row of nodes [`STENCIL`] rows: neighbor · 9 + row of the block · 3 + column.
-    Stencil(Vec<f32>),
+    Stencil(Stencil),
 }
 
 pub type Estimate = (f64, Field<f32>);
@@ -298,7 +300,7 @@ impl Level {
             matrix: if finest {
                 Matrix::None
             } else {
-                Matrix::Stencil(try_vec(0.0, STENCIL * layout.row * layout.rows())?)
+                Matrix::Stencil(Stencil::new(&layout)?)
             },
             inverse: try_vec(0.0, 6 * layout.len)?,
             largest: 0.0,
@@ -321,7 +323,7 @@ impl Level {
                 finest.material.apply(pool, &self.layout, finest.density, x, y);
                 finest.held.apply(x, y);
             }
-            Matrix::Stencil(matrix) => multiply(pool, &self.layout, matrix, x, y),
+            Matrix::Stencil(stencil) => multiply(pool, &self.layout, stencil, x, y),
         }
     }
 
@@ -339,7 +341,7 @@ impl Level {
             twice,
             matrix: match &self.matrix {
                 Matrix::None => &[],
-                Matrix::Stencil(matrix) => matrix,
+                Matrix::Stencil(stencil) => &stencil.blocks,
             },
             inverse: &self.inverse,
             steps: [(); DEGREE].map(|()| steps.next().unwrap_or_default()),
@@ -482,7 +484,7 @@ impl Multigrid {
             weights,
             supports,
             blocks,
-            direct: Banded::new(3 * order.len(), 3 * furthest + 2)?,
+            direct: Banded::new(3 * order.len(), 3 * furthest + 2, LOST)?,
             solution: vec![0.0; 3 * order.len()],
             order,
             steps,
@@ -530,10 +532,10 @@ impl Multigrid {
         }
         self.invert_finest(pool, density);
         cx.check_cancelled()?;
-        self.assemble_levels(cx, density)?;
+        let coarsest = self.assemble_levels(cx, density)?;
         for level in &mut self.levels[1..] {
-            if let Matrix::Stencil(matrix) = &level.matrix {
-                invert_diagonal(pool, &level.layout, matrix, &mut level.inverse);
+            if let Matrix::Stencil(stencil) = &level.matrix {
+                invert_diagonal(pool, &level.layout, stencil, &mut level.inverse);
             }
         }
         let finest = Finest {
@@ -546,7 +548,7 @@ impl Multigrid {
             cx.check_cancelled()?;
             level.measure(pool, &finest);
         }
-        self.factorize();
+        self.factorize(&coarsest);
         Ok(())
     }
 
@@ -653,36 +655,43 @@ impl Multigrid {
         full
     }
 
-    fn assemble_levels(&mut self, cx: &Context<'_>, density: &Density<f32>) -> Result<(), JobError> {
-        let mut matrices: Vec<Vec<f32>> = vec![];
+    /// Returns the matrices of the cells of the coarsest level.
+    fn assemble_levels(&mut self, cx: &Context<'_>, density: &Density<f32>) -> Result<Vec<Packed>, JobError> {
+        let mut stencils: Vec<Stencil> = vec![];
         for level in &mut self.levels[1..] {
-            if let Matrix::Stencil(matrix) = &mut level.matrix {
-                matrices.push(std::mem::take(matrix));
+            if let Matrix::Stencil(stencil) = &mut level.matrix {
+                stencils.push(std::mem::take(stencil));
             }
         }
-        let filled = self.fill(cx, density, &mut matrices);
-        for (level, matrix) in self.levels[1..].iter_mut().zip(matrices) {
-            level.matrix = Matrix::Stencil(matrix);
+        let filled = self.fill(cx, density, &mut stencils);
+        for (level, stencil) in self.levels[1..].iter_mut().zip(stencils) {
+            level.matrix = Matrix::Stencil(stencil);
         }
         filled
     }
 
-    fn fill(&self, cx: &Context<'_>, density: &Density<f32>, matrices: &mut [Vec<f32>]) -> Result<(), JobError> {
-        for matrix in matrices.iter_mut() {
-            matrix.fill(0.0);
-        }
-        let stencils: Vec<_> = matrices.iter_mut().map(|m| Parts::new(m)).collect();
+    fn fill(
+        &self,
+        cx: &Context<'_>,
+        density: &Density<f32>,
+        stencils: &mut [Stencil],
+    ) -> Result<Vec<Packed>, JobError> {
+        let stencils: Vec<_> = stencils.iter_mut().map(Stencil::cleared).collect();
         let layout = |l: usize| self.levels[l].layout;
         if self.steps.len() == 1 {
             let first = layout(1);
+            let mut cells = try_vec(NOTHING, first.cell_count())?;
+            let kept = Parts::new(&mut cells);
             first.cell_rows(cx.pool, 10_000, &|j, k| {
                 for i in 0..first.cells[0] {
                     let matrix = self.first_matrix(density, [i, j, k]);
                     // SAFETY: `cell_rows` gives the rows around the cell to nobody else at the same time.
                     unsafe { assemble(&first, &stencils[0], [i, j, k], &matrix) };
+                    // SAFETY: every cell has its own element.
+                    unsafe { kept.part(i + first.cells[0] * (j + first.cells[1] * k), 1)[0] = pack(&matrix) };
                 }
             });
-            return Ok(());
+            return Ok(cells);
         }
         // The matrices of the cells of level 1 would need more memory than all the rest, so they are not kept.
         let mut cells: Vec<Packed> = vec![];
@@ -716,30 +725,22 @@ impl Multigrid {
             });
             cells = next;
         }
-        Ok(())
+        Ok(cells)
     }
 
-    fn factorize(&mut self) {
+    /// From the matrices of the coarsest cells, in double precision: rounded as in the stencil, they would hide how little a
+    /// slender part resists bending.
+    fn factorize(&mut self, cells: &[Packed]) {
         let Some(level) = self.levels.last() else { return };
-        let Matrix::Stencil(matrix) = &level.matrix else { return };
-        let layout = &level.layout;
-        let [nx, ny, nz] = layout.cells.map(|c| c + 1);
         self.direct.clear();
-        for (node, &index) in self.order.iter().enumerate() {
-            let (i, w) = (node % nx, node / nx);
-            let (j, k) = (w % ny, w / ny);
-            for n in 0..27 {
-                // One more than the neighbor's position
-                let (x, y, z) = (i + n % 3, j + n / 3 % 3, k + n / 9);
-                if !(1..=nx).contains(&x) || !(1..=ny).contains(&y) || !(1..=nz).contains(&z) {
-                    continue;
-                }
-                let other = self.order[x - 1 + nx * (y - 1 + ny * (z - 1))];
-                for entry in 0..9 {
-                    let (row, column) = (3 * index + entry / 3, 3 * other + entry % 3);
-                    if column <= row {
-                        let value = matrix[(STENCIL * w + 9 * n + entry) * layout.row + i];
-                        self.direct.set(row, column, f64::from(value));
+        for (cell, matrix) in cells.iter().enumerate() {
+            let matrix = unpack(matrix);
+            let nodes = corners(level.layout.cells, cell).map(|node| self.order[node]);
+            for (row, values) in matrix.iter().enumerate() {
+                for (column, value) in values.iter().enumerate() {
+                    let at = |i: usize| 3 * nodes[i / 3] + i % 3;
+                    if at(column) <= at(row) {
+                        self.direct.add(at(row), at(column), *value);
                     }
                 }
             }

@@ -38,6 +38,30 @@ one, so there it stays at two levels.
 On a PC (32 logical processors, native) a run with small solid zones in 3 % material (712,000 cells, 40 iterations) took 171 instead of 316 s, and
 the bracket of 122,880 cells 8.5 instead of 8.3 s (8 threads).
 
+**Slender parts.** With plain matrices in single precision, the solver gave up on slender parts under bending. Parts of uniform density 0.5, held at
+one end, with a load across the other end:
+
+| Part, cells | Solver iterations, plain matrices | Now |
+|---|--:|--:|
+| Bar, 200 × 10 × 10 | 12 | 5 |
+| Bar, 300 × 10 × 10 | more than 1000 | 5 |
+| Bar, 2000 × 8 × 8 | more than 1000 | 11 |
+| Plate, 200 × 120 × 2 | more than 1000 | 13 |
+| Plate, 200 × 120 × 1 | more than 1000 | 41 |
+| Plate, 500 × 200 × 1 | more than 1000 | 180 |
+| Strip, 1000 × 20 × 1 | more than 1000 | 129 |
+
+Two changes were necessary: the sums of the rows, and a coarsest matrix in double precision, whose smallest pivots then show whether something holds
+a motion. The limit for a pivot is $`10^{-9}`$ of its diagonal entry. With $`10^{-7}`$ the bending of a bar of 1360 × 4 × 4 cells was mistaken for a
+free motion, and with $`10^{-11}`$ parts that nothing holds drifted far away.
+
+From about 750 times the thickness on, double precision reaches its limit as well. The solution for a bar of 4000 × 8 × 2 cells met the tolerance
+although its displacement was 63 % too small. The comparison of the work finds such cases; in ordinary parts both values agree to
+$`10^{-7}`$ or better. It costs a product with the matrix, and is only made where an estimate of the rounding errors requires it.
+
+The matrices for the graphics card have no sums of the rows; where the card does not converge, the processor takes over. On the processor, whole runs
+take about 1 % longer.
+
 If there are too few levels, and on free meshes, only one step is performed. On a free mesh two steps save a quarter of the iterations but only a
 tenth of the time, because most of the time is spent on assembling the matrices. If the design has come apart and a load acts on void, two steps
 can require more iterations than one (120 instead of 95 in one case).
