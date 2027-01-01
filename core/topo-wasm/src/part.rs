@@ -80,7 +80,7 @@ pub(crate) fn numbers(values: &js_sys::Uint32Array) -> Result<Vec<u32>, Failure>
     Ok(copy)
 }
 
-fn copied(values: &js_sys::Float32Array) -> Result<Vec<f32>, Failure> {
+pub(crate) fn copied(values: &js_sys::Float32Array) -> Result<Vec<f32>, Failure> {
     let mut copy = try_vec(0.0, values.length() as usize)?;
     values.copy_to(&mut copy);
     Ok(copy)
@@ -164,7 +164,7 @@ fn stretch(from: &[f64], to: &[f64]) -> Result<Spot, Failure> {
 }
 
 #[wasm_bindgen]
-pub struct IsoSurface(Surface);
+pub struct IsoSurface(pub(crate) Surface);
 
 #[wasm_bindgen]
 impl IsoSurface {

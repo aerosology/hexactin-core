@@ -29,7 +29,7 @@ pub fn tanh(x: f64) -> f64 {
 }
 
 /// Of a positive, normal number.
-fn ln(x: f64) -> f64 {
+pub fn ln(x: f64) -> f64 {
     let bits = x.to_bits();
     let mut exponent = (bits >> 52) as i64 - 1023;
     let mut m = f64::from_bits((bits & ((1 << 52) - 1)) | (1023 << 52));

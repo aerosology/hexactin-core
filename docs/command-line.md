@@ -47,7 +47,7 @@ faces are only valid for this angle.
 ## Running an optimization
 
 ```
-hexactine optimize <job.json> <result.stl> [--evaluate <values.vtu>] [--recalculate <values.vtu>] [--threads N]
+hexactine optimize <job.json> <result.stl> [--evaluate <values.vtu>] [--recalculate <values.vtu>] [--struts <struts.stl>] [--threads N]
 ```
 
 Prints one line per iteration and writes the surface of the result as a binary STL file. The surface encloses the region with a density above 0.5.
@@ -56,6 +56,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 |---|---|
 | `--evaluate` | Writes stress and displacement of the result on the cells of the run, see [Stress and displacement](#stress-and-displacement) |
 | `--recalculate` | Calculates the result again on a body-fitted mesh and writes its stress and displacement |
+| `--struts` | Rebuilds the result from round struts and writes the part, see [A part made of struts](#a-part-made-of-struts). Requires version 1.9.0. |
 | `--threads` | Number of threads. Without it the fastest number is searched during the first iterations, starting with all logical processors. The result does not depend on it. |
 
 ### Job file
@@ -90,6 +91,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 | `cases` | No | Groups of forces that do not act at the same time, see [Load cases](#load-cases) |
 | `worst` | No | `true`: the worst of the `cases` counts instead of their mean |
 | `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. |
+| `struts` | For `--struts` | What the struts have to keep, see [A part made of struts](#a-part-made-of-struts) |
 
 **Units.** The program does not assume any units. Force, material and stiffness have to be consistent with the length unit of the file. With
 millimeters and newtons, Young's modulus is given in N/mm².
@@ -259,6 +261,34 @@ inner corners and at the edges of supports the stress grows with every finer mes
 ends with an error code. The STL file and the values that could be calculated are written nevertheless. An older file with the name of values that
 could not be calculated stays unchanged. More iterations give the result a clearer
 shape; smaller cells help with thin walls.
+
+### A part made of struts
+
+```bash
+core/target/release/hexactine optimize job.json result.stl --struts struts.stl
+```
+
+With little material a result consists of thin, rough struts. This option replaces them by round struts of the necessary diameter with smooth joints,
+adds cross braces against buckling and recalculates the part. The job file states the limits:
+
+```json
+"struts": { "thickness": 2, "maxStress": 120, "buckling": 2 }
+```
+
+| Entry | Required | Meaning |
+|---|---|---|
+| `thickness` | Yes | Smallest diameter of a strut |
+| `maxStress` | Yes | Highest permitted von Mises stress |
+| `buckling` | Yes | Smallest permitted buckling factor: the load can grow by this factor before the struts buckle |
+| `search` | No | `false` keeps the struts of the result and only changes diameters and joints. Default: `true` |
+
+With [load cases](#load-cases) the struts keep these limits in each of them; the weights do not matter.
+
+The program prints how well struts represent the result, and the number of struts, volume, largest stress and buckling factor of the part. If no part
+keeps the permitted stress, it writes the one with the lowest stress and marks the value as too high. The written part is trimmed at the surface of
+the original part. Mechanisms, springs and forces of uncertain direction are refused before the optimization starts.
+
+Method and limits are described in [Rebuilding a result as struts](architecture/struts.md).
 
 ## Creating a body-fitted mesh
 

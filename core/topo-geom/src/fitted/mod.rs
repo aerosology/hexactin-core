@@ -42,7 +42,7 @@ const AWAY: f64 = 0.01;
 const CLOSE: [f64; 2] = [0.6, 0.9];
 /// The same for a result and its image.
 const SAME: [f64; 2] = [0.1, 0.5];
-const FEW: f64 = 1e-3;
+pub(crate) const FEW: f64 = 1e-3;
 /// Between the faces of a result, in degrees. Its free surface is rough, and a smaller angle would cut it into many faces.
 const ANGLE_OF_RESULT: f64 = 60.0;
 /// Of the worst corner of a cell; 1 is a right angle, 0 is flat.
@@ -79,8 +79,10 @@ struct Sides {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Any,
-    /// Close to the part everywhere
-    Close,
+    /// Close to the part everywhere but for this share of the points
+    Close {
+        few: f64,
+    },
     /// A single layer
     Flat,
 }
@@ -98,15 +100,16 @@ pub fn flat_fitted(part: &Part, angle: f64, size: f64, cx: &Context<'_>) -> Resu
 
 /// The same for the surface of a result, whose walls may be only two cells thick: holes get no rows of their own, which
 /// could break such a wall. A mesh is refused where it is farther than [`CLOSE`] from the part or the part from it, but for
-/// a [`FEW`] points. The mesh falls onto itself across the planes `x`, `y` or `z` = `mirrors`, which the result has to do
+/// a share `few` of its points. The mesh falls onto itself across the planes `x`, `y` or `z` = `mirrors`, which the result has to do
 /// nearly, see [`is_nearly_mirrored`].
 pub fn closely_fitted(
     result: &Part,
     size: f64,
     mirrors: [Option<f64>; 3],
+    few: f64,
     cx: &Context<'_>,
 ) -> Result<Fitted, JobError> {
-    fit(result, ANGLE_OF_RESULT, size, Kind::Close, mirrors, cx)
+    fit(result, ANGLE_OF_RESULT, size, Kind::Close { few }, mirrors, cx)
 }
 
 /// Whether a result is the same on both sides of a plane normal to the `axis`, but for much less than a cell: its
@@ -120,7 +123,7 @@ pub fn is_nearly_mirrored(
 ) -> Result<bool, JobError> {
     let mut image = result.clone();
     image.points.iter_mut().for_each(|p| p[axis] = 2.0 * at - p[axis]);
-    is_close(result, &image, SAME.map(|x| x * size), &|_| false, cx)
+    is_close(result, &image, SAME.map(|x| x * size), FEW, &|_| false, cx)
 }
 
 /// `mirrors` as in [`closely_fitted`]
@@ -132,7 +135,10 @@ fn fit(
     mirrors: [Option<f64>; 3],
     cx: &Context<'_>,
 ) -> Result<Fitted, JobError> {
-    let close = kind == Kind::Close;
+    let close = match kind {
+        Kind::Close { few } => Some(few),
+        _ => None,
+    };
     if !(size.is_finite() && size > 0.0) {
         return bad(format!("the size of the cells must be positive, not {size}"));
     }
@@ -143,7 +149,7 @@ fn fit(
         return bad("a mesh along the surface needs a closed surface");
     };
     // A hollow counts as a body.
-    if part.report.bodies != 1 && !close {
+    if part.report.bodies != 1 && close.is_none() {
         return bad("a mesh along the surface needs a part in one piece");
     }
     // How many a single layer has does not depend on its thickness; the mesher for plates looks at that.
@@ -198,7 +204,7 @@ fn fit(
             }
         }
     }
-    if kind != Kind::Close
+    if close.is_none()
         && let Some(plate) = plate::Plate::find(&scaled, &found)
     {
         let layers = (kind == Kind::Flat).then_some(1);
@@ -220,7 +226,18 @@ fn fit(
         let found = shapes(&scaled, faces, size);
         let areas = faces.areas.iter().zip(&found.widths);
         let narrow: Vec<bool> = areas.map(|(area, width)| *area == 0.0 || *width < 0.6 * size).collect();
-        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, close, mirrored, known, size, cx)?;
+        let (made, sides) = overlay::mesh(
+            &scaled,
+            faces,
+            &found,
+            &narrow,
+            rows,
+            close.is_some(),
+            mirrored,
+            known,
+            size,
+            cx,
+        )?;
         let origin = Origin { faces, ..origin };
         origin.fitted(made, Some(&sides), &narrow, &found.widths, cx)
     };
@@ -231,7 +248,7 @@ fn fit(
     let whole = (cut.of_triangle != faces.of_triangle).then_some((&faces, false));
     // Along a smoothed surface straight rows leave it more often than they help, and a mesh that cannot be mirrored is
     // no better in one piece.
-    let (with_rows, tries) = if close {
+    let (with_rows, tries) = if close.is_some() {
         (None, &TRIES[..1])
     } else {
         (Some((&cut, true)), &TRIES[..])
@@ -259,8 +276,8 @@ struct Origin<'a> {
     min: Vec3,
     unit: f64,
     size: f64,
-    /// Whether the mesh has to be close to the part everywhere
-    close: bool,
+    /// If the mesh has to be close to the part: the share of the points at which it need not
+    close: Option<f64>,
 }
 
 impl Origin<'_> {
@@ -375,9 +392,9 @@ impl Origin<'_> {
             return bad(OFF);
         }
         let near = CLOSE.map(|x| x * size * unit);
-        if close
-            && !(is_close(&own, &part.surface, near, &|_| false, cx)?
-                && is_close(&part.surface, &own, near, &|_| false, cx)?)
+        if let Some(few) = close
+            && !(is_close(&own, &part.surface, near, few, &|_| false, cx)?
+                && is_close(&part.surface, &own, near, few, &|_| false, cx)?)
         {
             return bad(OFF);
         }
@@ -417,18 +434,19 @@ impl Origin<'_> {
 }
 
 /// Whether the corners and middles of all triangles of `one`, but for those to `skip`, are within `near` of the other
-/// surface: the first distance for all but [`FEW`], the second for these.
+/// surface: the first distance for all but a share `few`, the second for these.
 fn is_close(
     one: &Surface,
     other: &Surface,
     near: [f64; 2],
+    few: f64,
     skip: &(dyn Fn(Vec3) -> bool + Sync),
     cx: &Context<'_>,
 ) -> Result<bool, JobError> {
     let tree = Tree::new(other.triangles.len(), &|t| corners(other, t), cx)?;
     let points = one.points.len();
     let count = points + one.triangles.len();
-    let most = (FEW * count as f64) as usize;
+    let most = (few * count as f64) as usize;
     let off = AtomicUsize::new(0);
     cx.pool.run(count, 256, &|i| {
         if off.load(Relaxed) > most {
@@ -673,12 +691,12 @@ mod tests {
             cancel: &cancel,
             id: 1,
         };
-        let close = |off: &[f64]| is_close(&square(off), &square(&[]), CLOSE, &|_| false, cx).unwrap();
+        let close = |off: &[f64]| is_close(&square(off), &square(&[]), CLOSE, FEW, &|_| false, cx).unwrap();
         assert!(close(&[0.55; 100]));
         assert!(close(&[0.8; 2]));
         assert!(!close(&[1.0]));
         assert!(!close(&[0.8; 20]));
-        let skipped = is_close(&square(&[1.0]), &square(&[]), CLOSE, &|p| p[2] > 0.9, cx);
+        let skipped = is_close(&square(&[1.0]), &square(&[]), CLOSE, FEW, &|p| p[2] > 0.9, cx);
         assert!(skipped.unwrap());
     }
 }

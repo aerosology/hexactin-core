@@ -4,6 +4,7 @@
  * README.md describes the order of the messages.
  */
 import type { CasesOfPart, FindBucklingResult, FindBucklingSpec, FindFrequenciesResult, FindFrequenciesSpec, SearchProgress } from './cases';
+import type { DesignStrutsProgress, DesignStrutsResult, DesignStrutsSpec, ReadStrutsResult, ReadStrutsSpec } from './struts';
 
 /** Rises with every change that a page or a core written for the number before would not understand: not before version 2.0 of the core. */
 export const INTERFACE = 3;
@@ -754,6 +755,8 @@ export interface SaveResultSpec {
   readonly grid: GridSpec;
   readonly density: Float32Array;
   readonly level: number;
+  /** From version 1.9.0 on. A closed surface instead of the one around the dense parts, such as that of `design-struts`; it is cut in the same way. */
+  readonly around?: Surface;
   /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */
   readonly deviation: number;
   /** Triangles with a support, and with a force. Without any force every body at a support is kept, without a support all are. */
@@ -954,6 +957,8 @@ export interface Jobs {
   readonly differentiate: { readonly spec: DifferentiateSpec; readonly progress: never; readonly result: DifferentiateResult };
   readonly 'find-frequencies': { readonly spec: FindFrequenciesSpec; readonly progress: SearchProgress; readonly result: FindFrequenciesResult };
   readonly 'find-buckling': { readonly spec: FindBucklingSpec; readonly progress: SearchProgress; readonly result: FindBucklingResult };
+  readonly 'read-struts': { readonly spec: ReadStrutsSpec; readonly progress: never; readonly result: ReadStrutsResult };
+  readonly 'design-struts': { readonly spec: DesignStrutsSpec; readonly progress: DesignStrutsProgress; readonly result: DesignStrutsResult };
   readonly resume: { readonly spec: ResumeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
 }
 export type JobKind = keyof Jobs;
@@ -1006,7 +1011,8 @@ export type ToEngine =
   | { readonly type: 'start'; readonly id: JobId; readonly spec: JobSpec }
   | { readonly type: 'cancel'; readonly id: JobId }
   /**
-   * Ends an optimization after the running iteration with a `done`, at the earliest after its first one. Other jobs ignore it.
+   * Ends an optimization after the running iteration with a `done`, at the earliest after its first one, and `design-struts` with the best part so
+   * far. Other jobs ignore it.
    */
   | { readonly type: 'stop'; readonly id: JobId }
   /** The page took the last density of the job. Until then the core sends null instead of the next one, so none pile up. */

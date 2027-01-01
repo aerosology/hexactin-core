@@ -15,7 +15,7 @@ use topo_geom::{AtNodes, Surface, iso_surface, vtu};
 
 /// How far the surface of a result may move to need fewer triangles, in cells of the grid that shows it. It changes the
 /// volume of the bracket in `fixtures/` by at most 0.0003 %; with 0 the recalculation takes twice as long.
-const DEVIATION: f64 = 0.025;
+pub const DEVIATION: f64 = 0.025;
 
 pub struct Values {
     /// The file for ParaView
@@ -185,7 +185,7 @@ fn whole(condition: &FaceCondition) -> &FaceCondition {
     }
 }
 
-fn faces_of(conditions: &[FaceCondition]) -> Faces {
+pub fn faces_of(conditions: &[FaceCondition]) -> Faces {
     let weighs = conditions.iter().any(|c| matches!(c, FaceCondition::BodyForce { .. }));
     let mut faces = Faces::default();
     for condition in conditions.iter().map(whole) {
@@ -212,7 +212,7 @@ fn faces_of(conditions: &[FaceCondition]) -> Faces {
 }
 
 /// What heads inside of a hole keep empty up to its ends.
-fn pockets_of(part: &Computed, cx: &Context<'_>) -> Result<Vec<Pocket>> {
+pub fn pockets_of(part: &Computed, cx: &Context<'_>) -> Result<Vec<Pocket>> {
     let mut pockets = vec![];
     for condition in &part.conditions {
         let FaceCondition::Within { spot, condition } = condition else {
@@ -354,7 +354,7 @@ mod tests {
         let path = folder.0.join("job.json");
         std::fs::write(&path, job.to_string()).unwrap();
         with(|cx| {
-            let mut out = optimize(&path, cx, None, |_| ()).unwrap();
+            let mut out = optimize(&path, false, cx, None, |_| ()).unwrap();
             let evaluated = evaluate(&mut out, load, cx).unwrap().report;
             let solid = out.part.solid(cx).unwrap();
             let cut = cut_out(out.part, solid, cx).unwrap();
@@ -490,7 +490,7 @@ mod tests {
         let path = folder.0.join("job.json");
         std::fs::write(&path, job.to_string()).unwrap();
         with(|cx| {
-            let mut out = optimize(&path, cx, None, |_| ()).unwrap();
+            let mut out = optimize(&path, false, cx, None, |_| ()).unwrap();
             let refused = evaluate(&mut out, 0, cx).err().expect("no values").to_string();
             assert!(refused.contains("does not carry its loads"));
             let solid = out.part.solid(cx).unwrap();

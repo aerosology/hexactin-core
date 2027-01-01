@@ -30,11 +30,17 @@ impl Spot {
         }
     }
 
+    /// What it leaves of a triangle, in triangles.
+    pub fn cut_out(&self, corners: [Vec3; 3]) -> impl Iterator<Item = [Vec3; 3]> {
+        let polygon = self.within(corners);
+        fan(&polygon).collect::<Vec<_>>().into_iter()
+    }
+
     /// What it leaves of these triangles.
     pub fn pieces(&self, shape: &Shape, triangles: &[u32]) -> Result<Pieces, JobError> {
         let mut pieces = vec![];
         for t in triangles {
-            for piece in fan(&self.within(shape.triangles[*t as usize])) {
+            for piece in self.cut_out(shape.triangles[*t as usize]) {
                 push(&mut pieces, (*t, piece))?;
             }
         }

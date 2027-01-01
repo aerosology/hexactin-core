@@ -18,6 +18,25 @@ pub enum Body {
 }
 
 impl Body {
+    pub(crate) fn moved(&self, by: Vec3) -> Self {
+        match self {
+            Self::Box { min, max } => Self::Box {
+                min: add(*min, by),
+                max: add(*max, by),
+            },
+            Self::Cylinder { from, to, radius } => Self::Cylinder {
+                from: add(*from, by),
+                to: add(*to, by),
+                radius: *radius,
+            },
+            Self::Cone { from, to, radii } => Self::Cone {
+                from: add(*from, by),
+                to: add(*to, by),
+                radii: *radii,
+            },
+        }
+    }
+
     pub(super) fn is_sound(&self) -> bool {
         match self {
             Self::Box { min, max } => (0..3).all(|d| min[d].is_finite() && max[d].is_finite() && max[d] > min[d]),

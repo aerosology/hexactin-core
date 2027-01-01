@@ -5,7 +5,7 @@ use crate::part::{PartProblem, surface};
 use crate::{Failure, context, step};
 use topo_core::job::try_vec;
 use topo_geom::place::{Effect, Held};
-use topo_geom::recalculate::{Recalculated, Recalculation};
+use topo_geom::recalculate::{Recalculated, Recalculation, by_load};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -22,7 +22,7 @@ pub struct RecalculatedResult(Recalculated, Option<Vec<bool>>);
 impl RecalculationJob {
     /// `points` and `triangles` are the surface of the result. Takes the part it was cut with and its conditions out of
     /// `problem`, whose grid is that of the density. The result says which of its points are at most `reach` away from a
-    /// support or load.
+    /// support or load. `once`: without a second mesh to compare with.
     #[wasm_bindgen(constructor)]
     pub fn new(
         id: u32,
@@ -31,6 +31,7 @@ impl RecalculationJob {
         problem: &mut PartProblem,
         size: f64,
         reach: Option<f64>,
+        once: bool,
     ) -> Result<Self, Failure> {
         let part = problem.take()?;
         let result = surface(points, triangles)?;
@@ -38,15 +39,16 @@ impl RecalculationJob {
             Some(reach) => Some((Held::new(&part.surface, &part.conditions, &context(id))?, reach)),
             None => None,
         };
-        let job = Recalculation::new(
+        let job = Recalculation::of_loads(
             result,
             &part.surface,
             part.material,
-            part.conditions,
+            by_load(&part.conditions, &part.together),
             size,
             part.grid,
             &context(id),
         )?;
+        let job = if once { job.once() } else { job };
         Ok(Self { id, job, held })
     }
 

@@ -4,7 +4,7 @@
 //! turned back (Garanzha, Kaporin, Kudryavtseva, Protais, Ray, Sokolov: Foldover-free maps in 50 lines of code, 2021).
 
 use super::skin::{Question, Skin};
-use super::{CLOSE, Cells, EDGES, OFF, Sides, WORST, is_close, normalized, upright_quality};
+use super::{CLOSE, Cells, EDGES, FEW, OFF, Sides, WORST, is_close, normalized, upright_quality};
 use crate::Surface;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use std::simd::num::SimdFloat;
@@ -271,7 +271,7 @@ fn follows(
         })
     };
     let near = CLOSE.map(|x| x * size);
-    Ok(is_close(&own, part, near, &|_| false, cx)? && is_close(part, &own, near, &beyond, cx)?)
+    Ok(is_close(&own, part, near, FEW, &|_| false, cx)? && is_close(part, &own, near, FEW, &beyond, cx)?)
 }
 
 /// What takes part in the smoothing: the cells with a point that may move.
