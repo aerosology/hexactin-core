@@ -7,6 +7,7 @@ This folder is under the MIT license.
 | File | Content |
 |---|---|
 | [protocol.ts](protocol.ts) | Types of all messages and jobs, and the version number `INTERFACE` |
+| [cases.ts](cases.ts) | Types for load cases, natural frequencies and buckling, used by `protocol.ts` |
 | [client.ts](client.ts) | `EngineClient`, a ready-to-use implementation of the page's side. A page can use its own instead. |
 
 ## Getting started
@@ -14,7 +15,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.4.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.5.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -73,6 +74,7 @@ with the code `bad-input`.
 | Prepare a grid or a mesh | `plan-grid`, `fit-mesh` |
 | Optimize | `optimize-part`, `resume`; `optimize` for a problem that is already discretized |
 | Evaluate and save | `recalculate`, `save-result`, `save-mesh` |
+| Examine a finished part | `find-frequencies`, `find-buckling` |
 | Analyze designs for an optimizer of the page | `analyze-part`, `evaluate`, `deform` |
 | Displacements under given forces | `analyze-part`, then `place-density` for a finished part or `evaluate` for a design, `displace` |
 | Derivatives for an optimizer whose goal uses such displacements | `differentiate` |
@@ -81,6 +83,23 @@ with the code `bad-input`.
 **State of the core.** Between jobs the core keeps two things: the part opened last, which `group-faces`, `plan-grid` and `fit-mesh` use, and the
 last optimization or the last `analyze-part`, whichever came later. All other data is contained in the job. Files and optimizations can therefore
 be processed by two workers. An error or a cancellation also discards the kept optimization or analysis.
+
+### Load cases, natural frequencies and buckling
+
+From version 1.5.0 on `optimize-part` takes the fields of [cases.ts](cases.ts):
+
+- **Load cases.** With `cases` the forces act in groups, each with a weight. The goal is the weighted mean of their compliances, with `worst` the
+  highest of them, or with `maxStress` the lightest part that keeps the limit in every case. The result has one entry of `deformations` for each
+  case. See [load cases](../docs/architecture/load-cases.md).
+- **Natural frequency.** With `vibration` the slowest natural frequency becomes high, or the part light with a `leastFrequency`. `frequency` of
+  the result is that of the finished part. See [natural frequency as the goal](../docs/architecture/frequency-goal.md).
+
+`find-frequencies` and `find-buckling` examine a finished part given by its density, see
+[natural frequencies and buckling](../docs/architecture/eigenvalues.md). Both replace the kept optimization, also the one whose result they examine.
+`stop` has no effect on them.
+
+An older core refuses the two jobs, but ignores `cases` and `vibration` and lets all forces act together, so the page has to check
+`capabilities.version`. A saved state of a run with load cases or a frequency fits only a run with the same fields.
 
 ### Using an optimizer of the page
 

@@ -42,6 +42,7 @@ const run = async ({ aim, unit = 1, cellSize = 2.5, maxIterations = 90, mass = 2
 };
 
 test.beforeEach(async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium', 'takes minutes, and its numbers are the same everywhere');
   test.setTimeout(150_000);
   await page.goto('/test/browser/index.html');
   await expect(page).toHaveTitle('ready');

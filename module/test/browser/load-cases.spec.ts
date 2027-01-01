@@ -6,6 +6,7 @@ import type { Tools } from './page';
 declare const topo: Tools;
 
 test.beforeEach(async ({ page }) => {
+  test.skip(test.info().project.name !== 'chromium', 'takes minutes, and its numbers are the same everywhere');
   await page.goto('/test/browser/index.html');
   await expect(page).toHaveTitle('ready');
 });

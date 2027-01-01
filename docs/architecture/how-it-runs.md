@@ -9,13 +9,15 @@ threads (*web workers*), so the page remains responsive at all times.
 
 ```mermaid
 flowchart LR
-    page["Page"] <-->|messages| relay["Relay<br>protocol, cancellation"]
+    page["Page"] <-->|messages| conductor["Conductor<br>jobs of many parts"]
+    conductor <--> relay["Relay<br>protocol, cancellation"]
     relay <--> engine["Engine<br>one job at a time"]
     engine <--> pool["Thread pool<br>shared memory"]
 ```
 
 | Component | Task |
 |---|---|
+| Conductor | Runs the jobs that ask the engine many times: [load cases](load-cases.md), [natural frequencies and buckling](eigenvalues.md). Passes on all others. Their own computations take place in further workers. |
 | Relay | Communicates with the page by the [message protocol](../../interface/README.md). Performs no computation and can therefore always respond. |
 | Engine | Executes one job at a time, divided into short steps, and reports progress between them. |
 | Thread pool | Executes parallel loops. All threads operate on the same memory. |

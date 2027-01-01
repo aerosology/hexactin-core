@@ -1,8 +1,9 @@
 # Architecture and methods of Hexactine Core
 
 Hexactine Core performs density-based topology optimization of linearly elastic parts. Given a design domain, supports, loads and an admissible
-amount of material, it computes the material distribution that minimizes the compliance of the part, that is, maximizes its stiffness. Two further
-objectives are available: minimum volume under a limit on displacement or stress, and maximum output displacement of a compliant mechanism.
+amount of material, it computes the material distribution that minimizes the compliance of the part, that is, maximizes its stiffness. Further
+objectives are minimum volume under a limit on displacement or stress, maximum output displacement of a compliant mechanism, several load cases at
+once, and the lowest natural frequency. Of a finished part it determines stress and displacement, natural frequencies and buckling.
 
 The formulation follows FEniTop [[1]](#references); [Relation to FEniTop](architecture/fenitop.md) states what both have in common and where they
 differ. Discretization, linear solvers and mesh generation are implementations of its own in Rust, which run natively and, compiled to
@@ -53,9 +54,12 @@ flowchart TD
 | [Geometry and boundary conditions](architecture/parts.md) | File formats, face detection, surface repair, supports, loads, bolts, zones |
 | [Discretization](architecture/cells.md) | Grids with cut cells, body-fitted meshes, incompatible modes, mesh continuation |
 | [Optimization](architecture/optimization.md) | Material interpolation, filter, projection, sensitivities, update schemes, objectives |
+| [Load cases](architecture/load-cases.md) | Several loads that do not act at the same time: mean, worst case, limited stress |
+| [Natural frequency as the goal](architecture/frequency-goal.md) | Highest or least lowest natural frequency, carried masses |
 | [Linear solvers](architecture/solver.md) | Preconditioned conjugate gradients, geometric and algebraic multigrid, direct solver, graphics card |
 | [Symmetry](architecture/symmetry.md) | Detection of symmetries, reduced models |
 | [Evaluation and export](architecture/results.md) | Solid part, stress recovery, recalculation, file formats |
+| [Natural frequencies and buckling](architecture/eigenvalues.md) | Both for a finished part, their common solution method |
 | [Execution in the browser](architecture/how-it-runs.md) | Workers, shared memory, cancellation, reproducibility |
 | [Relation to FEniTop](architecture/fenitop.md) | Common formulation, differences, agreement of the results |
 
@@ -76,13 +80,14 @@ flowchart TD
 | `core/topo-geom` | Readers, surface topology, faces, boundary conditions, mesh generation, surface extraction. Depends on `topo-core`, never the reverse. |
 | `core/topo-wasm` | Exports of both crates to JavaScript. |
 | `core/topo-cli` | [Command-line program](command-line.md). |
-| `module` | Workers and job control in the browser; STEP files by OpenCascade, solid modeling by Manifold. |
+| `module` | Workers and job control in the browser; STEP files by OpenCascade, solid modeling by Manifold; load cases, natural frequencies and buckling. |
 | `interface` | [Message protocol](../interface/README.md) between a page and the core, under the MIT license. |
 
 ## Design principles
 
-1. **Reproducibility.** For the same input, native and WebAssembly builds agree bit for bit, for any number of threads. The only exception is the
-   optional [graphics card](architecture/solver.md#graphics-card), whose rounding depends on the device.
+1. **Reproducibility.** For the same input, native and WebAssembly builds agree bit for bit, for any number of threads. There are two
+   exceptions: the optional [graphics card](architecture/solver.md#graphics-card), whose rounding depends on the device, and the last digits of
+   [natural frequencies and buckling factors computed by halves](architecture/eigenvalues.md#solution-method).
 2. **Invariance.** Results depend neither on the system of units nor, within the discretization error, on the mesh. No unit is assumed: length,
    force and stiffness only have to be consistent.
 3. **Explicit approximations.** Approximations that shorten the computation but shift the result, such as [mesh
