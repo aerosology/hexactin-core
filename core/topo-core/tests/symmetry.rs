@@ -22,6 +22,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 fn block(min: [f64; 3], max: [f64; 3]) -> Vec<Block> {

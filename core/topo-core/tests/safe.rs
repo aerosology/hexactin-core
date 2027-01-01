@@ -22,6 +22,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: Some(MOST),
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 /// The full beam has about a third of it.

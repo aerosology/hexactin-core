@@ -24,6 +24,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 /// Around a ring, from its inner to its outer side, and along its axis.
@@ -172,6 +173,7 @@ fn a_share_with_loads_that_are_kept_or_reversed_agrees_with_the_whole() {
     let [x, y, z] = [0, 1, 2].map(Turn::mirror);
     let bent = Parameters {
         bending_modes: true,
+        solver_tolerance: None,
         ..PARAMETERS
     };
     let mesh = ring(1.0);

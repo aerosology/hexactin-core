@@ -84,6 +84,7 @@ fn measured(mesh: &Mesh, filter_radius: f64) -> usize {
         max_stress: None,
         conservatism: None,
         bending_modes: false,
+        solver_tolerance: None,
     };
     let (pool, cancel) = (NativePool::new(4).unwrap(), CancelWord::new());
     let cx = Context {

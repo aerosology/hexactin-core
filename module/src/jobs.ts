@@ -156,6 +156,7 @@ function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Ap
   p.max_stress = parameters.maxStress;
   p.conservatism = parameters.conservatism;
   p.bending_modes = parameters.bendingModes ?? false;
+  p.solver_tolerance = parameters.solverTolerance;
   return p;
 }
 

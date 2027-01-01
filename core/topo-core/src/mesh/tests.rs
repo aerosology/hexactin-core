@@ -26,10 +26,12 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 const BENDING: Parameters = Parameters {
     bending_modes: true,
+    solver_tolerance: None,
     ..PARAMETERS
 };
 

@@ -356,6 +356,7 @@ fn holding(mirrored: bool) -> Vec<([usize; 3], bool)> {
         max_stress: None,
         conservatism: None,
         bending_modes: false,
+        solver_tolerance: None,
     };
     with(|cx| {
         let grid = plan(&part, 2.5, &[], false, cx)?.grid;
@@ -445,6 +446,7 @@ fn two_bolts(part: &Surface, cell: f64, force: [f64; 3], most: Option<f64>) -> R
         max_stress: None,
         conservatism: None,
         bending_modes: false,
+        solver_tolerance: None,
     };
     with(|cx| {
         let grid = plan(part, cell, &[], false, cx)?.grid;

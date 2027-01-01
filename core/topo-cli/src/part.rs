@@ -67,6 +67,7 @@ struct ParametersEntry {
     conservatism: Option<f64>,
     #[serde(default)]
     bending_modes: bool,
+    solver_tolerance: Option<f64>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -472,6 +473,7 @@ pub fn optimize(
         max_stress,
         conservatism,
         bending_modes,
+        solver_tolerance,
     } = file.parameters;
     let start = Start {
         parameters: Parameters {
@@ -489,6 +491,7 @@ pub fn optimize(
             max_stress,
             conservatism,
             bending_modes,
+            solver_tolerance,
         },
         from: None,
         coarse,
@@ -517,7 +520,7 @@ pub fn optimize(
             next => next,
         };
     };
-    let (mut shown, mut before) = (0, Instant::now());
+    let (mut shown, mut before, mut cells) = (0, Instant::now(), run.job().zones().len());
     loop {
         let status = run.step(cx)?;
         // Bolts take some steps without an iteration.
@@ -525,12 +528,13 @@ pub fn optimize(
             shown = last.number;
             each(&last);
             if let Some(look) = &mut look {
-                let seconds = before.elapsed().as_secs_f64();
-                cx.pool.set_threads(if coarse == Some(shown) {
-                    look.restart()
-                } else {
-                    look.took(seconds, last.solver_iterations)
-                });
+                // The small cubes, which follow the large ones, need a look of their own.
+                if run.job().zones().len() != cells {
+                    cells = run.job().zones().len();
+                    look.restart();
+                }
+                cx.pool
+                    .set_threads(look.took(before.elapsed().as_secs_f64(), last.solver_iterations));
             }
             before = Instant::now();
         }
@@ -740,12 +744,12 @@ mod tests {
                 "parameters": {
                     "volumeFraction": 0.4, "penalty": 3, "epsilon": 1e-6, "filterRadius": 3.75, "moveLimit": 0.05,
                     "betaInterval": 10, "betaMax": 128, "maxIterations": 100, "tolerance": 1e-5,
-                    "maxCompliance": 1, "maxDisplacement": 0.1, "maxStress": 50, "conservatism": 1, "bendingModes": true
+                    "maxCompliance": 1, "maxDisplacement": 0.1, "maxStress": 50, "conservatism": 1, "bendingModes": true, "solverTolerance": 1e-6
                 }
             }"#,
         );
         assert!(all.symmetry.iter().all(|name| SYMMETRIES.contains(&name.as_str())));
-        assert!(all.parameters.bending_modes);
+        assert!(all.parameters.bending_modes && all.parameters.solver_tolerance == Some(1e-6));
         let least = read(
             r#"{
                 "file": "part.msh", "angle": 30, "material": {"young": 2000, "poisson": 0.3},
@@ -756,7 +760,9 @@ mod tests {
                 }
             }"#,
         );
-        assert!(least.symmetry.is_empty() && !least.parameters.bending_modes);
+        assert!(
+            least.symmetry.is_empty() && !least.parameters.bending_modes && least.parameters.solver_tolerance.is_none()
+        );
         assert!(matches!(
             least.conditions[0],
             Entry::Solid(ZoneEntry::Near { straight: false, .. })

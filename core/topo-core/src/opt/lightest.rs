@@ -344,6 +344,7 @@ mod tests {
             max_stress: None,
             conservatism: None,
             bending_modes: false,
+            solver_tolerance: None,
         };
         let stressed = Parameters {
             max_displacement: None,

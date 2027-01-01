@@ -473,7 +473,7 @@ impl Optimization {
             (false, Some(max_compliance)) => Some(Movement {
                 output,
                 max_compliance,
-                adjoint: Adjoint::new(nodes, TOLERANCE)?,
+                adjoint: Adjoint::new(nodes, parameters.solver_tolerance())?,
             }),
         };
         let directions = match (turning.is_empty(), parameters.conservatism) {
@@ -850,14 +850,14 @@ impl Optimization {
             weight: self.weight.as_ref(),
             load: 0,
         };
-        let mut solver_iterations = 0;
+        let (tolerance, mut solver_iterations) = (self.parameters.solver_tolerance(), 0);
         let mut next = room_for(self.state.contact.len())?;
         if let Some(directions) = &mut self.directions {
             let mut change = try_vec(0.0, nodes)?;
             if let Some(weight) = &self.weight {
                 directions.set_weight(weight.acting(0));
             }
-            solver_iterations = directions.solve(cx, &mut *self.on, TOLERANCE, &self.physical)?;
+            solver_iterations = directions.solve(cx, &mut *self.on, tolerance, &self.physical)?;
             let weight = self.weight.as_ref().map(|weight| (weight, &self.physical[..]));
             compliances.push((directions.goal(cx, &*self.on, weight, &mut change)?, change));
         } else {
@@ -873,7 +873,7 @@ impl Optimization {
                 let u = &mut self.displacement[size * n..][..size];
                 let weight = self.weight.as_ref().map(|weight| weight.acting(n));
                 let load = weight::with(&self.load[size * n..][..size], weight)?;
-                let iterations = self.on.solve(cx, TOLERANCE, &load, u)?;
+                let iterations = self.on.solve(cx, tolerance, &load, u)?;
                 solver_iterations = solver_iterations.max(iterations);
                 let u = &*u;
                 let mut compliance = self.on.add_energy(cx, -1.0, u, u, &mut change)?;
@@ -1177,6 +1177,7 @@ mod tests {
         max_stress: None,
         conservatism: None,
         bending_modes: false,
+        solver_tolerance: None,
     };
 
     #[test]

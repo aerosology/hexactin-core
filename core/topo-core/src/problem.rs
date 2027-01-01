@@ -2,6 +2,7 @@
 //! and Young's modulus only have to fit together.
 
 use crate::discretization::{Grid, number};
+use crate::gradients::TOLERANCE;
 use crate::job::{JobError, try_vec};
 use crate::symmetry::of_load;
 use std::collections::BTreeSet;
@@ -559,9 +560,16 @@ pub struct Parameters {
     /// For a free mesh only: hexahedra get modes of their own to bend with (incompatible modes). One or
     /// two of them through a thin wall are then more accurate than eight without.
     pub bending_modes: bool,
+    /// The solver of each iteration ends once its residual is this share of that without a displacement. Without one it is 1e-8, and the
+    /// result at the end is solved with that anyway.
+    pub solver_tolerance: Option<f64>,
 }
 
 impl Parameters {
+    pub fn solver_tolerance(&self) -> f64 {
+        self.solver_tolerance.unwrap_or(TOLERANCE)
+    }
+
     pub fn check(&self) -> Result<(), JobError> {
         let share = |name: &str, x: f64| {
             require(x > 0.0 && x <= 1.0, || {
@@ -595,7 +603,11 @@ impl Parameters {
             .map_or(Ok(()), |most| positive("limit of the stress", most))?;
         require(self.conservatism.is_none_or(|x| (0.0..=1.0).contains(&x)), || {
             "the conservatism must be between 0 and 1".into()
-        })
+        })?;
+        require(
+            self.solver_tolerance.is_none_or(|x| (1e-10..=1e-5).contains(&x)),
+            || "the tolerance of the solver must be between 1e-10 and 1e-5".into(),
+        )
     }
 }
 
@@ -914,6 +926,7 @@ mod tests {
             max_stress: None,
             conservatism: None,
             bending_modes: false,
+            solver_tolerance: None,
         };
         assert_eq!(good.check(), Ok(()));
         let refused = |change: fn(&mut Parameters)| {

@@ -117,6 +117,7 @@ fn begin(
         max_stress,
         conservatism: None,
         bending_modes: false,
+        solver_tolerance: None,
     };
     let start = Start {
         parameters,

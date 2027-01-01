@@ -265,6 +265,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 const STEEL: Material = Material {
     young: 210_000.0,

@@ -146,6 +146,8 @@ pub struct OptimizationParameters {
     pub conservatism: Option<f64>,
     /// For a free mesh only.
     pub bending_modes: bool,
+    /// Without one 1e-8
+    pub solver_tolerance: Option<f64>,
     /// For a part in a grid only: so many iterations are done with cubes twice as large.
     pub coarse_iterations: Option<f64>,
     /// For a part whose designs come from outside, to `evaluate`
@@ -211,6 +213,7 @@ impl OptimizationParameters {
             max_stress: self.max_stress,
             conservatism: self.conservatism,
             bending_modes: self.bending_modes,
+            solver_tolerance: self.solver_tolerance,
         };
         Ok(Start {
             parameters,

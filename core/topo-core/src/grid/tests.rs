@@ -26,6 +26,7 @@ const PARAMETERS: Parameters = Parameters {
     max_stress: None,
     conservatism: None,
     bending_modes: false,
+    solver_tolerance: None,
 };
 
 fn grid(cells: [usize; 3], size: [f64; 3]) -> Grid {

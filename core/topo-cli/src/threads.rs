@@ -29,9 +29,8 @@ impl Look {
     }
 
     /// From the beginning, for another size of the cells
-    pub fn restart(&mut self) -> usize {
+    pub fn restart(&mut self) {
         *self = Self::new(self.most);
-        self.in_use
     }
 
     /// After an iteration: the number for the next one
@@ -99,7 +98,7 @@ mod tests {
     fn another_size_of_the_cells_begins_anew() {
         let mut look = Look::new(4);
         assert_eq!([0; 3].map(|_| look.took(1.0, 10)), [4, 4, 2]);
-        assert_eq!(look.restart(), 4);
+        look.restart();
         // Again the first iteration does not count.
         assert_eq!([0; 3].map(|_| look.took(1.0, 10)), [4, 4, 2]);
     }

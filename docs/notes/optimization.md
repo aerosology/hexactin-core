@@ -21,8 +21,8 @@ and the chain rule therefore exist only once. The filter equation, in contrast, 
 
 With a limit on displacement or stress, two of the three solutions of an iteration only steer the next update: the adjoint solution, and the
 analysis of the solid part. They end at a relative residual of $`10^{-6}`$ (`STEERING` in `opt.rs`) instead of $`10^{-8}`$. The same applies to the
-derivative of the stress that `evaluate` returns, and to `finished_stress`. The solution for the loads, the evaluation at the end of a run and all solutions for a
-mechanism keep $`10^{-8}`$.
+derivative of the stress that `evaluate` returns, and to `finished_stress`. The solution for the loads and both solutions for a mechanism end at
+`solverTolerance`, which is $`10^{-8}`$ unless a job sets it. The evaluation at the end of a run always uses $`10^{-8}`$.
 
 Symmetric half of the bracket, native, 1 thread, volume fraction in the last iteration:
 
@@ -35,6 +35,20 @@ Symmetric half of the bracket, native, 1 thread, volume fraction in the last ite
 
 With $`10^{-5}`$ another tenth of the time is saved, but half of a part then no longer agrees with the whole to five digits. A mechanism reacts to
 differences of this size: in one of 60 iterations, $`10^{-5}`$ for its adjoint solution changed the output by 0.2 %.
+
+**Parameter `solverTolerance`.** $`10^{-6}`$ compared with the default. Native, 1 thread, half of the bracket with 1.6 mm unless stated otherwise,
+largest relative difference of the compliance in any iteration:
+
+| Case | Time, default | Time, $`10^{-6}`$ | Compliance |
+|---|--:|--:|--:|
+| Minimum compliance | 16.1 s | 11.5 s | $`6 \cdot 10^{-7}`$ |
+| Uncertain load direction | 44.4 s | 29.6 s | $`4 \cdot 10^{-7}`$ |
+| Displacement limit | 43.6 s | 40.2 s | $`8 \cdot 10^{-7}`$ |
+| Stress limit | 45.6 s | 38.3 s | $`4 \cdot 10^{-7}`$ |
+| Minimum compliance, body-fitted mesh of the whole part with 16,616 cells | 15.8 s | 14.6 s | $`2 \cdot 10^{-6}`$ |
+| Mechanism | 76.5 s | 54.3 s | $`2 \cdot 10^{-2}`$, in the last iteration $`2 \cdot 10^{-5}`$ |
+
+On the reference cases of `fixtures/reference/` the difference stays below $`7.1 \cdot 10^{-5}`$. A mechanism should keep the default.
 
 ## Minimum volume under a displacement limit
 

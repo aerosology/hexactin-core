@@ -117,6 +117,7 @@ impl Case {
             max_stress: None,
             conservatism: Some(0.6),
             bending_modes: false,
+            solver_tolerance: None,
         };
         let mut stage = Stage::Part(
             part,
