@@ -99,6 +99,7 @@ fn begin(
         conditions,
         together: vec![],
         chosen,
+        mirror_each: false,
         half: [None; 3],
     };
     let parameters = Parameters {

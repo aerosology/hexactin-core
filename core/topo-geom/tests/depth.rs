@@ -519,7 +519,7 @@ fn stretches_have_to_be_images_of_each_other_for_a_symmetry() {
             let of = if chosen.is_empty() {
                 Symmetry::new(&[], [false; 3])
             } else {
-                topo_geom::place::symmetry(&surface, &conditions, &[], &chosen, cx).unwrap()
+                topo_geom::place::symmetry(&surface, &conditions, &[], &chosen, false, cx).unwrap()
             };
             let placed = place(&surface, &grid, STEEL, &conditions, Some(&of), cx).unwrap();
             let parameters = Parameters {

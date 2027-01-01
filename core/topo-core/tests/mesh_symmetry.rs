@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 use topo_core::discretization::{CellKind, Mesh};
 use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::mesh::{Folded, Match, turns_of};
-use topo_core::opt::Optimization;
+use topo_core::opt::{Optimization, Stress};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Contact, FaceSpring, Material, PAIRS, Parameters, Problem, Zone};
 use topo_core::symmetry::{Image, Loads, Turn};
@@ -184,6 +184,47 @@ fn a_share_with_loads_that_are_kept_or_reversed_agrees_with_the_whole() {
     compare(&mesh, &twisted, PARAMETERS, &[image(diagonal(), Reversed)], 2);
     let all = [x, y, z].map(|turn| image(turn, if turn == z { Kept } else { Reversed }));
     compare(&mesh, &twisted, bent, &all, 8);
+}
+
+/// Three loads on a wedge of 45° whose planes do something else to each
+#[test]
+fn a_share_agrees_with_the_whole_where_each_load_has_mirrorings_of_its_own() {
+    use Loads::{Kept, Reversed};
+    let mesh = ring(1.0);
+    let outwards = |[x, y, _]: [f64; 3]| [0.1 * x, 0.1 * y, 0.0];
+    let mut all = problem(&mesh, 1.0, oval);
+    for force in [&twist as &dyn Fn([f64; 3]) -> [f64; 3], &outwards] {
+        all.load.extend(problem(&mesh, 1.0, force).load);
+    }
+    let of = |along_x, across| {
+        let z = image(Turn::mirror(2), Kept);
+        vec![image(Turn::mirror(0), along_x), image(diagonal(), across), z]
+    };
+    let images = [of(Kept, Reversed), of(Reversed, Reversed), of(Kept, Kept)];
+    let found = |images: &[Vec<Image>]| {
+        with(3, |cx| {
+            let folded = Folded::by_load(&mesh, images, cx).unwrap();
+            let mut job = Optimization::on_folded_mesh(&mesh, &folded, all.clone(), PARAMETERS, None).unwrap();
+            let design = vec![0.7; job.zones().len()];
+            let compliances = job.evaluate(cx, design, 2.0, Stress::Nothing).unwrap().compliances;
+            let fields: Vec<_> = (0..3)
+                .map(|load| {
+                    let solid = job.solid(cx, 0.5, load).unwrap().unwrap();
+                    let moved = folded.unfold(solid.displacement.as_chunks::<3>().0, load).unwrap();
+                    (compliances[load].0, moved.into_flattened())
+                })
+                .collect();
+            (folded.copies(), fields)
+        })
+    };
+    let ((one, whole), (copies, share)) = (found(&[vec![]]), found(&images));
+    assert_eq!((one, copies), (1, 16));
+    for ((c, u), (whole_c, whole_u)) in share.iter().zip(&whole) {
+        assert!((c / whole_c - 1.0).abs() < 1e-6, "{c} {whole_c}");
+        let largest = whole_u.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
+        let off = u.iter().zip(whole_u).fold(0.0, |m: f64, (a, b)| m.max((a - b).abs()));
+        assert!(off < 1e-5 * largest, "{}", off / largest);
+    }
 }
 
 #[test]

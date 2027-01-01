@@ -348,7 +348,7 @@ fn on_cubes(cell: f64, chosen: &[Turn]) -> f64 {
         let of = if chosen.is_empty() {
             Symmetry::new(&[], [false; 3])
         } else {
-            symmetry(&surface, &bending(&surface), &[], chosen, cx).unwrap()
+            symmetry(&surface, &bending(&surface), &[], chosen, false, cx).unwrap()
         };
         let mut run = Optimization::on_symmetric_grid(&grid, Some(inside), problem, &of, PARAMETERS, None).unwrap();
         run.step(cx).unwrap();

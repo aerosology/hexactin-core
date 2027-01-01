@@ -446,7 +446,7 @@ impl OptimizationJob {
         let mut filled = try_vec(0.0f32, in_cells.len())?;
         filled.iter_mut().zip(in_cells).for_each(|(to, x)| *to = *x as f32);
         Ok(PlacedPart {
-            volumes: self.read_off(volumes.of_nodes.as_chunks::<1>().0)?,
+            volumes: self.read_off(volumes.of_nodes.as_chunks::<1>().0, 0)?,
             filled: float32(&filled)?,
         })
     }
@@ -454,7 +454,10 @@ impl OptimizationJob {
     /// The forces of the load `number`, counted from 0, as `displace` takes them
     pub fn load(&self, number: usize) -> Result<Float32Array, Failure> {
         let load = self.running()?.job().load(number)?;
-        self.read_off(load.ok_or_else(|| bad("there is no such load"))?.as_chunks::<3>().0)
+        self.read_off(
+            load.ok_or_else(|| bad("there is no such load"))?.as_chunks::<3>().0,
+            number,
+        )
     }
 
     /// As `Optimization::displace`
@@ -470,7 +473,7 @@ impl OptimizationJob {
             .running_mut()?
             .job_mut()
             .displace(&cx, number, &force, in_balance)?;
-        moved.map(|u| self.read_off(u.as_chunks::<3>().0)).transpose()
+        moved.map(|u| self.read_off(u.as_chunks::<3>().0, number)).transpose()
     }
 
     /// As `Optimization::displace_roughly`
@@ -489,8 +492,8 @@ impl OptimizationJob {
         rough
             .map(|rough| {
                 Ok(RoughlyMoved {
-                    displacement: self.read_off(rough.displacement.as_chunks::<3>().0)?,
-                    left: self.read_off(rough.left.as_chunks::<3>().0)?,
+                    displacement: self.read_off(rough.displacement.as_chunks::<3>().0, number)?,
+                    left: self.read_off(rough.left.as_chunks::<3>().0, number)?,
                 })
             })
             .transpose()
@@ -548,14 +551,14 @@ impl OptimizationJob {
             self.shown = try_vec(0.0, count)?;
         }
         let density = run.job().physical().as_chunks::<1>().0;
-        run.read(density, self.shown.as_chunks_mut::<1>().0)?;
+        run.read(density, 0, self.shown.as_chunks_mut::<1>().0)?;
         Ok(self.shown.as_ptr())
     }
 
     /// The same at the nodes of the mesh of the part; nothing on a grid.
     pub fn mesh_density(&self) -> Result<Option<Float32Array>, Failure> {
         let run = self.running()?;
-        let density = run.on_mesh(run.job().physical().as_chunks::<1>().0)?;
+        let density = run.on_mesh(run.job().physical().as_chunks::<1>().0, 0)?;
         density.map(|d| float32(&d)).transpose()
     }
 
@@ -571,8 +574,8 @@ impl OptimizationJob {
         };
         let effects: Vec<_> = run.effects(&solid, level, number)?.into_iter().map(packed).collect();
         Ok(Some(SolidPart {
-            stress: self.read_off(solid.stress.as_chunks::<1>().0)?,
-            displacement: self.read_off(solid.displacement.as_chunks::<3>().0)?,
+            stress: self.read_off(solid.stress.as_chunks::<1>().0, number)?,
+            displacement: self.read_off(solid.displacement.as_chunks::<3>().0, number)?,
             output: solid.output,
             effects: float64(effects.as_flattened())?,
         }))
@@ -614,10 +617,10 @@ impl OptimizationJob {
 }
 
 impl OptimizationJob {
-    /// Values of the nodes as a copy, for the places where the densities are shown.
-    fn read_off<const N: usize>(&self, values: &[[f64; N]]) -> Result<Float32Array, Failure> {
+    /// Values of the nodes under a load as a copy, for the places where the densities are shown.
+    fn read_off<const N: usize>(&self, values: &[[f64; N]], load: usize) -> Result<Float32Array, Failure> {
         let mut shown = try_vec([0.0; N], self.nodes()?)?;
-        self.running()?.read(values, &mut shown)?;
+        self.running()?.read(values, load, &mut shown)?;
         float32(shown.as_flattened())
     }
 

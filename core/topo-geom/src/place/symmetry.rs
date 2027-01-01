@@ -35,6 +35,8 @@ pub enum Allowed {
     ByAll,
     /// Its supports do, and its loads are reversed.
     Reversing,
+    /// Its supports do, and each of its loads is kept or reversed, but not all alike.
+    ByEach,
 }
 
 impl Allowed {
@@ -77,7 +79,10 @@ pub fn symmetries(
     let mut all = [Allowed::No; 12];
     for (turn, allowed) in turns().into_iter().zip(&mut all) {
         if part.falls_onto(&part, turn, cx)? {
-            *allowed = Allowed::of(loads.after(turn, cx)?);
+            *allowed = match loads.after(turn, cx)? {
+                None if loads.each_after(turn, cx)?.is_some() => Allowed::ByEach,
+                loads => Allowed::of(loads),
+            };
         }
     }
     Ok(all)
@@ -94,27 +99,37 @@ pub fn is_mirrored(surface: &Surface, cx: &Context<'_>) -> Result<[bool; 3], Job
     Ok(all)
 }
 
-/// What the chosen turns make of the loads. Refuses one that the part does not have.
+/// For each load, what the chosen turns make of it. Refuses a turn that the part does not have. Unless `each` load may be kept or
+/// reversed for itself, a turn has to do the same to all of them.
 pub fn images(
     surface: &Surface,
     conditions: &[FaceCondition],
     together: &[Vec<usize>],
     chosen: &[Turn],
+    each: bool,
     cx: &Context<'_>,
-) -> Result<Vec<Image>, JobError> {
+) -> Result<Vec<Vec<Image>>, JobError> {
     let shape = Shape::new(surface, cx)?;
     let loads = Loads::new(surface, &shape, conditions, together, cx)?;
     let part = Pieces::new(&shape, None, cx)?;
-    let image = |turn: &Turn| {
+    let count = together.len().max(1);
+    let mut all = vec![vec![]; count];
+    for turn in chosen {
         if !part.falls_onto(&part, *turn, cx)? {
             return bad("the part does not have the symmetry that was chosen for its design");
         }
-        Ok(Image {
-            turn: *turn,
-            loads: loads.after(*turn, cx)?,
-        })
-    };
-    chosen.iter().map(image).collect()
+        let kinds = match loads.after(*turn, cx)? {
+            None if each => loads.each_after(*turn, cx)?,
+            kind => kind.map(|kind| vec![kind; count]),
+        };
+        for (load, images) in all.iter_mut().enumerate() {
+            images.push(Image {
+                turn: *turn,
+                loads: kinds.as_ref().map(|kinds| kinds[load]),
+            });
+        }
+    }
+    Ok(all)
 }
 
 /// For each condition the number of the one that is its image
@@ -145,17 +160,21 @@ pub(crate) fn mirrored_loads(
     Ok(all)
 }
 
-/// What the solver may make of the chosen turns: mirrorings that keep or reverse the loads halve the grid.
+/// What the solver may make of the chosen turns: mirrorings that keep or reverse the loads halve the grid. `each` as for [`images`].
 pub fn symmetry(
     surface: &Surface,
     conditions: &[FaceCondition],
     together: &[Vec<usize>],
     chosen: &[Turn],
+    each: bool,
     cx: &Context<'_>,
 ) -> Result<Symmetry, JobError> {
-    let images = images(surface, conditions, together, chosen, cx)?;
-    let of = |axis| images.iter().find(|image| image.turn == Turn::mirror(axis));
-    Ok(halved(chosen, [0, 1, 2].map(|axis| of(axis)?.loads)))
+    let images = images(surface, conditions, together, chosen, each, cx)?;
+    let along = |images: &Vec<Image>| {
+        let of = |axis| images.iter().find(|image| image.turn == Turn::mirror(axis));
+        [0, 1, 2].map(|axis| of(axis)?.loads)
+    };
+    Ok(halved(chosen, &images.iter().map(along).collect::<Vec<_>>()))
 }
 
 /// The half along the axes given for itself, whose forces go on beyond the plane like this. The part, its loads and its
@@ -175,16 +194,19 @@ pub fn half_alone(
         return bad("what a bolt touches is only known for the whole part");
     }
     let chosen: Vec<_> = (0..3).filter(|d| half[*d].is_some()).map(Turn::mirror).collect();
-    let symmetry = symmetry(surface, conditions, together, &chosen, cx)?;
+    let symmetry = symmetry(surface, conditions, together, &chosen, false, cx)?;
     if symmetry.copies() < 1 << chosen.len() {
         return bad("the loads or supports are not the same on both sides of the part");
     }
     Ok(symmetry.moving(half.map(|like| like.unwrap_or(Kind::Kept))))
 }
 
-fn halved(chosen: &[Turn], image: [Option<Kind>; 3]) -> Symmetry {
-    Symmetry::new(chosen, image.map(|loads| loads.is_some()))
-        .with_reversed(image.map(|loads| loads == Some(Kind::Reversed)))
+/// `images`: along each axis what becomes of a load, for one or several
+fn halved(chosen: &[Turn], images: &[[Option<Kind>; 3]]) -> Symmetry {
+    let reversed = images
+        .iter()
+        .map(|image| image.map(|loads| loads == Some(Kind::Reversed)));
+    Symmetry::new(chosen, images[0].map(|loads| loads.is_some())).with_reversed_by_load(reversed.collect())
 }
 
 /// Like [`symmetries`] for a box of cubes. A mirror plane has to lie between two of its cells.
@@ -214,9 +236,10 @@ pub fn symmetry_of_box(grid: &Grid, problem: &Problem, chosen: &[Turn]) -> Resul
     let image = |d| match of(Turn::mirror(d)) {
         Allowed::ByAll => Some(Kind::Kept),
         Allowed::Reversing => Some(Kind::Reversed),
-        Allowed::ByPart | Allowed::No => None,
+        // A box has one load.
+        Allowed::ByEach | Allowed::ByPart | Allowed::No => None,
     };
-    Ok(halved(chosen, [0, 1, 2].map(image)))
+    Ok(halved(chosen, &[[0, 1, 2].map(image)]))
 }
 
 /// The cells along each axis that a grid needs so that it falls onto itself, with a border between cells in the middle
@@ -392,24 +415,46 @@ impl<'a> Loads<'a> {
     /// The same with the numbers of each condition and its image.
     fn images(&self, turn: Turn, cx: &Context<'_>) -> Result<Option<(Kind, Pairs)>, JobError> {
         for kind in [Kind::Kept, Kind::Reversed] {
-            if let Some(pairs) = self.pairs(turn, kind, cx)? {
+            if let Some(pairs) = self.pairs(turn, kind, None, cx)? {
                 return Ok(Some((kind, pairs)));
             }
         }
         Ok(None)
     }
 
-    /// `None` if the image of one is no other of them. Two that are the same count twice.
-    fn pairs(&self, turn: Turn, kind: Kind, cx: &Context<'_>) -> Result<Option<Pairs>, JobError> {
+    /// As [`Loads::after`], for each load by itself. `None` if one of them does not fall onto itself.
+    fn each_after(&self, turn: Turn, cx: &Context<'_>) -> Result<Option<Vec<Kind>>, JobError> {
+        let count = self.on_faces.first().map_or(0, |one| one.belongs.len());
+        let mut all = vec![];
+        for load in 0..count {
+            let mut found = None;
+            for kind in [Kind::Kept, Kind::Reversed] {
+                if found.is_none() && self.pairs(turn, kind, Some(load), cx)?.is_some() {
+                    found = Some(kind);
+                }
+            }
+            match found {
+                Some(kind) => all.push(kind),
+                None => return Ok(None),
+            }
+        }
+        Ok((count > 0).then_some(all))
+    }
+
+    /// `None` if the image of one is no other of them. Two that are the same count twice. With `load` only the forces of this one act.
+    fn pairs(&self, turn: Turn, kind: Kind, load: Option<usize>, cx: &Context<'_>) -> Result<Option<Pairs>, JobError> {
         if !close(kind.of(turn.vector(self.body_force)), self.body_force) {
             return Ok(None);
         }
         let mut pairs = vec![];
-        let mut left: Vec<_> = self.on_faces.iter().collect();
-        for one in &self.on_faces {
+        let acts = |one: &&Load<'_>| {
+            load.is_none_or(|load| !matches!(one.condition, FaceCondition::Force { .. }) || one.belongs[load])
+        };
+        let mut left: Vec<_> = self.on_faces.iter().filter(acts).collect();
+        for one in self.on_faces.iter().filter(acts) {
             let mut image = None;
             for (n, other) in left.iter().enumerate() {
-                if one.belongs == other.belongs
+                if (load.is_some() || one.belongs == other.belongs)
                     && same_values(&one.condition, &other.condition, turn, kind, &one.axes)
                     && one.spot_falls_onto(other, turn)
                     && one.pieces.falls_onto(&other.pieces, turn, cx)?
