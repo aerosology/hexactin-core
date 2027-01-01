@@ -178,7 +178,7 @@ All of these are required. Further parameters apply to certain problems:
 | `maxDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. |
 | `maxStress` | Minimum weight, optional, instead of `maxDisplacement` | Makes the part as light as possible with a von Mises stress of at most this value. The stress is not limited within one `filterRadius` of supports and loads; supports that hold a face only along its normal are not excepted. Single iterations can exceed the value by some percent. The same restrictions apply. |
 | `bendingModes` | Mesh files, optional | `true` improves the bending of hexahedra, so thin walls need fewer cells, see [Incompatible modes](architecture/cells.md#incompatible-modes) |
-| `solverTolerance` | All, optional | Relative residual at which the solver ends in each iteration, $`10^{-10}`$ to $`10^{-5}`$, default $`10^{-8}`$. For minimum compliance, $`10^{-6}`$ saves up to a third of the time and [changes the compliance by less than 0.01 %](notes/optimization.md#accuracy-of-the-solutions). Mechanisms and jobs with `maxDisplacement` or `maxStress` should keep the default. Requires version 1.6.0. |
+| `solverTolerance` | All, optional | Relative residual at which the solver ends in each iteration, $`10^{-10}`$ to $`10^{-5}`$, default $`10^{-8}`$. For minimum compliance, $`10^{-6}`$ saves up to a third of the time and [changes the compliance by less than 0.1 %](notes/optimization.md#accuracy-of-the-solutions). Mechanisms and jobs with `maxDisplacement` or `maxStress` should keep the default. Requires version 1.6.0. |
 
 ### Symmetry
 

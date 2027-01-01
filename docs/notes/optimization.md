@@ -29,6 +29,7 @@ largest relative difference of the compliance in any iteration:
 | Case | Time, default | Time, $`10^{-6}`$ | Compliance |
 |---|--:|--:|--:|
 | Minimum compliance | 16.5 s | 11.7 s | $`6 \cdot 10^{-7}`$ |
+| Minimum compliance, quarter of a beam of 24 × 72 × 24 cells, 400 iterations, in Chromium on 3 threads | 28.7 s | 23.2 s | $`5 \cdot 10^{-4}`$, up to iteration 366 $`10^{-5}`$ |
 | Uncertain load direction | 42.9 s | 28.7 s | $`4 \cdot 10^{-7}`$ |
 | Displacement limit | 56.0 s | 38.7 s | $`8 \cdot 10^{-7}`$ |
 | Stress limit | 54.6 s | 38.9 s | $`4 \cdot 10^{-7}`$ |
