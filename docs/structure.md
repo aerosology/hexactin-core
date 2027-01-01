@@ -17,6 +17,7 @@ still right is for whoever changes the file and for the review.
 | the solver for a single layer | `core/topo-core/src/fronts.rs`, `core/topo-core/src/grid/plane.rs`, `core/topo-core/src/mesh/sheet.rs` |
 | the graphics card | `core/topo-core/src/accelerator.rs`, `core/topo-wasm/src/graphics.rs`, `module/src/graphics.ts`, `module/src/graphics-worker.ts`, `module/src/graphics-shaders.ts` |
 | loads, supports, zones and bolts on faces | `core/topo-geom/src/place.rs` and the files in `place/`; on a mesh `core/topo-geom/src/place/on_mesh.rs`; their way in: `FaceCondition` in `interface/protocol.ts`, `module/src/jobs.ts`, `core/topo-wasm/src/part.rs`, `core/topo-cli/src/part.rs` |
+| the analysis for an optimizer outside | `core/topo-core/src/opt/evaluate.rs`, `core/topo-core/src/opt/stress.rs`; `evaluate` in `core/topo-wasm/src/optimize.rs` and `module/src/jobs.ts` |
 | stress and what a support holds | `Optimization::solid` in `core/topo-core/src/opt.rs`, `core/topo-core/src/stress.rs`; `core/topo-geom/src/place/acts.rs`; for the command line `core/topo-cli/src/evaluate.rs` |
 | cutting a result with the part | `module/src/result-mesh.ts`, `module/src/result-tidy.ts`, `module/src/pockets.ts`, and the same in Rust: `core/topo-cli/src/cut.rs`, `core/topo-cli/src/tidy.rs`, `core/topo-cli/src/pockets.rs` |
 | reading a file | `Format` and `recognize` in `core/topo-geom/src/lib.rs`; the readers `core/topo-geom/src/stl.rs` and `core/topo-geom/src/mesh/`; STEP: `module/src/step-file.ts` |
@@ -78,7 +79,10 @@ The computations.
 | `bodies.rs` | `Bodies`: what hangs together; `around`: which nodes are at the bodies that something acts on. |
 | `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
 | `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
-| `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `evaluate`, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
+| `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
+| `opt/evaluate.rs` | `evaluate`: compliance, volume and, on request, the stress of a design from outside, with derivatives; `Evaluation`. |
+| `opt/stress.rs` | Where the stress counts (`Counted`), its mean with the derivative, and the highest of the finished part (`finished_stress`). |
+| `opt/adjoint.rs` | `Adjoint`: the derivative of a value that depends on the displacement, for one more solution. |
 | `opt/criteria.rs` | Optimality criteria, the update of stiff parts. |
 | `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms, of the lightest part and with a body force. |
 | `opt/contact.rs` | Finds which contacts hold. |

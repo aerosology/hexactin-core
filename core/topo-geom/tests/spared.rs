@@ -113,6 +113,7 @@ fn run(radius: f64, chosen: Vec<Turn>, coarse: Option<usize>) -> Result<Vec<Iter
         parameters,
         from: None,
         coarse,
+        for_evaluation: false,
     };
     with(|cx| {
         let mut stage = Stage::Part(part, start);

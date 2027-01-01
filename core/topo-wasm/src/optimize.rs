@@ -5,7 +5,7 @@ use crate::{Failure, bad, context, grid, triple};
 use js_sys::Function;
 use topo_core::discretization::Grid;
 use topo_core::job::{Status, try_vec};
-use topo_core::opt::State;
+use topo_core::opt::{State, Stress};
 use topo_core::problem::{Block, Condition, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{Effect, symmetries_of_box};
@@ -148,6 +148,8 @@ pub struct OptimizationParameters {
     pub bending_modes: bool,
     /// For a part in a grid only: so many iterations are done with cubes twice as large.
     pub coarse_iterations: Option<f64>,
+    /// For a part whose designs come from outside, to `evaluate`
+    pub for_evaluation: bool,
     from: Option<State>,
 }
 
@@ -217,6 +219,7 @@ impl OptimizationParameters {
                 .coarse_iterations
                 .map(|n| count(n, "number of iterations with larger cubes"))
                 .transpose()?,
+            for_evaluation: self.for_evaluation,
         })
     }
 }
@@ -284,6 +287,14 @@ pub struct Evaluated {
     /// One value per cell of the design, for each load
     #[wasm_bindgen(getter_with_clone)]
     pub compliance_changes: Vec<Float64Array>,
+    /// The mean stress under each load and its derivative, as for the compliance; empty unless asked for
+    #[wasm_bindgen(getter_with_clone)]
+    pub stresses: Vec<f64>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub stress_changes: Vec<Float64Array>,
+    /// The highest stress of the finished part under each load, NaN where that does not carry it; empty unless asked for
+    #[wasm_bindgen(getter_with_clone)]
+    pub highest: Vec<f64>,
     pub volume: f64,
     #[wasm_bindgen(getter_with_clone)]
     pub volume_change: Float64Array,
@@ -311,6 +322,7 @@ impl OptimizationJob {
             parameters,
             from,
             coarse,
+            ..
         } = parameters.start()?;
         if coarse.is_some() {
             return Err(bad("only a part in a grid of cubes can start with larger ones"));
@@ -393,19 +405,34 @@ impl OptimizationJob {
         Ok(self.running()?.job().zones().iter().map(number).collect())
     }
 
-    /// As `Optimization::evaluate`. `show_density` and `solid` then refer to this design.
-    pub fn evaluate(&mut self, design: &js_sys::Float64Array, beta: f64) -> Result<Evaluated, Failure> {
+    /// As `Optimization::evaluate`. `show_density` and `solid` then refer to this design. With `finished` it returns the stress as well,
+    /// if true also that of the finished part.
+    pub fn evaluate(
+        &mut self,
+        design: &js_sys::Float64Array,
+        beta: f64,
+        finished: Option<bool>,
+    ) -> Result<Evaluated, Failure> {
+        let stress = match finished {
+            None => Stress::Nothing,
+            Some(false) => Stress::Mean,
+            Some(true) => Stress::MeanAndFinished,
+        };
         let cx = context(self.id);
         let Stage::Running(run) = &mut self.stage else {
             return Err(not_running());
         };
         let mut copy = try_vec(0.0, design.length() as usize)?;
         design.copy_to(&mut copy);
-        let found = run.job_mut().evaluate(&cx, copy, beta)?;
-        let changes = found.compliances.iter().map(|(_, change)| float64(change));
+        let found = run.job_mut().evaluate(&cx, copy, beta, stress)?;
+        let values = |of: &[(f64, Vec<f64>)]| of.iter().map(|(value, _)| *value).collect();
+        let changes = |of: &[(f64, Vec<f64>)]| of.iter().map(|(_, change)| float64(change)).collect::<Result<_, _>>();
         Ok(Evaluated {
-            compliances: found.compliances.iter().map(|(compliance, _)| *compliance).collect(),
-            compliance_changes: changes.collect::<Result<_, _>>()?,
+            compliances: values(&found.compliances),
+            compliance_changes: changes(&found.compliances)?,
+            stresses: values(&found.stresses),
+            stress_changes: changes(&found.stresses)?,
+            highest: found.highest.iter().map(|stress| stress.unwrap_or(f64::NAN)).collect(),
             volume: found.volume,
             volume_change: float64(&found.volume_change)?,
             solver_iterations: found.solver_iterations,

@@ -5,6 +5,7 @@ mod support;
 
 use support::*;
 use topo_core::job::{CancelWord, Context, Job, JobError, Status};
+use topo_core::opt::Stress;
 use topo_core::pool::NativePool;
 use topo_core::problem::{Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
@@ -99,6 +100,7 @@ fn run(
             parameters,
             from: None,
             coarse,
+            for_evaluation: false,
         };
         let mut stage = Stage::Part(part, start);
         let mut run = loop {
@@ -225,7 +227,7 @@ fn it_acts_with_every_load() {
     let compliances = |conditions: &[FaceCondition], together| {
         let mut run = run(&block, conditions.to_vec(), PARAMETERS, &[], None, together).unwrap();
         let cells = run.job().zones().len();
-        let found = with(|cx| run.job_mut().evaluate(cx, vec![1.0; cells], 1.0)).unwrap();
+        let found = with(|cx| run.job_mut().evaluate(cx, vec![1.0; cells], 1.0, Stress::Nothing)).unwrap();
         let compliances = found.compliances.iter().map(|(c, _)| *c);
         compliances.collect::<Vec<_>>()
     };
