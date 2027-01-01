@@ -110,7 +110,7 @@ pub enum FaceCondition {
     /// The cells of the part with their center in the body, wherever it lies. The last zone on a cell counts.
     ZoneIn { body: Body, zone: Zone },
     /// A force per volume of solid material on the whole part: its density times an acceleration, its weight above all.
-    /// Several add up, and with several loads it acts together with each. Refused on a body that is not held along x, y
+    /// Several add up, and with several loads it acts together with each, unless one of them names it. Refused on a body that is not held along x, y
     /// and z; crumbs as with [`FaceCondition::Force`] weigh nothing.
     BodyForce { force: [f64; 3] },
     /// Any other on triangles, on what lies in the spot only. Refused if it has nothing of the triangles. A bolt takes a
@@ -397,7 +397,11 @@ pub fn place(
     }
     add_loads(&spread, &conditions, &shape, &mut problem, &mut acts, cx)?;
     if acts.weighs() {
-        problem.weightless = Groups::new(grid, &inside, &problem, cx)?.weightless(&inside)?;
+        match Groups::new(grid, &inside, &problem, cx)?.weightless(&inside) {
+            Ok(cells) => problem.weightless = cells,
+            Err(JobError::BadInput(message)) => acts.refuse_loose(&problem, message)?,
+            Err(other) => return Err(other),
+        }
     }
     if grid.cells[2] == 1 && problem.contacts.is_empty() && is_held_along_z(&shape, &conditions) {
         problem

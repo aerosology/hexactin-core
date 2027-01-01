@@ -39,6 +39,8 @@ pub struct Acts {
     young: f64,
     /// As in [`Acts::split`]
     together: Vec<Vec<usize>>,
+    /// Why a load that has one of the body forces is to be refused, where all together add up to none
+    sagging: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +102,7 @@ impl Acts {
             springs: vec![],
             young,
             together: vec![],
+            sagging: None,
         }
     }
 
@@ -119,6 +122,15 @@ impl Acts {
     /// Whether there is a body force, also where several add up to none: loads may have them one by one.
     pub(super) fn weighs(&self) -> bool {
         self.all.iter().any(|act| matches!(act.on, On::Weight(_)))
+    }
+
+    /// Nothing holds a body of the part. Without a body force in the end that does not matter.
+    pub(super) fn refuse_loose(&mut self, problem: &Problem, message: String) -> Result<(), JobError> {
+        if problem.weighs() {
+            return bad(message);
+        }
+        self.sagging = Some(message);
+        Ok(())
     }
 
     /// Those that a condition has added to the problem, which had so many springs on faces and contacts `before`. `cell`
@@ -194,6 +206,9 @@ impl Acts {
         problem.load = all;
         let is_named = |n: &usize| together.iter().any(|load| load.contains(n));
         if (0..self.all.len()).any(|n| is_weight(&n) && is_named(&n)) {
+            if let Some(message) = self.sagging.take() {
+                return bad(message);
+            }
             let of = |load: &Vec<usize>| {
                 let acts = self.all.iter().enumerate();
                 acts.filter(|(n, _)| load.contains(n) || !is_named(n))

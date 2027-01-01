@@ -189,7 +189,10 @@ pub fn place_on_mesh(
         }
         all_acts.add_new_springs(n, &problem, before, |cell| own.corners(cell))?;
     }
-    check_held(&own, &shape, &conditions, &problem, all_acts.weighs() && !is_result, cx)?;
+    let sagging = check_held(&own, &shape, &conditions, &problem, cx)?;
+    if let Some(message) = sagging.filter(|_| all_acts.weighs() && !is_result) {
+        all_acts.refuse_loose(&problem, message)?;
+    }
     if let Some(folded) = folded {
         let mut before = room_for(problem.fixed.len())?;
         before.extend_from_slice(&problem.fixed);
@@ -200,16 +203,15 @@ pub fn place_on_mesh(
     Ok((problem, all_acts))
 }
 
-/// Refuses a force or an output on a body that nothing holds, and if `all_weighs` any body that nothing holds. Only cells with
-/// a common side belong to one body: at an edge or a node they would turn like at a hinge.
+/// Refuses a force or an output on a body that nothing holds, and returns why a weight is to be refused. Only cells with a common
+/// side belong to one body: at an edge or a node they would turn like at a hinge.
 fn check_held(
     own: &OwnMesh<'_>,
     shape: &Shape,
     conditions: &[Checked<'_>],
     problem: &Problem,
-    all_weighs: bool,
     cx: &Context<'_>,
-) -> Result<(), JobError> {
+) -> Result<Option<String>, JobError> {
     let kinds = &own.volume.mesh.kinds;
     // Sorted, the two at the same place are neighbors.
     let mut all: Vec<([u32; 4], u32)> = room_for(kinds.iter().map(|k| sides(*k).len()).sum())?;
@@ -260,15 +262,10 @@ fn check_held(
             }
         }
     }
-    if all_weighs {
-        let free = (0..body.len())
-            .filter(|cell| body[*cell] as usize == *cell)
-            .find_map(|cell| held[cell].iter().position(|h| !h));
-        if let Some(axis) = free {
-            return bad(sags(["x", "y", "z"][axis]));
-        }
-    }
-    Ok(())
+    let free = (0..body.len())
+        .filter(|cell| body[*cell] as usize == *cell)
+        .find_map(|cell| held[cell].iter().position(|h| !h));
+    Ok(free.map(|axis| sags(["x", "y", "z"][axis])))
 }
 
 pub struct OwnMesh<'a> {

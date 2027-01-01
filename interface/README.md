@@ -104,8 +104,8 @@ or a spring right at the load holds it. The value is 0 if the part carries the l
 field requires version 1.1.0; an older core ignores it, and the field `stress` is then missing in the result.
 
 **Body forces of single loads.** A `body-force` acts together with every load. From version 1.3.0 on `loads` may name it like a force; then it acts only
-in the loads that name it, for example one acceleration along each axis. A load may consist of body forces alone. An older core refuses such a job
-with `bad-input`.
+in the loads that name it, for example one acceleration along each axis. A load may consist of body forces alone. An older core refuses such an
+`analyze-part` with `bad-input`, while its `find-symmetry` takes the body force as one that acts with every load.
 
 **Symmetric parts.** With `symmetry` only a share of the part is computed. If a mirror plane keeps some of the loads and reverses others,
 `find-symmetry` reports it with `each` instead of `loaded`, and the share is only used with the field `mirrorEach`. The design then has fewer cells than

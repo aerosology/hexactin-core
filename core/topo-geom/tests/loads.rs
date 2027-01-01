@@ -465,3 +465,44 @@ fn a_mirroring_may_differ_between_the_loads_but_not_within_one() {
     let found = with(|cx| symmetries(&plate, &all, &[vec![1], vec![2]], cx)).unwrap();
     assert_eq!(found[1], ByPart);
 }
+
+/// A body that nothing holds matters only where a load has a body force in the end.
+#[test]
+fn body_forces_that_cancel_each_other_are_none() {
+    let size = [12.0, 4.0, 4.0];
+    let boxes = || {
+        open(
+            "",
+            &text(&[cuboid([0.0; 3], size, 2), cuboid([0.0, 8.0, 0.0], size, 2)].concat()),
+        )
+        .unwrap()
+    };
+    let mesh = || {
+        // The cells in the middle are left out.
+        let at = |p: Vec3| [0, 1, 2].map(|d| p[d] * [12.0, 12.0, 4.0][d]);
+        let whole = String::from_utf8(bricks([12, 3, 2], Cut::Hexahedra, false, at)).unwrap();
+        let (points, cells) = whole.split_once("CELLS 72 648\n").unwrap();
+        let own = |(n, line)| (n / 12 % 3 != 1).then_some(line);
+        let cells: Vec<&str> = cells.lines().take(72).enumerate().filter_map(own).collect();
+        let kinds = "12\n".repeat(48);
+        let text = format!("{points}CELLS 48 432\n{}\nCELL_TYPES 48\n{kinds}", cells.join("\n"));
+        open("", text.as_bytes()).unwrap()
+    };
+    for part in [&boxes as &dyn Fn() -> Part, &mesh] {
+        let surface = part().surface;
+        let first = |x: f64| where_all(&surface, |p| (p[0] - x).abs() < 1e-6 && p[1] < 5.0);
+        let held = FaceCondition::Fixed {
+            triangles: first(0.0),
+            components: [true; 3],
+        };
+        let pull = force(first(12.0), DOWN);
+        let bare = effects(part(), vec![held.clone(), pull.clone()], vec![]).unwrap().1;
+        let all = [vec![held, pull], [0.1, -0.1].map(|f| weight([0.0, 0.0, f])).to_vec()].concat();
+        close(effects(part(), all.clone(), vec![]).unwrap().1[0], bare[0], 1e-9);
+        let refused = effects(part(), all, vec![vec![1, 2], vec![1, 3]])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(refused.contains("has weight, but nothing holds it"), "{refused}");
+    }
+}
