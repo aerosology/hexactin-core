@@ -3,8 +3,9 @@
 use super::adjoint::Adjoint;
 use super::stress::Counted;
 use super::weight;
-use super::{APART, Optimization};
+use super::{APART, Optimization, STEERING};
 use crate::discretization::{Discretization, StressMean};
+use crate::gradients::TOLERANCE;
 use crate::job::{Context, JobError, try_vec};
 use crate::pool::Pool;
 use crate::problem::{Parameters, Problem, Zone};
@@ -102,7 +103,7 @@ impl Lightest {
             started,
             counted,
             loaded: super::loaded(&problem.load),
-            adjoint: Adjoint::new(nodes)?,
+            adjoint: Adjoint::new(nodes, STEERING)?,
         }))
     }
 
@@ -205,7 +206,7 @@ impl Optimization {
         self.on.set_contact(&self.state.contact);
         self.on.set_density(cx, &self.physical)?;
         let load = weight::with(&self.load, self.weight.as_ref().map(|weight| weight.acting(0)))?;
-        self.on.solve(cx, &load, &mut self.displacement)?;
+        self.on.solve(cx, TOLERANCE, &load, &mut self.displacement)?;
         let Some(lightest) = &mut self.lightest else {
             return Ok(());
         };

@@ -13,7 +13,7 @@ mod tests;
 use crate::accelerator::{Accelerator, System, Weights};
 use crate::discretization::{Discretization, Grid, StressMean, VOID, Volumes, number, place, stiffness_above};
 use crate::faces::{Face, Layers, Place};
-use crate::gradients::{Gradients, LIMIT, Preconditioner, TOLERANCE};
+use crate::gradients::{Gradients, LIMIT, Preconditioner};
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::math;
 use crate::pool::Pool;
@@ -656,7 +656,7 @@ impl Discretization for Cubes {
             .contact_forces(&self.held.faces, &self.density.nodal, self.stiffness, displacement)
     }
 
-    fn solve(&mut self, cx: &Context<'_>, f: &[f64], u: &mut [f64]) -> Result<usize, JobError> {
+    fn solve(&mut self, cx: &Context<'_>, tolerance: f64, f: &[f64], u: &mut [f64]) -> Result<usize, JobError> {
         let (pool, layout, size) = (cx.pool, self.layout, 3 * self.nodes());
         assert!(f.len() == u.len() && f.len().is_multiple_of(size));
         let mut most = 0;
@@ -666,7 +666,7 @@ impl Discretization for Cubes {
                 layout.gather(pool, 3, c, 1.0, f, &mut self.gradients.b[c]);
                 layout.gather(pool, 3, c, self.stiffness, u, &mut self.gradients.x[c]);
             }
-            most = most.max(self.solve_padded(cx, TOLERANCE)?);
+            most = most.max(self.solve_padded(cx, tolerance)?);
             for (c, x) in self.gradients.x.iter().enumerate() {
                 layout.scatter(pool, 3, c, 1.0 / self.stiffness, x, u, false);
             }

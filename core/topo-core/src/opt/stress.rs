@@ -2,7 +2,7 @@
 
 use super::adjoint::{Adjoint, Densities};
 use super::lightest::shown_from;
-use super::{Carried, MOST_IN_VOID, Optimization, weight};
+use super::{Carried, MOST_IN_VOID, Optimization, STEERING, weight};
 use crate::discretization::{Discretization, StressMean};
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::problem::Zone;
@@ -118,7 +118,7 @@ impl Optimization {
             ));
         }
         if self.stressed.is_none() {
-            let adjoints = (0..self.loads()).map(|_| Adjoint::new(self.on.nodes()));
+            let adjoints = (0..self.loads()).map(|_| Adjoint::new(self.on.nodes(), STEERING));
             self.stressed = Some(Stressed {
                 counted: Counted::new(&self.spared, &self.zones, &*self.on)?,
                 loaded: self.loaded_by_any()?,

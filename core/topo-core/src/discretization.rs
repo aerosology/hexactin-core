@@ -205,8 +205,9 @@ pub trait Discretization {
     }
 
     /// Solves K u = f for one or several load cases, one after another in `f` and `u`. `u` holds the start vectors.
-    /// Loads on fixed components are ignored. Returns the largest number of iterations.
-    fn solve(&mut self, cx: &Context<'_>, f: &[f64], u: &mut [f64]) -> Result<usize, JobError>;
+    /// Ends once the residual is `tolerance` times as large as for u = 0. Loads on fixed components are ignored. Returns the largest
+    /// number of iterations.
+    fn solve(&mut self, cx: &Context<'_>, tolerance: f64, f: &[f64], u: &mut [f64]) -> Result<usize, JobError>;
 
     /// Solves K u = f for one load from u = 0, only until the residual is `tolerance` times as large as at the start. `left` is
     /// f - K u, 0 at fixed components.

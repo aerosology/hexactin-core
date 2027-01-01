@@ -13,6 +13,7 @@ mod weight;
 
 use crate::accelerator::Accelerator;
 use crate::discretization::{Discretization, Grid, Mesh, Volumes};
+use crate::gradients::TOLERANCE;
 use crate::grid::{Cubes, corners, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, room_for, try_collect, try_vec};
 use crate::mesh::{self, Folded, Free};
@@ -103,6 +104,10 @@ const FORMED: f64 = 8.0;
 
 /// Where a part moves so many times as far as allowed, or as its design, a strut is missing.
 const APART: f64 = 1.5;
+
+/// Tolerance of the solver for what steers the next update only: the derivative of a limited displacement or stress, and how far
+/// the finished part is from its limit. Mechanisms are not among these, they answer to the smallest differences.
+const STEERING: f64 = 1e-6;
 
 /// On the way to the contact: which ones hold in the next round, and the rounds done.
 struct Search {
@@ -461,7 +466,7 @@ impl Optimization {
             (false, Some(max_compliance)) => Some(Movement {
                 output,
                 max_compliance,
-                adjoint: Adjoint::new(nodes)?,
+                adjoint: Adjoint::new(nodes, TOLERANCE)?,
             }),
         };
         let directions = match (turning.is_empty(), parameters.conservatism) {
@@ -582,7 +587,7 @@ impl Optimization {
             displacement,
             weighing,
             around,
-        }) = self.carry(cx, level, number)?
+        }) = self.carry(cx, TOLERANCE, level, number)?
         else {
             return Ok(None);
         };
@@ -610,7 +615,13 @@ impl Optimization {
         }))
     }
 
-    fn carry(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Carried>, JobError> {
+    fn carry(
+        &mut self,
+        cx: &Context<'_>,
+        tolerance: f64,
+        level: f64,
+        number: usize,
+    ) -> Result<Option<Carried>, JobError> {
         self.placed = None;
         self.on.set_load(number);
         if self.evaluated != Evaluated::None {
@@ -645,7 +656,7 @@ impl Optimization {
             .set_contact(contact_of(&self.state.contact, self.loads(), number));
         self.on.set_solid(cx, &density, level)?;
         let mut displacement = try_collect(self.displacement[own].iter().copied())?;
-        self.on.solve(cx, load, &mut displacement)?;
+        self.on.solve(cx, tolerance, load, &mut displacement)?;
         let work = dot(cx.pool, load, &displacement);
         let in_void = self.on.void_energy(cx, &displacement)?;
         if in_void > MOST_IN_VOID * work {
@@ -661,7 +672,7 @@ impl Optimization {
 
     /// As [`Optimization::carry`]: a part on which the solver does not converge is not carried either.
     fn carry_if_solved(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Carried>, JobError> {
-        match self.carry(cx, level, number) {
+        match self.carry(cx, STEERING, level, number) {
             Err(JobError::NotConverged { .. }) => Ok(None),
             carried => carried,
         }
@@ -747,7 +758,7 @@ impl Optimization {
     ) -> Result<Option<Vec<f64>>, JobError> {
         self.stand_ready(cx, number, force)?;
         let mut displacement = try_vec(0.0, force.len())?;
-        match self.on.solve(cx, force, &mut displacement) {
+        match self.on.solve(cx, TOLERANCE, force, &mut displacement) {
             Err(JobError::NotConverged { .. }) => return Ok(None),
             solved => solved?,
         };
@@ -841,7 +852,7 @@ impl Optimization {
                 directions.set_weight(weight.acting(0));
             }
             let (loads, displacements) = directions.equations();
-            solver_iterations = self.on.solve(cx, loads, displacements)?;
+            solver_iterations = self.on.solve(cx, TOLERANCE, loads, displacements)?;
             let weight = self.weight.as_ref().map(|weight| (weight, &self.physical[..]));
             compliances.push((directions.goal(cx, &*self.on, weight, &mut change)?, change));
         } else {
@@ -857,7 +868,7 @@ impl Optimization {
                 let u = &mut self.displacement[size * n..][..size];
                 let weight = self.weight.as_ref().map(|weight| weight.acting(n));
                 let load = weight::with(&self.load[size * n..][..size], weight)?;
-                let iterations = self.on.solve(cx, &load, u)?;
+                let iterations = self.on.solve(cx, TOLERANCE, &load, u)?;
                 solver_iterations = solver_iterations.max(iterations);
                 let u = &*u;
                 let mut compliance = self.on.add_energy(cx, -1.0, u, u, &mut change)?;

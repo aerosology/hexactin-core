@@ -17,6 +17,25 @@ and the chain rule therefore exist only once. The filter equation, in contrast, 
 - **Start vectors** belong to the caller, one for each quantity, also for the filter equation and its transpose.
 - **Volume** is linear in the physical density. `volume_shares` is therefore both the weights of the volume and its derivative.
 
+## Accuracy of the solutions
+
+With a limit on displacement or stress, two of the three solutions of an iteration only steer the next update: the adjoint solution, and the
+analysis of the solid part. They end at a relative residual of $`10^{-6}`$ (`STEERING` in `opt.rs`) instead of $`10^{-8}`$. The same applies to the
+derivative of the stress that `evaluate` returns, and to `finished_stress`. The solution for the loads, the evaluation at the end of a run and all solutions for a
+mechanism keep $`10^{-8}`$.
+
+Symmetric half of the bracket, native, 1 thread, volume fraction in the last iteration:
+
+| Case | Time, $`10^{-8}`$ | Time, $`10^{-6}`$ | Volume, $`10^{-8}`$ | Volume, $`10^{-6}`$ |
+|---|--:|--:|--:|--:|
+| Displacement limit, 1.6 mm, 60 iterations | 54.9 s | 46.8 s | 0.233860 | 0.233860 |
+| Stress limit, 1.6 mm, 60 iterations | 59.4 s | 45.1 s | 0.065282 | 0.065282 |
+| Displacement limit, little material, 2 mm, 90 iterations | 58.1 s | 46.0 s | 0.048168 | 0.048171 |
+| Stress limit, little material, 2 mm, 90 iterations | 59.6 s | 50.7 s | 0.016569 | 0.016569 |
+
+With $`10^{-5}`$ another tenth of the time is saved, but half of a part then no longer agrees with the whole to five digits. A mechanism reacts to
+differences of this size: in one of 60 iterations, $`10^{-5}`$ for its adjoint solution changed the output by 0.2 %.
+
 ## Minimum volume under a displacement limit
 
 **Displacement of the solid part.** Cells of intermediate density at the boundary make the design softer than the solid part, by 10 to 50 %, and
