@@ -119,6 +119,13 @@ with respect to the design at fixed $`\mathbf u_i`$, with the weights $`w_i`$ an
 This is the explicit part of an adjoint derivative; projection and filter are included. Both need version 1.1.0 and a grid of cubes without
 `symmetry`.
 
+### Obstacles and forces beside the part
+
+From version 1.4.0 on a zone can be a cone or the interior of a closed surface, and a `force` can act `at` a point beside its faces. The surface of an
+obstacle comes from `open-file`, like that of a part, but that job replaces the part that the core keeps. The page should therefore open an obstacle
+before the part or in a second worker. An older core refuses the new bodies, but ignores `at` and applies the force without its moment, so the page has to check
+`capabilities.version`.
+
 ### Displacements of a finished part
 
 After `analyze-part`, `place-density` takes a finished part instead of a design. It returns the solid share of the cells and the nodal forces of

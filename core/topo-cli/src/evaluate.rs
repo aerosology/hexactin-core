@@ -157,7 +157,9 @@ fn faces_of(conditions: &[FaceCondition]) -> Faces {
             FaceCondition::Fixed { triangles, .. }
             | FaceCondition::Spring { triangles, .. }
             | FaceCondition::Bolt { triangles, .. } => faces.held.extend(triangles),
-            FaceCondition::Force { triangles, .. } => faces.loaded.extend(triangles),
+            FaceCondition::Force { triangles, .. } | FaceCondition::ForceAt { triangles, .. } => {
+                faces.loaded.extend(triangles)
+            }
             // On supports of its own it carries its weight, so it is no loose piece.
             FaceCondition::Zone {
                 triangles,
@@ -209,7 +211,7 @@ fn effects_of(conditions: &[FaceCondition], effects: &[Effect]) -> String {
     for (number, (condition, effect)) in (1..).zip(conditions.iter().zip(effects)) {
         let name = match whole(condition) {
             FaceCondition::Fixed { .. } => "fixed",
-            FaceCondition::Force { .. } => "force",
+            FaceCondition::Force { .. } | FaceCondition::ForceAt { .. } => "force",
             FaceCondition::Output { .. } => "output",
             FaceCondition::Spring { .. } => "spring",
             FaceCondition::Bolt { .. } => "bolt",

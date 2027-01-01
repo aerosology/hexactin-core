@@ -1,5 +1,5 @@
 use super::shape::Shape;
-use super::tree::Tree;
+use super::tree::{MARGIN, Tree};
 use crate::Surface;
 use crate::memory::{push, room_for};
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
@@ -32,7 +32,7 @@ pub fn thin(surface: &Surface, shape: &Shape, grid: &Grid, cx: &Context<'_>) -> 
         }
         let inward = scale(normal, -1.0 / size);
         places(own, ENOUGH).any(|from| {
-            tree.along(from, add(from, scale(inward, depth)), &|other| {
+            tree.along(from, add(from, scale(inward, depth)), MARGIN, &|other| {
                 other != t && leaves(corners(other), from, inward, depth)
             })
         })

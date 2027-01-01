@@ -45,6 +45,12 @@ meshes as well, because fixing nodes would hold more or less than the region.
 A zone contains the cells whose center lies in it. Its boundary therefore follows the cells. On a free mesh, a zone behind faces also contains
 every cell that touches these faces.
 
+**Zones inside a surface** (`place/enclosed.rs`). For each column of cells along z, the intersections with the surface are determined once. A center is
+inside if more triangles were entered than left below it, so bodies that overlap or contain hollows are counted correctly. A center that lies
+on the surface, up to the single precision of an STL file, belongs to the zone on every side alike; the columns beside it decide where a line
+runs along a wall. Parts of a body that are thinner than a cell can lie between the centers and are then missed. An obstacle with 200,000 triangles takes
+less than 0.1 s on a grid of 8 million cells.
+
 **Zones behind faces.** By default a zone also extends beyond the edge of its faces, as far as it is deep. With the option `straight` it contains
 only what lies perpendicular to the faces, including every cell that the triangles of the faces pass through (`place/straight.rs`):
 
@@ -53,7 +59,8 @@ only what lies perpendicular to the faces, including every cell that the triangl
 - Extremely thin triangles are ignored, because the direction of their normal is dominated by rounding errors of the file.
 
 **Loads and zones.** Forces and outputs omit the parts of their faces that lie in front of void cells, since no material would carry them there.
-Supports are not reduced, because holding void has no effect. With a symmetry the images of the zones are taken into account first.
+A force beside the part
+passes its whole moment to the remaining faces. Supports are not reduced, because holding void has no effect. With a symmetry the images of the zones are taken into account first.
 
 ## Density of a mesh for the display
 

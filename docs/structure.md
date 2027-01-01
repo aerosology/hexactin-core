@@ -159,6 +159,8 @@ Parts, their files and conditions.
 | `place/clip.rs` | `Polygon`: cutting one triangle. |
 | `place/spot.rs` | `Spot`: a condition on a circle or a stretch of its faces. |
 | `place/spared.rs` | `Held`: what lies close to supports and loads, where the stress may be higher than a limit and does not count. |
+| `place/lever.rs` | `turning`: what the moment of a force beside the part puts on the nodes of its faces. |
+| `place/enclosed.rs` | `Enclosed`: the cells inside of a surface, for a zone. |
 | `place/zone.rs` | `Body`, `Reach`: the cells of a zone. |
 | `place/straight.rs` | `Straight`: what lies along the normals of faces, for a zone. |
 | `place/bolt.rs` | `holes` for bolts, and where head and nut push. |

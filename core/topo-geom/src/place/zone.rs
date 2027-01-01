@@ -13,6 +13,8 @@ pub enum Body {
     Box { min: Vec3, max: Vec3 },
     /// Round, between the centers of its two ends
     Cylinder { from: Vec3, to: Vec3, radius: f64 },
+    /// The same with a radius for each end, one of which may be 0
+    Cone { from: Vec3, to: Vec3, radii: [f64; 2] },
 }
 
 impl Body {
@@ -23,6 +25,11 @@ impl Body {
                 let long = length(sub(*to, *from));
                 long.is_finite() && long > 0.0 && radius.is_finite() && *radius > 0.0
             }
+            Self::Cone { from, to, radii } => {
+                let long = length(sub(*to, *from));
+                let wide = radii[0].max(radii[1]);
+                long.is_finite() && long > 0.0 && radii.iter().all(|r| r.is_finite() && *r >= 0.0) && wide > 0.0
+            }
         }
     }
 
@@ -32,14 +39,19 @@ impl Body {
                 let slack = ROUNDING * (max[d] - min[d]);
                 p[d] >= min[d] - slack && p[d] <= max[d] + slack
             }),
-            Self::Cylinder { from, to, radius } => {
-                let axis = sub(*to, *from);
-                let along = dot(sub(p, *from), axis) / dot(axis, axis);
-                (-ROUNDING..=1.0 + ROUNDING).contains(&along)
-                    && length(sub(p, add(*from, scale(axis, along)))) <= radius * (1.0 + ROUNDING)
-            }
+            Self::Cylinder { from, to, radius } => is_round(p, *from, *to, [*radius; 2]),
+            Self::Cone { from, to, radii } => is_round(p, *from, *to, *radii),
         }
     }
+}
+
+/// Whether `p` lies in what is round between two centers with these radii.
+fn is_round(p: Vec3, from: Vec3, to: Vec3, radii: [f64; 2]) -> bool {
+    let axis = sub(to, from);
+    let along = dot(sub(p, from), axis) / dot(axis, axis);
+    let radius = radii[0] + along * (radii[1] - radii[0]);
+    (-ROUNDING..=1.0 + ROUNDING).contains(&along)
+        && length(sub(p, add(from, scale(axis, along)))) <= radius + ROUNDING * radii[0].max(radii[1])
 }
 
 /// What a zone behind triangles reaches.

@@ -447,6 +447,8 @@ describe('a part in a grid', () => {
     }
     const conditions = [{ type: 'heat', blocks: [] }] as unknown as JobSpec<'optimize'>['conditions'];
     expect(await run(3, { ...beam(1), conditions })).toMatchObject({ issue: { code: 'bad-input', message: expect.stringContaining('"heat"') as string } });
+    const beside = { type: 'force', triangles: new Uint32Array([1]), force: [1, 2, 3], per: 'area', at: [0, 0, 9] } as const;
+    expect(await run(4, { ...part(1), conditions: [beside] })).toMatchObject({ issue: { code: 'bad-input', message: expect.stringContaining('is a total') as string } });
     expect(standIn.alive()).toEqual([]);
   });
 
@@ -467,6 +469,9 @@ describe('a part in a grid', () => {
       { type: 'void', triangles: one, depth: 0.25 },
       { type: 'solid', body: { kind: 'box', min: [1, 2, 3], max: [4, 5, 6] } },
       { type: 'void', body: { kind: 'cylinder', from: [1, 2, 3], to: [1, 2, 7], radius: 5 } },
+      { type: 'void', body: { kind: 'cone', from: [1, 2, 3], to: [1, 2, 7], radii: [5, 0] } },
+      { type: 'void', body: { kind: 'surface', points: new Float64Array([1, 2, 3]), triangles: one } },
+      { type: 'force', triangles: two, force: [1, 2, 3], per: 'total', at: [7, 8, 9] },
       { type: 'body-force', force: [1, 2, 4] },
       { type: 'fixed', triangles: two, components: [true, true, true], within: { center: [1, 2, 3], radius: 4 } },
       { type: 'bolt', triangles: two, head: null, ends: [true, false], within: { from: [1, 2, 3], to: [1, 2, 5] } },
@@ -490,6 +495,9 @@ describe('a part in a grid', () => {
       ['void', one, 0.25, false],
       ['box', true, new Float64Array([1, 2, 3]), new Float64Array([4, 5, 6])],
       ['cylinder', false, new Float64Array([1, 2, 3]), new Float64Array([1, 2, 7]), 5],
+      ['cone', false, new Float64Array([1, 2, 3]), new Float64Array([1, 2, 7]), 5, 0],
+      ['inside', false, new Float64Array([1, 2, 3]), one],
+      ['force-at', two, new Float64Array([1, 2, 3]), new Float64Array([7, 8, 9])],
       ['body-force', new Float64Array([1, 2, 4])],
       ['fix', two, true, true, true],
       ['within', new Float64Array([1, 2, 3]), 4],

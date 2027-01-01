@@ -129,6 +129,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     within(...a: unknown[]) { this.add('within', ...a); }
     between(...a: unknown[]) { this.add('between', ...a); }
     force(...a: unknown[]) { this.add('force', ...a); this.loads++; }
+    force_at(...a: unknown[]) { this.add('force-at', ...a); this.loads++; }
     turning_force(...a: unknown[]) { this.add('turning', ...a); this.loads++; this.turning++; }
     spring(...a: unknown[]) { this.add('spring', ...a); }
     output(...a: unknown[]) { this.add('output', ...a); this.outputs++; }
@@ -137,6 +138,8 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     void(...a: unknown[]) { this.add('void', ...a); }
     zone_in_box(...a: unknown[]) { this.add('box', ...a); }
     zone_in_cylinder(...a: unknown[]) { this.add('cylinder', ...a); }
+    zone_in_cone(...a: unknown[]) { this.add('cone', ...a); }
+    zone_inside(...a: unknown[]) { this.add('inside', ...a); }
     act_together(...a: unknown[]) { this.add('together', ...a); }
     on_mesh(...a: unknown[]) { this.add('mesh', ...a); this.withMesh = true; }
     keep_symmetric(...a: unknown[]) { this.add('symmetric', ...a); }

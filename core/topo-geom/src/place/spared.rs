@@ -29,6 +29,7 @@ impl Held {
             };
             if let FaceCondition::Fixed { .. }
             | FaceCondition::Force { .. }
+            | FaceCondition::ForceAt { .. }
             | FaceCondition::Spring { .. }
             | FaceCondition::Bolt { .. } = one.condition
             {

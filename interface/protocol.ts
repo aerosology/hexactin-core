@@ -336,10 +336,16 @@ export interface Stretch {
   readonly to: Vec3;
 }
 
-/** In the length of the surface. A box along x, y and z, or a cylinder between the centers of its two ends. */
+/**
+ * In the length of the surface of the part and its coordinates. A box along x, y and z, or a cylinder between the centers of its two
+ * ends. From version 1.4.0 on also a cone, whose `radii` are those at `from` and `to`, one of which may be 0, and what a closed `surface`
+ * encloses, such as that of another part from `open-file`.
+ */
 export type Body =
   | { readonly kind: 'box'; readonly min: Vec3; readonly max: Vec3 }
-  | { readonly kind: 'cylinder'; readonly from: Vec3; readonly to: Vec3; readonly radius: number };
+  | { readonly kind: 'cylinder'; readonly from: Vec3; readonly to: Vec3; readonly radius: number }
+  | { readonly kind: 'cone'; readonly from: Vec3; readonly to: Vec3; readonly radii: readonly [number, number] }
+  | { readonly kind: 'surface' } & Surface;
 
 /**
  * Refers to triangles, which outlast a new angle between faces; refused without any. `per`: the value is for all of them together
@@ -347,7 +353,11 @@ export type Body =
  */
 export type FaceCondition =
   | { readonly type: 'fixed'; readonly triangles: Uint32Array; readonly components: readonly [boolean, boolean, boolean]; readonly within?: Spot | Stretch }
-  | { readonly type: 'force'; readonly triangles: Uint32Array; readonly force: Vec3; readonly per: 'total' | 'area'; readonly aim?: Aim; readonly within?: Spot | Stretch }
+  /**
+   * `at`, from version 1.4.0 on: the place where the whole force acts, which may lie beside the part, as the center of gravity of something heavy that hangs
+   * on these faces. They take its moment as well and do not become stiffer. Only for a total and without `aim`.
+   */
+  | { readonly type: 'force'; readonly triangles: Uint32Array; readonly force: Vec3; readonly per: 'total' | 'area'; readonly aim?: Aim; readonly at?: Vec3; readonly within?: Spot | Stretch }
   /** Makes the part a mechanism: the mean movement along `direction`, a unit vector, is to become large. */
   | { readonly type: 'output'; readonly triangles: Uint32Array; readonly direction: Vec3; readonly within?: Spot | Stretch }
   /** Springs against the ground along x, y and z, zero or more: force per length, or that per area. */

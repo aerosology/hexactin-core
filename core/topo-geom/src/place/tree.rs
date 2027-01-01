@@ -2,6 +2,9 @@ use crate::memory::{numbered, room_for};
 use crate::vector::{Vec3, add, bounds, length};
 use topo_core::job::{Context, JobError, try_vec};
 
+/// Of [`Tree::along`] where only rounding matters
+pub const MARGIN: f64 = 1e-9;
+
 /// Triangles in a box that is not divided.
 const FEW: usize = 4;
 
@@ -128,19 +131,28 @@ impl Tree {
         }
     }
 
-    /// Whether `hit` holds for one of the triangles whose boxes the line between two points passes.
-    pub fn along(&self, from: Vec3, to: Vec3, hit: &dyn Fn(u32) -> bool) -> bool {
-        self.passes(0, 0, self.order.len(), from, to, hit)
+    /// Whether `hit` holds for one of the triangles whose boxes the line between two points passes, at most `margin` away
+    /// along each axis. Flat boxes are common, so rounding needs one.
+    pub fn along(&self, from: Vec3, to: Vec3, margin: f64, hit: &dyn Fn(u32) -> bool) -> bool {
+        self.passes(0, 0, self.order.len(), [from, to], margin, hit)
     }
 
-    fn passes(&self, node: usize, first: usize, end: usize, from: Vec3, to: Vec3, hit: &dyn Fn(u32) -> bool) -> bool {
-        // The share of the line in the box. The margin is for rounding: flat boxes are common.
-        const MARGIN: f64 = 1e-9;
+    fn passes(
+        &self,
+        node: usize,
+        first: usize,
+        end: usize,
+        line: [Vec3; 2],
+        margin: f64,
+        hit: &dyn Fn(u32) -> bool,
+    ) -> bool {
+        // The share of the line in the box
+        let [from, to] = line;
         let (min, max) = self.boxes[node];
         let (mut enter, mut leave) = (0.0f64, 1.0f64);
         for d in 0..3 {
             let step = to[d] - from[d];
-            let (low, high) = (min[d] - from[d] - MARGIN, max[d] - from[d] + MARGIN);
+            let (low, high) = (min[d] - from[d] - margin, max[d] - from[d] + margin);
             if step == 0.0 {
                 if low > 0.0 || high < 0.0 {
                     return false;
@@ -158,7 +170,8 @@ impl Tree {
             return self.order[first..end].iter().any(|t| hit(*t));
         }
         let middle = first + (end - first) / 2;
-        self.passes(2 * node + 1, first, middle, from, to, hit) || self.passes(2 * node + 2, middle, end, from, to, hit)
+        self.passes(2 * node + 1, first, middle, line, margin, hit)
+            || self.passes(2 * node + 2, middle, end, line, margin, hit)
     }
 }
 
