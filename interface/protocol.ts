@@ -443,13 +443,30 @@ export interface EvaluateSpec {
   readonly design: Float64Array;
   /** At least 1: how sharply the filtered densities are pushed to 0 or 1. */
   readonly beta: number;
+  /**
+   * Returns the von Mises stress of each load as well, for one more solution each. `finished`: also that of the finished part, solid from
+   * `shownFrom` on, for another one. `bad-input` with an `aim`.
+   */
+  readonly stress?: { readonly finished: boolean };
+}
+
+/** Where it counts is as for `maxStress`. */
+export interface EvaluatedStress {
+  /**
+   * Of the design: its power mean with the exponent 12 over the volume of the part, in which the stress of solid material under the same
+   * strain counts times the root of the density, and close to supports and loads only a part of it. 0 without any stress.
+   */
+  readonly mean: number;
+  readonly meanDerivative: Float64Array;
+  /** The highest in the finished part; `not-carried` if that does not carry the load. Left out unless asked for. */
+  readonly finished?: number | 'not-carried';
 }
 
 /** Derivatives are those with respect to each value of the design, 0 where it is not free. */
 export interface EvaluateResult extends Pick<Iteration, 'solverIterations' | 'threads' | 'graphics'> {
   readonly kind: 'evaluate';
   /** In the order of `loads`. */
-  readonly loads: readonly { readonly compliance: number; readonly complianceDerivative: Float64Array }[];
+  readonly loads: readonly { readonly compliance: number; readonly complianceDerivative: Float64Array; readonly stress?: EvaluatedStress }[];
   /** Share of the part that is filled. */
   readonly volume: number;
   readonly volumeDerivative: Float64Array;
