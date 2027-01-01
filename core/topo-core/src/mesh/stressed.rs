@@ -1,4 +1,4 @@
-//! What a limit of the stress needs of a free mesh: which cells count, and the mean of the stress with its derivatives.
+//! What the stress of a design needs of a free mesh: which cells count, and the mean of the stress with its derivatives.
 
 use super::Free;
 use super::cells::by_kind;

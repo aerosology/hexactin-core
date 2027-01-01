@@ -310,6 +310,52 @@ describe('a part for an optimizer outside', () => {
     expect(standIn.alive()).toEqual(['OptimizationJob']);
   });
 
+  it('says more of each load when asked for the stress', async () => {
+    await start({ shared: true });
+    resultOf('analyze-part', await run(1, placed()));
+    const of = async (id: number, finished: boolean) => resultOf('evaluate', await run(id, { kind: 'evaluate', design, beta: 2, stress: { finished } })).loads.map((load) => load.stress);
+    const means = [{ mean: 6, meanDerivative: design.map(() => 1.5) }, { mean: 8, meanDerivative: design.map(() => 2) }] as const;
+    expect(await of(2, false)).toEqual(means);
+    expect(await of(3, true)).toEqual([{ ...means[0], finished: 10 }, { ...means[1], finished: 'not-carried' }]);
+    // What its description does not allow, but a page without types may send
+    for (const [id, stress] of [[4, {}], [5, { finished: null }]] as const) {
+      const spec = { kind: 'evaluate', design, beta: 2, stress } as unknown as JobSpec<'evaluate'>;
+      expect(resultOf('evaluate', await run(id, spec)).loads.map((load) => load.stress)).toEqual(means);
+    }
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+  });
+
+  it('counts the wait for the graphics card of the finished part as well', async () => {
+    await start({ shared: true, cardMs: 1 });
+    resultOf('analyze-part', await run(1, placed()));
+    const waits = async (id: number, finished: boolean) => resultOf('evaluate', await run(id, { kind: 'evaluate', design, beta: 2, stress: { finished } })).graphics?.solve;
+    expect(await waits(2, true)).toBe(2);
+    expect(await waits(3, false)).toBe(1);
+  });
+
+  it.each([undefined, 1])('chooses the threads by what every evaluation computes, however long the finished part takes, with a card: %s', { timeout: 30_000 }, async (cardMs) => {
+    const threads = async (finishedMs: number) => {
+      await start({ shared: true, stepMs: 210, mostThreads: 3, finishedMs, ...(cardMs !== undefined && { cardMs }) });
+      resultOf('analyze-part', await run(1, placed()));
+      const used = [];
+      // With the finished part while 1 takes its turns, without it while 2 does
+      for (let n = 1; n < 12; n++) used.push(resultOf('evaluate', await run(n + 1, { kind: 'evaluate', design, beta: 1, stress: { finished: n === 7 || n === 10 } })).threads);
+      return used;
+    };
+    // The first seven are alike, then the next number takes turns with the present one.
+    expect(await threads(0)).toEqual([1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1]);
+    expect(await threads(400)).toEqual([1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1]);
+  });
+
+  it('expects more time of the processor for the mean of the stress when a card solves', { timeout: 30_000 }, async () => {
+    await start({ shared: true, cardMs: 1, stepMs: 210, meanMs: 70, mostThreads: 3 });
+    resultOf('analyze-part', await run(1, placed()));
+    const used = [];
+    // With the mean while 1 takes its turns, without it while 2 does
+    for (let n = 1; n < 12; n++) used.push(resultOf('evaluate', await run(n + 1, { kind: 'evaluate', design, beta: 1, ...((n === 7 || n === 10) && { stress: { finished: false } }) })).threads);
+    expect(used).toEqual([1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1]);
+  });
+
   it('needs to be placed, and a design to show how that moves', async () => {
     await start({ shared: false });
     const badInput = { type: 'failed', issue: { code: 'bad-input' } };
@@ -339,6 +385,18 @@ describe('a part for an optimizer outside', () => {
     // The design from before is no longer what the engine has.
     expect(await run(5, { kind: 'deform' })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
     expect(await run(6, { kind: 'displace', forces })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
+  });
+
+  it('moves the design evaluated last, and says how that changes with it', async () => {
+    await start({ shared: true });
+    resultOf('analyze-part', await run(1, placed()));
+    resultOf('evaluate', await run(2, { kind: 'evaluate', design, beta: 1 }));
+    expect(resultOf('displace', await run(3, { kind: 'displace', forces: [Float32Array.of(0, 1, 2)], load: 1 })).displacements).toEqual([Float32Array.of(0, 3, 6)]);
+    const displacements = [Float32Array.of(1, 2, 3, 4, 5, 6), Float32Array.of(7, 8, 9, 10, 11, 12)];
+    const question = { kind: 'differentiate', displacements, weights: [0.5, -2], byDensity: Float32Array.of(13, 14), load: 1 } as const;
+    expect(resultOf('differentiate', await run(4, question)).derivative).toEqual(new Float64Array(design.length).fill(7));
+    expect(standIn.given.at(-1)).toEqual(['differentiate', 1, Float64Array.of(0.5, -2), Float32Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), Float32Array.of(13, 14)]);
+    expect(await run(5, { ...question, weights: [1] })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
   });
 
   it('takes half of a finished part, but no design for it', async () => {

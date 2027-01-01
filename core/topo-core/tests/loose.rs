@@ -3,7 +3,7 @@
 use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::{CancelWord, Context, Job};
 use topo_core::mesh::Folded;
-use topo_core::opt::{Optimization, Solid};
+use topo_core::opt::{Optimization, Solid, Stress};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Material, Parameters, Problem, Zone};
 use topo_core::symmetry::{Image, Loads, Turn};
@@ -260,7 +260,7 @@ fn a_neck_with_no_node_above_the_level_still_carries() {
         cancel: &cancel,
         id: 1,
     };
-    job.evaluate(&cx, design.collect(), 1.0).unwrap();
+    job.evaluate(&cx, design.collect(), 1.0, Stress::Nothing).unwrap();
     let middle = 8 * layer..9 * layer;
     assert!(job.physical()[middle.clone()].iter().all(|rho| *rho < LEVEL));
     let solid = job.solid(&cx, LEVEL, 0).unwrap().unwrap();

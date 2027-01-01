@@ -590,6 +590,27 @@ test('a finished part moves under forces at its nodes', async ({ page }) => {
   }
 });
 
+test('a design moves under forces at its nodes, and the derivative is that of the compliance', async ({ page }) => {
+  const seen = await page.evaluate(async (cellSize) => {
+    const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
+    const opened = (await geometry.run(await topo.bracket())).result;
+    const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
+    const { surface, conditions, material, parameters: { penalty, epsilon, filterRadius } } = topo.bracketPart(opened, grid, cellSize, 1);
+    const part = { kind: 'analyze-part', surface, grid, conditions: conditions.filter(({ type }) => type !== 'bolt'), material, parameters: { penalty, epsilon, filterRadius } } as const;
+    const { zones } = (await engine.run(part)).result;
+    const [force = new Float32Array()] = (await engine.run({ kind: 'place-density', density: new Float32Array((grid.cells[0] + 1) * (grid.cells[1] + 1) * (grid.cells[2] + 1)).fill(1), level: 0.5 })).result.loads;
+    const { loads: [own], density } = (await engine.run({ kind: 'evaluate', design: Float64Array.from(zones, (_, i) => 0.5 + 0.3 * Math.sin(i)), beta: 2 })).result;
+    const { displacements: [u] } = (await engine.run({ kind: 'displace', forces: [force.slice()] })).result;
+    if (typeof u !== 'object' || !own) throw new Error('the design did not move');
+    const work = force.reduce((sum, f, i) => sum + f * (u[i] ?? NaN), 0);
+    const { derivative } = (await engine.run({ kind: 'differentiate', displacements: [u], weights: [-1], byDensity: new Float32Array(density.length) })).result;
+    const largest = own.complianceDerivative.reduce((most, x) => Math.max(most, Math.abs(x)), 0);
+    return { work: work / own.compliance, off: derivative.reduce((most, x, i) => Math.max(most, Math.abs(x - (own.complianceDerivative[i] ?? NaN))), 0) / largest };
+  }, CELL);
+  expect(Math.abs(seen.work - 1)).toBeLessThan(1e-5);
+  expect(seen.off).toBeLessThan(1e-4);
+});
+
 test('both halves of a finished part move as the whole does', async ({ page }) => {
   const off = await page.evaluate(async () => {
     const engine = topo.client();

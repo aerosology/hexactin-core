@@ -32,10 +32,13 @@ export interface StandInOptions {
   readonly cardMs?: number;
   /** The card leaves each system to the processor. */
   readonly cardGivesUp?: boolean;
+  /** What the mean of the stress adds to `stepMs` in an evaluation, and the stress of the finished part */
+  readonly meanMs?: number;
+  readonly finishedMs?: number;
 }
 
 /** `rest` fills in what the stand-in does not replace: a real core, or nothing. */
-export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false, unsolved = false, mostThreads, cardMs, cardGivesUp = false }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
+export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = false, unsolved = false, mostThreads, cardMs, cardGivesUp = false, meanMs = 0, finishedMs = 0 }: StandInOptions, rest: Partial<CoreApi> = {}): StandIn {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 1000, shared });
   const cancelWord = new Int32Array(memory.buffer, 0, 1);
   let used = 16;
@@ -164,6 +167,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     max_stress: number | undefined;
     conservatism: number | undefined;
     bending_modes = false;
+    for_evaluation = false;
     coarse_iterations: number | undefined;
     from: { design?: Float64Array; iterations: number; beta: number; contact?: Uint8Array | undefined; asymptotes?: Float64Array | undefined; finished?: number | undefined } = { iterations: 0, beta: 1 };
     go_on_from(design: Float64Array, iterations: number, beta: number, contact?: Uint8Array, asymptotes?: Float64Array, finished?: number) {
@@ -192,7 +196,10 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
   class Evaluated extends Tracked {
     readonly volume = 0.5;
     readonly solver_iterations = 10;
-    constructor(readonly compliances: Float64Array, readonly compliance_changes: Float64Array[], readonly volume_change: Float64Array) {
+    constructor(
+      readonly compliances: Float64Array, readonly compliance_changes: Float64Array[], readonly volume_change: Float64Array,
+      readonly stresses: Float64Array, readonly stress_changes: Float64Array[],
+    ) {
       super();
     }
   }
@@ -280,13 +287,24 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     go_on_as(id: number) { this.running(); this.id = id; }
     zones() { this.running(); return new Uint8Array(this.values.length).fill(1, 0, 1); }
     /** Two loads. The nodes then show ten times β. */
-    evaluate(design: Float64Array, beta: number) {
+    evaluate(design: Float64Array, beta: number, stressed: boolean) {
       this.running();
       if (design.length !== this.values.length) throw error('bad-input', 'a design needs a density for each cell');
-      compute(this.id);
+      compute(this.id, stepMs + (stressed ? meanMs : 0));
       this.solve();
       this.done = 10 * beta;
-      return new Evaluated(Float64Array.of(beta, 2 * beta), [design.map((x) => -x), design.map((x) => -2 * x)], new Float64Array(design.length).fill(0.1));
+      return new Evaluated(
+        Float64Array.of(beta, 2 * beta), [design.map((x) => -x), design.map((x) => -2 * x)], new Float64Array(design.length).fill(0.1),
+        Float64Array.from(stressed ? [3 * beta, 4 * beta] : []), stressed ? [design.map((x) => 3 * x), design.map((x) => 4 * x)] : [],
+      );
+    }
+    /** The part carries only the first load. It takes `finishedMs` and has the card solve once. */
+    finished_stress() {
+      this.running();
+      const end = performance.now() + finishedMs;
+      while (performance.now() < end);
+      this.solve();
+      return Float64Array.of(this.done / 2, NaN);
     }
     /** Every node has half of its density as its volume, every eighth of a cell is filled up to the level. */
     place_density(density: Float32Array, level: number) {
@@ -312,6 +330,12 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       compute(this.id);
       given.push(['displace', load]);
       return force[0] ? undefined : new RoughlyMoved(force.map((f) => 3 * f * (1 - tolerance)), force.map((f) => f * tolerance));
+    }
+    differentiate(load: number, weights: Float64Array, displacements: Float32Array, byDensity: Float32Array) {
+      this.running();
+      compute(this.id);
+      given.push(['differentiate', load, weights, displacements, byDensity]);
+      return new Float64Array(this.values.length).fill(7);
     }
     resume(id: number, limit: number) {
       this.running();

@@ -5,7 +5,7 @@ mod common;
 use common::{MATERIAL, SOLID, index, iterate, unloaded};
 use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::{CancelWord, Context, Job};
-use topo_core::opt::{Optimization, Solid};
+use topo_core::opt::{Optimization, Solid, Stress};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Block, Condition, Parameters, Problem, Zone};
 
@@ -85,7 +85,10 @@ fn a_hanging_column_stretches_as_in_the_book() {
         for (job, area) in jobs.into_iter().zip(area) {
             let mut job = job.unwrap();
             let moved = weight * length * length / (2.0 * MATERIAL.young);
-            let found = with(4, |cx| job.evaluate(cx, vec![1.0; grid.cell_count()], 1.0)).unwrap();
+            let found = with(4, |cx| {
+                job.evaluate(cx, vec![1.0; grid.cell_count()], 1.0, Stress::Nothing)
+            })
+            .unwrap();
             let compliance = weight * weight * length.powi(3) * area / (3.0 * MATERIAL.young);
             close(found.compliances[0].0, compliance, 0.6 / (n * n) as f64);
             let solid = solid(&mut job).unwrap();
@@ -116,7 +119,7 @@ fn a_loose_piece_of_a_finished_part_weighs_nothing() {
         let mut on_mesh = Optimization::on_mesh(&mesh(&grid), problem(), parameters, None).unwrap();
         let mut ends = vec![];
         for job in [&mut on_grid, &mut on_mesh] {
-            with(4, |cx| job.evaluate(cx, design.clone(), 64.0)).unwrap();
+            with(4, |cx| job.evaluate(cx, design.clone(), 64.0, Stress::Nothing)).unwrap();
             let displacement = solid(job).unwrap().displacement;
             // About where the density is ½, at the lower end of the part
             ends.push(displacement[3 * 9 * 8 + 2]);
@@ -155,7 +158,7 @@ fn a_loose_body_of_a_mesh_weighs_nothing() {
         }
         let cells = mesh.kinds.len();
         let mut job = Optimization::on_mesh(&mesh, problem, SOLID, None).unwrap();
-        with(4, |cx| job.evaluate(cx, vec![1.0; cells], 1.0))
+        with(4, |cx| job.evaluate(cx, vec![1.0; cells], 1.0, Stress::Nothing))
             .unwrap()
             .compliances[0]
             .0
@@ -227,7 +230,10 @@ fn a_bridge_that_carries_itself_beats_one_made_for_a_load() {
     let mut other = start(&pushed);
     iterate(&mut other, 80).unwrap();
     let under_weight = |design: &[f64]| {
-        let found = with(4, |cx| start(&problem).evaluate(cx, design.to_vec(), 16.0)).unwrap();
+        let found = with(4, |cx| {
+            start(&problem).evaluate(cx, design.to_vec(), 16.0, Stress::Nothing)
+        })
+        .unwrap();
         found.compliances[0].0
     };
     let [own, others] = [&job, &other].map(|job| under_weight(&job.state().design));
@@ -285,7 +291,7 @@ fn nothing_but_weight_is_refused_for_a_design_and_fine_for_an_analysis() {
     let mut job = start(column(&grid, 0.3)).unwrap();
     let message = iterate(&mut job, 1).unwrap_err().to_string();
     assert!(message.contains("nothing to carry but its own weight"), "{message}");
-    assert!(with(1, |cx| job.evaluate(cx, vec![1.0; 16], 1.0)).is_ok());
+    assert!(with(1, |cx| job.evaluate(cx, vec![1.0; 16], 1.0, Stress::Nothing)).is_ok());
     let mut problem = column(&grid, 0.3);
     problem.zones[index(grid.cells, [0, 0, 0])] = Zone::Solid;
     iterate(&mut start(problem).unwrap(), 1).unwrap();

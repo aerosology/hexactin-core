@@ -439,6 +439,7 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         },
         from: None,
         coarse: file.continuation.map(|c| c.coarse_iterations),
+        for_evaluation: false,
     };
     let material = Material {
         young: file.material.young,

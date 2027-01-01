@@ -123,6 +123,7 @@ impl Case {
             parameters,
             from: None,
             coarse: None,
+            for_evaluation: false,
         };
         let mut stage = Stage::Part(part, start);
         let mut run = loop {

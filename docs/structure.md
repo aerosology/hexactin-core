@@ -17,6 +17,7 @@ still right is for whoever changes the file and for the review.
 | the solver for a single layer | `core/topo-core/src/fronts.rs`, `core/topo-core/src/grid/plane.rs`, `core/topo-core/src/mesh/sheet.rs` |
 | the graphics card | `core/topo-core/src/accelerator.rs`, `core/topo-wasm/src/graphics.rs`, `module/src/graphics.ts`, `module/src/graphics-worker.ts`, `module/src/graphics-shaders.ts` |
 | loads, supports, zones and bolts on faces | `core/topo-geom/src/place.rs` and the files in `place/`; on a mesh `core/topo-geom/src/place/on_mesh.rs`; their way in: `FaceCondition` in `interface/protocol.ts`, `module/src/jobs.ts`, `core/topo-wasm/src/part.rs`, `core/topo-cli/src/part.rs` |
+| the analysis for an optimizer outside | `core/topo-core/src/opt/evaluate.rs`, `core/topo-core/src/opt/stress.rs`; `evaluate` in `core/topo-wasm/src/optimize.rs` and `module/src/jobs.ts` |
 | stress and what a support holds | `Optimization::solid` in `core/topo-core/src/opt.rs`, `core/topo-core/src/stress.rs`; `core/topo-geom/src/place/acts.rs`; for the command line `core/topo-cli/src/evaluate.rs` |
 | cutting a result with the part | `module/src/result-mesh.ts`, `module/src/result-tidy.ts`, `module/src/pockets.ts`, and the same in Rust: `core/topo-cli/src/cut.rs`, `core/topo-cli/src/tidy.rs`, `core/topo-cli/src/pockets.rs` |
 | reading a file | `Format` and `recognize` in `core/topo-geom/src/lib.rs`; the readers `core/topo-geom/src/stl.rs` and `core/topo-geom/src/mesh/`; STEP: `module/src/step-file.ts` |
@@ -78,7 +79,11 @@ The computations.
 | `bodies.rs` | `Bodies`: what hangs together; `around`: which nodes are at the bodies that something acts on. |
 | `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
 | `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
-| `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `evaluate`, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
+| `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
+| `opt/evaluate.rs` | `evaluate`: compliance, volume and, on request, the stress of a design from outside, with derivatives; `Evaluation`. |
+| `opt/stress.rs` | Where the stress counts (`Counted`), its mean with the derivative, and the highest of the finished part (`finished_stress`). |
+| `opt/adjoint.rs` | `Adjoint`: the derivative of a value that depends on the displacement, for one more solution. |
+| `opt/differentiate.rs` | The design evaluated last, kept for `displace` and for the derivatives of other goals: `differentiate`. |
 | `opt/criteria.rs` | Optimality criteria, the update of stiff parts. |
 | `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms, of the lightest part and with a body force. |
 | `opt/contact.rs` | Finds which contacts hold. |
@@ -105,7 +110,7 @@ The computations.
 | `mesh/solid.rs` | `supported`, `volumes`: what of a mesh is held, and solid above a level; `around_bodies`. |
 | `mesh/sorted.rs` | `Sorted`: the mesh checked and in an order good for memory. |
 | `mesh/sparse.rs` | `Pattern`, `Graph`: sparse matrices on the nodes. |
-| `mesh/stressed.rs` | `stress_mean`: the mean of the stress with its derivatives, for a limit of the stress. |
+| `mesh/stressed.rs` | `stress_mean`: the mean of the stress with its derivatives. |
 | `mesh/tests.rs` | Tests of the mesh. |
 | `gradients.rs` | `Gradients`: conjugate gradients for both. |
 | `fronts.rs` | `Fronts`: the direct solver for nodes in a plane. |
@@ -153,7 +158,7 @@ Parts, their files and conditions.
 | `place/spread.rs` | `Spread`: triangles cut at the borders of cells, for loads and springs. |
 | `place/clip.rs` | `Polygon`: cutting one triangle. |
 | `place/spot.rs` | `Spot`: a condition on a circle or a stretch of its faces. |
-| `place/spared.rs` | `Held`: what lies close to supports and loads, where a limit of the stress lets it be higher. |
+| `place/spared.rs` | `Held`: what lies close to supports and loads, where the stress may be higher than a limit and does not count. |
 | `place/zone.rs` | `Body`, `Reach`: the cells of a zone. |
 | `place/straight.rs` | `Straight`: what lies along the normals of faces, for a zone. |
 | `place/bolt.rs` | `holes` for bolts, and where head and nut push. |

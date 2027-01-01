@@ -116,6 +116,7 @@ fn measured(planes: usize, fitted: bool) -> (f64, f64, f64) {
         parameters,
         from: None,
         coarse: None,
+        for_evaluation: false,
     };
     let before = NOW.load(Relaxed);
     MOST.store(before, Relaxed);

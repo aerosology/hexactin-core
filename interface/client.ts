@@ -78,6 +78,7 @@ interface CurrentJob {
 function movedWith(spec: JobSpec): ArrayBufferLike[] {
   if ('bytes' in spec) return [spec.bytes];
   if ('design' in spec) return [spec.design.buffer];
+  if ('byDensity' in spec) return [spec.byDensity.buffer, ...spec.displacements.map(({ buffer }) => buffer)];
   return 'forces' in spec ? spec.forces.map(({ buffer }) => buffer) : [];
 }
 

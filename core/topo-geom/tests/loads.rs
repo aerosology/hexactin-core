@@ -4,6 +4,7 @@ mod support;
 
 use support::*;
 use topo_core::job::{CancelWord, Context, JobError};
+use topo_core::opt::Stress;
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Material, Parameters};
 use topo_geom::place::{Allowed, Effect, FaceCondition, Per, plan, sampling_grid, symmetries};
@@ -80,6 +81,7 @@ fn effects(
             parameters,
             from: None,
             coarse: None,
+            for_evaluation: true,
         };
         let mut stage = Stage::Part(part, start);
         let mut run = loop {
@@ -89,7 +91,7 @@ fn effects(
             };
         };
         let cells = run.job().zones().len();
-        let found = run.job_mut().evaluate(cx, vec![1.0; cells], 1.0)?;
+        let found = run.job_mut().evaluate(cx, vec![1.0; cells], 1.0, Stress::Nothing)?;
         let mut all = vec![];
         for load in 0..run.job().loads() {
             let solid = run

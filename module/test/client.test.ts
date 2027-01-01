@@ -242,6 +242,15 @@ describe('a file', () => {
     expect(worker().received.at(-1)).toMatchObject({ spec: { forces: [Float32Array.of(1, 2, 3), Float32Array.of(4, 5, 6)] } });
   });
 
+  it('moves like the displacements of a derivative', async () => {
+    worker().ready();
+    const [displacements, byDensity] = [[Float32Array.of(1, 2, 3)], Float32Array.of(4)];
+    void client.run({ kind: 'differentiate', displacements, weights: [1], byDensity }).catch(() => undefined);
+    await flush();
+    expect([displacements[0]?.length, byDensity.length]).toEqual([0, 0]);
+    expect(worker().received.at(-1)).toMatchObject({ spec: { displacements: [Float32Array.of(1, 2, 3)], byDensity: Float32Array.of(4) } });
+  });
+
   it('that was moved away before is refused, and the next job runs', async () => {
     worker().ready();
     const bytes = new ArrayBuffer(3);

@@ -2,7 +2,7 @@ import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
 import {
-  shownFrom, SYMMETRIES, type Block, type DesignState, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  shownFrom, SYMMETRIES, type Block, type DesignState, type EvaluatedStress, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
   type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizePartSpec, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type SurfaceRepair, type Symmetry, type Vec3,
 } from '../../interface/protocol';
 import { upToPockets } from './pockets';
@@ -254,6 +254,8 @@ function actTogether(problem: PartProblem, loads: JobSpec<'analyze-part'>['loads
 /** In the order of the core. */
 const HALVES: readonly (HalfPart[number])[] = [null, 'kept', 'reversed'];
 
+const isHalf = (half: HalfPart | undefined): boolean => half?.some((like) => like !== null) ?? false;
+
 /** An analysis does not use them, so they only have to be allowed. */
 const OF_NO_ANALYSIS = { volumeFraction: 1, moveLimit: 1, betaInterval: 1, betaMax: 1, maxIterations: 1, tolerance: 1 };
 
@@ -274,6 +276,7 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
     if (spec.kind === 'analyze-part') {
       actTogether(problem, spec.loads);
       if (spec.half) problem.half(Uint8Array.from(spec.half, (like) => HALVES.indexOf(like)));
+      p.for_evaluation = !isHalf(spec.half);
     } else {
       p.coarse_iterations = spec.continuation?.coarseIterations;
       if (spec.from) goOn(p, spec.from);
@@ -321,22 +324,24 @@ function deformationOf(job: OptimizationJob, level: number, load = 0): OptimizeR
 
 /** What an iteration takes besides the solver, counted in iterations of the solver; measured with the examples. */
 const BESIDES_SOLVER = 6;
+/** The same for an evaluation with the mean of the stress, which takes 1.3 to 1.4 times as long */
+const BESIDES_WITH_STRESS = 8;
 
 export function createJobs({ api, memory, graphics, threads, mostThreads }: LoadedCore): (id: JobId, spec: JobSpec) => RunningJob | Promise<RunningJob> {
   let part: OpenPart | null = null;
   let kept: OptimizationJob | null = null;
   /** For `evaluate` and `deform`, with the level of the design evaluated last. Never beside `kept`. */
-  let analysis: { readonly job: OptimizationJob; readonly loads: number; readonly isHalf: boolean; level: number | null } | null = null;
+  let analysis: { readonly job: OptimizationJob; readonly loads: number; readonly isHalf: boolean; readonly onMesh: boolean; level: number | null } | null = null;
   /** For the last optimization, also when that goes on. Each one starts anew, as the best number depends on its size. */
   let choice: ThreadChoice | null = null;
   /** The last iteration on large cells. Small ones may want another number. */
   let coarse = 0;
   const newChoice = () => (mostThreads === undefined ? null : new ThreadChoice(threads, mostThreads, api.set_threads));
   /** The threads have no part in what the card did. Without its steps, what is left is about the same in each iteration. */
-  const tellChoice = (ms: number, solverIterations: number, waited: ReturnType<Graphics['takeWaited']> = { set: 0, solve: 0, givenUp: 0 }) => {
+  const tellChoice = (ms: number, solverIterations: number, waited: ReturnType<Graphics['takeWaited']> = { set: 0, solve: 0, givenUp: 0 }, besides = BESIDES_SOLVER) => {
     const own = ms - waited.set - waited.solve;
     // The wait can hold steps before this one, such as those that search for contacts.
-    if (own > 0) choice?.took(own, waited.solve > 0 && waited.givenUp === 0 ? BESIDES_SOLVER : solverIterations + BESIDES_SOLVER);
+    if (own > 0) choice?.took(own, waited.solve > 0 && waited.givenUp === 0 ? besides : solverIterations + besides);
   };
 
   function systemCheck(id: JobId, { cells, faultAt }: JobSpec<'system-check'>): RunningJob {
@@ -560,7 +565,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   function analyzePart(id: JobId, spec: JobSpec<'analyze-part'>): RunningJob {
     release();
     const job = createPartOptimization(api, id, spec);
-    analysis = { job, loads: Math.max(1, spec.loads?.length ?? 1), isHalf: spec.half?.some((like) => like !== null) ?? false, level: null };
+    analysis = { job, loads: Math.max(1, spec.loads?.length ?? 1), isHalf: isHalf(spec.half), onMesh: spec.mesh !== undefined, level: null };
     if (graphics) job.accelerate(graphics.set, graphics.solve);
     choice = newChoice();
     return {
@@ -602,19 +607,30 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
   }
 
-  const evaluate = (id: JobId, { design, beta }: JobSpec<'evaluate'>): RunningJob => analyzed(id, (of) => {
+  const evaluate = (id: JobId, { design, beta, stress }: JobSpec<'evaluate'>): RunningJob => analyzed(id, (of) => {
     if (of.isHalf) throw badInput('half of a part is only for `place-density` and `displace`');
     const used = choice?.inUse ?? threads;
     if (choice) api.set_threads(used);
     const start = performance.now();
-    const found = of.job.evaluate(design, beta);
-    const { compliances, compliance_changes: changes, volume, volume_change: volumeDerivative, solver_iterations: solverIterations } = found;
+    const found = of.job.evaluate(design, beta, Boolean(stress));
+    const { compliances, compliance_changes: changes, stresses, stress_changes: stressChanges, volume, volume_change: volumeDerivative, solver_iterations: solverIterations } = found;
     found.free();
     const density = copy(densityIn(of.job));
     of.level = shownFrom(density);
     const waited = graphics?.takeWaited();
-    tellChoice(performance.now() - start, solverIterations, waited);
-    return { kind: 'evaluate', loads: changes.map((complianceDerivative, i) => ({ compliance: compliances[i] ?? NaN, complianceDerivative })), volume, volumeDerivative, density, ...meshDensityOf(of.job), solverIterations, threads: used, ...(waited && { graphics: waited }) };
+    tellChoice(performance.now() - start, (stress ? 2 : 1) * solverIterations, waited, stress ? BESIDES_WITH_STRESS : BESIDES_SOLVER);
+    // The choice does not hear of it: how long it takes has little to do with these iterations.
+    const highest = stress?.finished ? of.job.finished_stress() : [];
+    const after = graphics?.takeWaited();
+    const stressOf = (i: number): EvaluatedStress | undefined => {
+      const [meanDerivative, finished] = [stressChanges[i], highest[i]];
+      return meanDerivative && { mean: stresses[i] ?? NaN, meanDerivative, ...(finished !== undefined && { finished: Number.isNaN(finished) ? 'not-carried' : finished }) };
+    };
+    const loads = changes.map((complianceDerivative, i) => {
+      const own = stressOf(i);
+      return { compliance: compliances[i] ?? NaN, complianceDerivative, ...(own && { stress: own }) };
+    });
+    return { kind: 'evaluate', loads, volume, volumeDerivative, density, ...meshDensityOf(of.job), solverIterations, threads: used, ...(waited && after && { graphics: { set: waited.set + after.set, solve: waited.solve + after.solve, givenUp: waited.givenUp + after.givenUp } }) };
   });
 
   const deform = (id: JobId): RunningJob => analyzed(id, ({ job, loads, level }) => {
@@ -630,7 +646,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     return { kind: 'place-density', volumes, filled, loads: Array.from({ length: of.loads }, (_, load) => of.job.load(load)) };
   });
 
-  const displace = (id: JobId, { forces, load = 0, inBalance = false, tolerance }: JobSpec<'displace'>): RunningJob => analyzed(id, ({ job }) => {
+  const displace = (id: JobId, { forces, load = 0, inBalance = false, tolerance }: JobSpec<'displace'>): RunningJob => analyzed(id, ({ job, onMesh }) => {
+    if (onMesh) throw badInput('any forces can only move a part in a grid of cubes, not on a mesh');
     const [number = 0] = whole([load], 'number of the load');
     if (tolerance !== undefined) {
       const all = forces.map((force) => {
@@ -643,6 +660,15 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       return { kind: 'displace', displacements: all.map((of) => of.displacement), left: all.map((of) => of.left) };
     }
     return { kind: 'displace', displacements: forces.map((force) => job.displace(number, force, inBalance) ?? 'not-carried') };
+  });
+
+  const differentiate = (id: JobId, { displacements, weights, byDensity, load = 0 }: JobSpec<'differentiate'>): RunningJob => analyzed(id, ({ job, onMesh }) => {
+    if (onMesh) throw badInput('this derivative is only for a grid of cubes, not for a mesh');
+    if (weights.length !== displacements.length || displacements.some(({ length }) => length !== 3 * byDensity.length)) throw badInput('each displacement needs a weight and three values for each node');
+    const all = new Float32Array(3 * byDensity.length * displacements.length);
+    displacements.forEach((one, i) => { all.set(one, i * one.length); });
+    const [number = 0] = whole([load], 'number of the load');
+    return { kind: 'differentiate', derivative: job.differentiate(number, Float64Array.from(weights), all, byDensity) };
   });
 
   function optimization(job: OptimizationJob): RunningJob {
@@ -749,6 +775,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return placeDensity(id, spec);
       case 'displace':
         return displace(id, spec);
+      case 'differentiate':
+        return differentiate(id, spec);
       case 'resume':
         if (!kept) throw badInput('there is no run to go on with');
         kept.resume(id, spec.maxIterations);
