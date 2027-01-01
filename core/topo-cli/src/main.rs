@@ -14,6 +14,7 @@
 mod case;
 mod cut;
 mod evaluate;
+mod job_file;
 mod part;
 mod pockets;
 mod threads;
@@ -199,8 +200,11 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
             _ => return Err(USAGE.into()),
         }
     }
+    let cases = job_file::cases(Path::new(job))?;
+    let [evaluated, recalculated] =
+        [evaluated, recalculated].map(|name| name.map_or(vec![], |name| names(name, cases)));
     // Before the run, which may take hours
-    writable(result, [evaluated, recalculated].into_iter().flatten())?;
+    writable(result, evaluated.iter().chain(&recalculated))?;
     let pool = NativePool::new(threads.unwrap_or(most))?;
     let cancel = CancelWord::new();
     let cx = Context {
@@ -239,26 +243,53 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
         },
         out.checksum()
     );
-    let mut finish = |what: &str, name: &str, values: part::Result<evaluate::Values>| {
+    let mut finish = |what: &str, load: usize, name: &str, values: part::Result<evaluate::Values>| {
+        let what = match cases {
+            Some(_) => format!("{what} of load case {}", load + 1),
+            None => what.to_string(),
+        };
         let written = values.map_err(|e| e.to_string()).and_then(|values| {
+            if cases.is_some() {
+                print!("\nLoad case {}", load + 1);
+            }
             print!("\n{}", values.report);
             write(name, values.file)
         });
         failed.extend(written.err().map(|e| format!("{what}: {e}; {name} was not written")));
     };
-    if let Some(name) = evaluated {
-        finish("evaluation", name, evaluate::evaluate(&mut out, &cx));
+    for (load, name) in evaluated.iter().enumerate() {
+        finish("evaluation", load, name, evaluate::evaluate(&mut out, load, &cx));
     }
     let part::Outcome { part, run, .. } = out;
     drop(run); // the recalculation may need its memory
-    if let Some(name) = recalculated {
-        finish("recalculation", name, evaluate::recalculate(part, solid, &cx));
+    if !recalculated.is_empty() {
+        let cut = evaluate::cut_out(part, solid, &cx).map_err(|e| e.to_string());
+        for (load, name) in recalculated.iter().enumerate() {
+            let values = cut.as_ref().map_err(|e| e.as_str().into());
+            finish(
+                "recalculation",
+                load,
+                name,
+                values.and_then(|cut| evaluate::recalculate(cut, load, &cx)),
+            );
+        }
     }
     if failed.is_empty() {
         Ok(())
     } else {
         Err(failed.join("\n").into())
     }
+}
+
+/// Of the files with values: one for each load case, `values-1.vtu` for the first.
+fn names(name: &str, cases: Option<usize>) -> Vec<String> {
+    let Some(cases) = cases else {
+        return vec![name.into()];
+    };
+    let end = name.rfind('.').unwrap_or(name.len());
+    (1..=cases)
+        .map(|n| format!("{}-{n}{}", &name[..end], &name[end..]))
+        .collect()
 }
 
 /// Refuses files of an optimization that cannot be written or would replace each other.
@@ -312,6 +343,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_load_case_has_a_file_of_its_own() {
+        assert_eq!(names("a.b/v.vtu", None), ["a.b/v.vtu"]);
+        assert_eq!(names("a.b/v.vtu", Some(1)), ["a.b/v-1.vtu"]);
+        assert_eq!(names("v.VTU", Some(2)), ["v-1.VTU", "v-2.VTU"]);
+    }
 
     #[test]
     fn files_that_cannot_be_written_are_refused_before_the_run() {

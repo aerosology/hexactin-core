@@ -94,10 +94,11 @@ designs have as many values as the whole part has cells. A design of the whole p
 
 ### Several loads
 
-With several [loads for an optimizer of the page](../../interface/README.md#using-an-optimizer-of-the-page), each one has its own solution. A reflection
-can therefore keep one load and reverse another: the design is symmetric under all of them, and only the condition on the plane differs from load to
-load. On request (`mirrorEach` in `analyze-part`) the reduced model is used in this case as well, each load with the conditions on the planes that
-belong to it. Without the request the whole part is analyzed and the sensitivities are averaged. `find-symmetry` reports such a reflection with `each`.
+With several [load cases](load-cases.md) or [loads for an optimizer of the page](../../interface/README.md#using-an-optimizer-of-the-page), each one
+has its own solution. A reflection can therefore keep one load and reverse another: the design is symmetric under all of them, and only the condition
+on the plane differs from load to load. On the command line, and on request (`mirrorEach`) in the browser, the reduced model is used in this case as
+well, each load with the conditions on the planes that belong to it. Without the request the whole part is analyzed and the sensitivities are
+averaged. `find-symmetry` reports such a reflection with `each`.
 
 An example is a bracket with one load along each axis:
 

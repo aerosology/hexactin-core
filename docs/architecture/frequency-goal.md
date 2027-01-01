@@ -5,8 +5,8 @@
 With the field `vibration` of `optimize-part` the module looks for the part that, with a given amount of material, has the highest lowest natural
 frequency. Devices that the part carries swing along. The loads have no influence on the shape; stress and displacement are only evaluated for them
 at the end. With `leastFrequency` it looks for the lightest part whose lowest natural frequency is at least as high as asked for; this is
-described under [Least frequency](#least-frequency). The method belongs to the optimizer for [load cases](load-cases.md) and is, like it, available in
-the browser only.
+described under [Least frequency](#least-frequency). The method belongs to the optimizer in TypeScript that also treats a limited stress in several
+[load cases](load-cases.md#course-of-an-optimization), and is, like it, available in the browser only.
 
 ## Problem statement
 
@@ -75,12 +75,13 @@ sequenceDiagram
     W-->>O: next design
 ```
 
-The shapes are found with the [method for finished parts](eigenvalues.md#solution-method), but for the partly dense design. The search starts from the shapes
-of the previous design together with displacements without any symmetry, because a shape of another symmetry would never be found from the former
-alone. These are added in every third iteration only. A shape needs to be the less accurate, the less its $`\mu_i`$ counts in the power mean: one with
-$`\mu_i = 0.7\,\mu_1`$ may be off about four times as far as the lowest. Together this saves a fifth of the computing time; over ten runs each, with masses that
-differ by 1 %, the mean frequency stayed the same (753.5 and 753.0 Hz). It usually takes four rounds. The next design is determined as [with gravity](load-cases.md#update-with-gravity),
-because additional material can lower a frequency. At the end the run determines the lowest frequency of the solid part.
+The shapes are found with the [method for finished parts](eigenvalues.md#solution-method), but for the partly dense design. The search starts from the
+shapes of the previous design together with displacements without any symmetry, because a shape of another symmetry would never be found from the
+former alone. These are added in every third iteration only. A shape needs to be the less accurate, the less its $`\mu_i`$ counts in the power mean:
+one with $`\mu_i = 0.7\,\mu_1`$ may be off about four times as far as the lowest. Together this saves a fifth of the computing time; over ten runs
+each, with masses that differ by 1 %, the mean frequency stayed the same (753.5 and 753.0 Hz). It usually takes four rounds. The next design is
+determined by the [same approximation](load-cases.md#approximation), because additional material can lower a frequency. At the end the run determines
+the lowest frequency of the solid part.
 
 **Symmetry.** A symmetric part also has antisymmetric shapes, so the whole part is always analyzed. The derivatives of equivalent cells are
 averaged instead, which keeps the design symmetric. `find-symmetry` knows nothing of the masses, so a page has to check that a symmetry also maps them onto each other.
@@ -91,7 +92,7 @@ averaged instead, which keeps the design symmetric. `find-symmetry` knows nothin
 \min_{\boldsymbol\rho}\ V(\bar{\boldsymbol\rho}) / V_0 \quad \text{subject to}\quad r\, \bar\mu\, (2\pi f_{\min})^2 \le 1 , \qquad 0 \le \rho_e \le 1 .
 ```
 
-The run starts from the full part. The update is the one [for gravity](load-cases.md#update-with-gravity) with this
+The run starts from the full part. The update uses the [same approximation](load-cases.md#approximation) with this
 constraint in addition; one that cannot be met in one step is
 approached at a price, so that a run may also start below the frequency asked for. If even the full part is too slow, it remains, and the `frequency` of the result says so.
 

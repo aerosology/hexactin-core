@@ -14,7 +14,7 @@ test.beforeEach(async ({ page }) => {
   await expect(page).toHaveTitle('ready');
 });
 
-test('opens a file and groups its faces again', async ({ page }) => {
+test('opens a file and groups its faces again', { tag: '@single' }, async ({ page }) => {
   const seen = await page.evaluate(async () => {
     const geometry = topo.client({ stepMs: 30, lazy: true, build: 'single' });
     const spec = topo.file(1, 2, 3, 4, 5);
@@ -73,7 +73,6 @@ test('stopping and going on gives the same design as running through', async ({ 
 });
 
 test('trying numbers of threads during a run leaves the design as one thread computes it', async ({ page }) => {
-  test.skip(!threaded(), 'one thread has nothing to try');
   const seen = await page.evaluate(async () => {
     const spec = { ...topo.beam, grid: { cells: [240, 80, 1], size: [0.25, 0.25, 1], origin: [0, 0, 0] }, parameters: { ...topo.beam.parameters, maxIterations: 100 } } as const;
     const compute = async (options: { threads?: number }) => {
@@ -91,7 +90,7 @@ test('trying numbers of threads during a run leaves the design as one thread com
   expect(seen.differ).toBe(0);
 });
 
-test('a cancel takes less than a second, also in the middle of a long step', async ({ page }) => {
+test('a cancel takes less than a second, also in the middle of a long step', { tag: '@single' }, async ({ page }) => {
   for (const stepMs of [20, 5000]) {
     const seen = await page.evaluate(async (stepMs) => {
       const engine = topo.client({ stepMs });
@@ -134,7 +133,7 @@ test('a density belongs to the page, also after a cancel while the page is busy'
   expect(seen.afterwards).toBe(seen.whileBusy);
 });
 
-test('the page chooses the number of threads', async ({ page }) => {
+test('the page chooses the number of threads', { tag: '@single' }, async ({ page }) => {
   const threads = await page.evaluate(async () => {
     const found: number[] = [];
     for (const threads of [1, 2]) {
@@ -161,7 +160,7 @@ test.describe('the core itself', () => {
     expect(seen.faces).toBe(10);
   });
 
-  test('stops, goes on and cancels an optimization', async ({ page }) => {
+  test('stops, goes on and cancels an optimization', { tag: '@single' }, async ({ page }) => {
     const seen = await page.evaluate(async () => {
       const engine = topo.client();
       // Long enough that the stop arrives before the end.

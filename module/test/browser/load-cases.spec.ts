@@ -1,6 +1,5 @@
 /** Load cases. */
 import { expect, test } from '@playwright/test';
-import type { JobSpec } from '../../../interface/protocol';
 import type { Tools } from './page';
 
 declare const topo: Tools;
@@ -11,125 +10,43 @@ test.beforeEach(async ({ page }) => {
   await expect(page).toHaveTitle('ready');
 });
 
-test('load cases: one is as good as its own optimizer, equal ones are one, units and mesh do not matter', async ({ page }) => {
-  test.setTimeout(300_000);
+test('the mean of load cases: one is no case, equal ones are one, and each has its deformation', async ({ page }) => {
+  test.setTimeout(120_000);
   const seen = await page.evaluate(async () => {
     const engine = topo.client();
-    type Vector = [number, number, number];
-    /** The bracket held at both bolts, with `forces` at the hole on top; `unit` in mm, so that the numbers are those of another unit. */
-    const setUp = async (cellSize: number, forces: Vector[], unit = 1, young = 2000) => {
-      const { surface, faces: { ofTriangle } } = (await engine.run(await topo.bracket())).result;
-      const { grid } = (await engine.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
-      const on = (face: number) => Uint32Array.from([...ofTriangle.keys()].filter((t) => ofTriangle[t] === face));
-      const scaled = ([x, y, z]: readonly number[]): Vector => [(x ?? NaN) / unit, (y ?? NaN) / unit, (z ?? NaN) / unit];
-      return {
-        kind: 'optimize-part', surface: { ...surface, points: surface.points.map((x) => x / unit) },
-        grid: { ...grid, size: scaled(grid.size), origin: scaled(grid.origin) }, material: { young, poisson: 0.3 },
+    const { surface, faces: { ofTriangle } } = (await engine.run(await topo.bracket())).result;
+    const { grid } = (await engine.run({ kind: 'plan-grid', cellSize: 3, symmetry: [], continuation: true })).result;
+    const on = (face: number) => Uint32Array.from([...ofTriangle.keys()].filter((t) => ofTriangle[t] === face));
+    const pull = [100, 0, 20] as const;
+    const side = [0, 60, 0] as const;
+    const run = async (forces: readonly (typeof pull | typeof side)[], weights?: readonly number[], coarseIterations?: number) => {
+      const { result: { density, iterations, deformation, deformations } } = await engine.run({
+        kind: 'optimize-part', surface, grid, material: { young: 2000, poisson: 0.3 },
         conditions: [
           { type: 'fixed', triangles: Uint32Array.of(...on(8), ...on(9)), components: [true, true, true] },
           ...forces.map((force) => ({ type: 'force', triangles: on(0), force, per: 'total' }) as const),
         ],
-        parameters: { volumeFraction: 0.3, penalty: 3, epsilon: 1e-6, filterRadius: 6 / unit, moveLimit: 0.05, betaInterval: 10, betaMax: 8, maxIterations: 30, tolerance: 1e-5 },
-      } as const;
-    };
-    const run = async (spec: JobSpec<'optimize-part'>) => {
-      const { result } = await engine.run(spec);
-      const { density, iterations, deformations } = result;
-      return { density, compliance: iterations.at(-1)?.compliance ?? NaN, volume: iterations.at(-1)?.volume ?? NaN, peaks: (deformations ?? []).map((d) => (typeof d === 'object' ? Math.max(...d.stress) : d)) };
+        ...(weights && { cases: weights.map((weight, n) => ({ weight, forces: [n + 1] })) }), ...(coarseIterations && { continuation: { coarseIterations } }),
+        parameters: { volumeFraction: 0.3, penalty: 3, epsilon: 1e-6, filterRadius: 6, moveLimit: 0.05, betaInterval: 10, betaMax: 8, maxIterations: 30, tolerance: 1e-5 },
+      });
+      const peak = (d: typeof deformation) => (typeof d === 'object' ? Math.max(...d.stress) : d);
+      return { density, compliance: iterations.at(-1)?.compliance ?? NaN, peak: peak(deformation), peaks: deformations?.map(peak) };
     };
     const farthest = (a: Float32Array, b: Float32Array) => a.reduce((far, x, i) => Math.max(far, Math.abs(x - (b[i] ?? NaN))), 0);
-    const pull: Vector = [100, 0, 20];
-    const side: Vector = [0, 60, 0];
-
-    const alone = await setUp(3, [pull]);
-    const core = (await engine.run(alone)).result;
-    const one = await run({ ...alone, cases: [{ weight: 5, forces: [1] }], worst: false });
-    const twice = await run({ ...(await setUp(3, [pull, pull])), cases: [{ weight: 1, forces: [1] }, { weight: 3, forces: [2] }], worst: false });
-    const cases = [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }];
-    const both = await run({ ...(await setUp(3, [pull, side])), cases, worst: false });
-    // In cm and N/cm²: lengths a tenth, the modulus a hundredfold, a compliance of N cm.
-    const units = await run({ ...(await setUp(3, [pull, side], 10, 200_000)), cases, worst: false });
-    const fine = await run({ ...(await setUp(2, [pull, side])), cases, worst: false });
-    /** Compliance of the part for one pull in one case, seen as a case with hardly any weight. */
-    const { result: forPull } = await engine.run({ ...(await setUp(3, [pull, side])), cases: [{ weight: 1, forces: [1] }, { weight: 1e-9, forces: [2] }], worst: false });
+    const [core, one, twice, both, coarse] = [await run([pull]), await run([pull], [5]), await run([pull, pull], [1, 3]), await run([pull, side], [1, 2]), await run([pull, side], [1, 2], 15)];
     return {
-      core: core.iterations.at(-1)?.compliance ?? NaN, one: one.compliance, volume: one.volume,
-      twice: [twice.compliance / one.compliance, farthest(twice.density, one.density)],
-      units: [units.compliance / both.compliance, farthest(units.density, both.density)],
-      fine: fine.compliance / both.compliance,
-      differs: farthest(both.density, forPull.density), peaks: both.peaks,
+      none: core.peaks, one: farthest(one.density, core.density), twice: farthest(twice.density, core.density), differs: farthest(both.density, core.density),
+      coarse: coarse.compliance / both.compliance, peaks: [one.peaks, [one.peak]], each: both.peaks, first: both.peak,
     };
   });
-  expect(seen.one / seen.core).toBeCloseTo(1, 2);
-  expect(seen.volume).toBeCloseTo(0.3, 1);
-  expect(seen.twice[0]).toBeCloseTo(1, 6);
-  expect(seen.twice[1]).toBeLessThan(1e-4);
-  expect(seen.units[0]).toBeCloseTo(0.1, 5);
-  expect(seen.units[1]).toBeLessThan(1e-3);
-  expect(Math.abs(seen.fine - 1)).toBeLessThan(0.1);
+  expect(seen.none).toBeUndefined();
+  expect(seen.one).toBe(0);
+  expect(seen.twice).toBeLessThan(1e-4);
   expect(seen.differs).toBeGreaterThan(0.5);
-  expect(seen.peaks).toHaveLength(2);
-});
-
-test('load cases with weight: one is as good as its own optimizer, material is left over, units and mesh do not matter', async ({ page }) => {
-  test.setTimeout(300_000);
-  const seen = await page.evaluate(async () => {
-    const engine = topo.client();
-    type Vector = [number, number, number];
-    /** The bracket as above, with `weight` in N/mm³ downwards. */
-    const setUp = async (weight: number, forces: Vector[], { cellSize = 3, unit = 1, young = 2000, volumeFraction = 0.3 } = {}) => {
-      const { surface, faces: { ofTriangle } } = (await engine.run(await topo.bracket())).result;
-      const { grid } = (await engine.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
-      const on = (face: number) => Uint32Array.from([...ofTriangle.keys()].filter((t) => ofTriangle[t] === face));
-      const scaled = ([x, y, z]: readonly number[]): Vector => [(x ?? NaN) / unit, (y ?? NaN) / unit, (z ?? NaN) / unit];
-      return {
-        kind: 'optimize-part', surface: { ...surface, points: surface.points.map((x) => x / unit) },
-        grid: { ...grid, size: scaled(grid.size), origin: scaled(grid.origin) }, material: { young, poisson: 0.3 },
-        conditions: [
-          { type: 'fixed', triangles: Uint32Array.of(...on(8), ...on(9)), components: [true, true, true] },
-          ...forces.map((force) => ({ type: 'force', triangles: on(0), force, per: 'total' }) as const),
-          { type: 'body-force', force: [0, 0, -weight * unit ** 3] },
-        ],
-        parameters: { volumeFraction, penalty: 3, epsilon: 1e-6, filterRadius: 6 / unit, moveLimit: 0.05, betaInterval: 10, betaMax: 8, maxIterations: 40, tolerance: 1e-5 },
-      } as const;
-    };
-    const run = async (spec: JobSpec<'optimize-part'>) => {
-      const { result: { density, iterations } } = await engine.run(spec);
-      return { density, compliance: iterations.at(-1)?.compliance ?? NaN, volume: iterations.at(-1)?.volume ?? NaN };
-    };
-    const farthest = (a: Float32Array, b: Float32Array) => a.reduce((far, x, i) => Math.max(far, Math.abs(x - (b[i] ?? NaN))), 0);
-    const pull: Vector = [100, 0, 20];
-    const side: Vector = [0, 60, 0];
-    const pairs = [];
-    for (const [weight, volumeFraction] of [[1e-4, 0.3], [2e-3, 0.3], [2e-2, 0.9]] as const) {
-      const spec = await setUp(weight, [pull], { volumeFraction });
-      const { result } = await engine.run(spec);
-      const core = result.iterations.at(-1);
-      const one = await run({ ...spec, cases: [{ weight: 5, forces: [1] }], worst: false });
-      pairs.push({ ratio: one.compliance / (core?.compliance ?? NaN), volume: one.volume });
-    }
-    const cases = [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }];
-    const both = await run({ ...(await setUp(2e-3, [pull, side])), cases, worst: false });
-    // In cm and N/cm²
-    const units = await run({ ...(await setUp(2e-3, [pull, side], { unit: 10, young: 200_000 })), cases, worst: false });
-    const fine = await run({ ...(await setUp(2e-3, [pull, side], { cellSize: 2 })), cases, worst: false });
-    const light = await run({ ...(await setUp(0, [pull, side])), cases, worst: false });
-    return {
-      pairs, units: [units.compliance / both.compliance, farthest(units.density, both.density)], fine: fine.compliance / both.compliance,
-      differs: farthest(light.density, both.density),
-    };
-  });
-  const [light, heavy, roomy] = seen.pairs;
-  expect(light?.ratio).toBeCloseTo(1, 2);
-  expect(heavy?.ratio).toBeCloseTo(1, 1);
-  expect(heavy?.volume).toBeCloseTo(0.3, 2);
-  // With room for more the material still ends where more would harm; the core's own optimizer is on its way there.
-  expect(roomy?.volume).toBeLessThan(0.6);
-  expect(roomy?.ratio).toBeLessThan(1.05);
-  expect(seen.units[0]).toBeCloseTo(0.1, 5);
-  expect(seen.units[1]).toBeLessThan(1e-3);
-  expect(Math.abs(seen.fine - 1)).toBeLessThan(0.1);
-  expect(seen.differs).toBeGreaterThan(0.5);
+  expect(seen.coarse).toBeCloseTo(1, 1);
+  expect(seen.peaks[0]).toEqual(seen.peaks[1]);
+  expect(seen.each).toEqual([seen.first, expect.any(Number)]);
+  expect(seen.each?.[1]).not.toBe(seen.first);
 });
 
 test('the worst load case: it is better than with the mean, those that count end equal, units and mesh do not matter', async ({ page }) => {
@@ -145,17 +62,20 @@ test('the worst load case: it is better than with the mean, those that count end
       const { grid } = (await engine.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
       const on = (face: number) => Uint32Array.from([...ofTriangle.keys()].filter((t) => ofTriangle[t] === face));
       const scaled = ([x, y, z]: readonly number[]): Vector => [(x ?? NaN) / unit, (y ?? NaN) / unit, (z ?? NaN) / unit];
-      const { result: { state, density, iterations } } = await engine.run({
-        kind: 'optimize-part', surface: { ...surface, points: surface.points.map((x) => x / unit) },
+      const part = {
+        surface: { ...surface, points: surface.points.map((x) => x / unit) },
         grid: { ...grid, size: scaled(grid.size), origin: scaled(grid.origin) }, material: { young, poisson: 0.3 },
         conditions: [
           { type: 'fixed', triangles: Uint32Array.of(...on(8), ...on(9)), components: [true, true, true] },
           ...[pull, side, pull.map((x) => x / 10) as Vector].map((force) => ({ type: 'force', triangles: on(0), force, per: 'total' }) as const),
           ...(weight ? [{ type: 'body-force', force: [0, 0, -weight * unit ** 3] } as const] : []),
         ],
-        cases: [1, 2, 3].map((n) => ({ weight: 1, forces: [n] })), worst,
-        parameters: { volumeFraction: 0.15, penalty: 3, epsilon: 1e-6, filterRadius: 6 / unit, moveLimit: 0.05, betaInterval: 10, betaMax: 8, maxIterations: 40, tolerance: 1e-5 },
+      } as const;
+      const parameters = { volumeFraction: 0.15, penalty: 3, epsilon: 1e-6, filterRadius: 6 / unit, moveLimit: 0.05, betaInterval: 10, betaMax: 8, maxIterations: 40, tolerance: 1e-5 };
+      const { result: { state, density, iterations } } = await engine.run({
+        ...part, kind: 'optimize-part', parameters, cases: [1, 2, 3].map((n) => ({ weight: 1, forces: [n] })), worst,
       });
+      await engine.run({ ...part, kind: 'analyze-part', parameters, loads: [[1], [2], [3]] });
       const { result: { loads } } = await engine.run({ kind: 'evaluate', design: state.design.slice(), beta: state.beta });
       return { density, volume: iterations.at(-1)?.volume ?? NaN, each: loads.map(({ compliance }) => compliance * unit) };
     };

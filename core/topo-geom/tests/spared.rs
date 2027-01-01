@@ -98,6 +98,8 @@ fn begin(
         },
         conditions,
         together: vec![],
+        weights: vec![],
+        worst: false,
         chosen,
         mirror_each: false,
         half: [None; 3],

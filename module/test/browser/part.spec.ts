@@ -69,7 +69,7 @@ test('a part stops, goes on and is cancelled like an example, and the page keeps
 });
 
 for (const [format, job] of [['stl', 'bracket'], ['msh', 'bracket-mesh']] as const) {
-  test(`the bracket from its ${format} file has the same design here and natively, also when it is stopped on the way`, async ({ page }) => {
+  test(`the bracket from its ${format} file has the same design here and natively, also when it is stopped on the way`, { tag: '@single' }, async ({ page }) => {
     test.setTimeout(180_000);
     const seen = await page.evaluate(async ([cellSize, format]) => {
       const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];

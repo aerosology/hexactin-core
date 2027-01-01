@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LoadCase } from '../../interface/cases';
 import { shownFrom, type FaceCondition, type JobKind, type JobResult, type JobSpec, type OptimizeParameters, type Pocket, type Symmetry } from '../../interface/protocol';
 import * as api from '../src/wasm/single/topo_wasm';
 import { startEngine } from './support/start-engine';
@@ -26,6 +27,8 @@ interface Job {
   readonly symmetry?: readonly Symmetry[];
   readonly conditions: readonly (OnFaces<FaceCondition> | InFile)[];
   readonly parameters: OptimizeParameters;
+  readonly cases?: readonly LoadCase[];
+  readonly worst?: boolean;
 }
 
 let folder: string;
@@ -80,7 +83,26 @@ const jobs: readonly (readonly [string, Job])[] = [
       { type: 'void', body: { kind: 'file', file: 'obstacle.stl' } },
     ],
   }, 5)],
+  // The plane of symmetry keeps the first and reverses the second.
+  ['with load cases', coarse({
+    ...symmetric, conditions: [
+      { type: 'fixed', faces: [8, 9], components: [true, true, true] },
+      { type: 'force', faces: [0], force: [100, 0, 20], per: 'total' },
+      { type: 'force', faces: [0], force: [0, 40, 0], per: 'total' },
+    ], cases: [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }],
+  }, 5)],
+  ['for the worst load case', coarse({
+    ...symmetric, conditions: [
+      { type: 'fixed', faces: [8, 9], components: [true, true, true] },
+      { type: 'force', faces: [0], force: [100, 0, 20], per: 'total' },
+      { type: 'force', faces: [0], force: [0, 40, 0], per: 'total' },
+      { type: 'body-force', force: [0, 0, -1e-3] },
+    ], cases: [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }], worst: true,
+  }, 5)],
 ];
+
+/** Of a file with values: each load case has its own */
+const ofLoad = (path: string, load: number, { cases }: Job) => (cases ? path.replace('.vtu', `-${String(load + 1)}.vtu`) : path);
 
 /** A wedge, symmetric like the bracket */
 function obstacle(): string {
@@ -104,13 +126,16 @@ describe('a job', () => {
     const symmetry = job.symmetry ?? [];
     const { grid } = await run({ kind: 'plan-grid', cellSize: job.cellSize, symmetry });
     const conditions = job.conditions.map((c) => ('body' in c && c.body.kind === 'file' ? { ...c, body: { kind: 'surface', ...inFile } } : 'faces' in c ? (({ faces, ...rest }) => ({ ...rest, triangles: trianglesOf(faces) }))(c) : c)) as FaceCondition[];
-    const { material, parameters } = job;
-    const { density, deformation } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters });
-    if (typeof deformation !== 'object') throw new Error(deformation);
-    const { stress, displacement } = deformation;
-    const onGrid = await run({ kind: 'save-mesh', format: 'vtu', surface, grid, density, stress, displacement });
+    const { material, parameters, cases, worst } = job;
+    const { density, deformation, deformations = [deformation] } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters, ...(cases && { cases, mirrorEach: true }), ...(worst && { worst }) });
     await natively;
-    expect(Buffer.compare(onGrid.bytes, bytesOf(evaluated))).toBe(0);
+    expect(deformations).toHaveLength(cases?.length ?? 1);
+    for (const [load, found] of deformations.entries()) {
+      if (typeof found !== 'object') throw new Error(found);
+      const { stress, displacement } = found;
+      const onGrid = await run({ kind: 'save-mesh', format: 'vtu', surface, grid, density, stress, displacement });
+      expect(Buffer.compare(onGrid.bytes, bytesOf(ofLoad(evaluated, load, job)))).toBe(0);
+    }
 
     const pockets: Pocket[] = [];
     for (const c of conditions) {
@@ -122,11 +147,14 @@ describe('a job', () => {
     }
     const weighs = conditions.some((c) => c.type === 'body-force');
     const on = (...types: FaceCondition['type'][]) => Uint32Array.from(conditions.flatMap((c) => ('triangles' in c && types.includes(c.type) ? [...c.triangles] : [])));
-    const again = await run({
-      kind: 'recalculate', surface, grid, density, level: shownFrom(density), deviation: 0.025 * job.cellSize, held: on('fixed', 'spring', 'bolt'), loaded: on('force', ...(weighs ? ['solid' as const] : [])), moved: [],
-      ...(pockets.length && { pockets }), material, conditions, cellSize: job.cellSize,
-    });
-    const alongSurface = await run({ kind: 'save-mesh', format: 'vtu', mesh: again.mesh.cells, stress: again.mesh.stress, displacement: again.mesh.displacement });
-    expect(Buffer.compare(alongSurface.bytes, bytesOf(recalculated))).toBe(0);
+    for (const load of deformations.keys()) {
+      const acting = conditions.filter((c, n) => c.type !== 'force' || !cases || cases[load]?.forces.includes(n));
+      const again = await run({
+        kind: 'recalculate', surface, grid, density, level: shownFrom(density), deviation: 0.025 * job.cellSize, held: on('fixed', 'spring', 'bolt'), loaded: on('force', ...(weighs ? ['solid' as const] : [])), moved: [],
+        ...(pockets.length && { pockets }), material, conditions: acting, cellSize: job.cellSize,
+      });
+      const alongSurface = await run({ kind: 'save-mesh', format: 'vtu', mesh: again.mesh.cells, stress: again.mesh.stress, displacement: again.mesh.displacement });
+      expect(Buffer.compare(alongSurface.bytes, bytesOf(ofLoad(recalculated, load, job)))).toBe(0);
+    }
   });
 });

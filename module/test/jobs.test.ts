@@ -322,7 +322,7 @@ describe('a part for an optimizer outside', () => {
     await start({ shared: true });
     const { zones } = resultOf('analyze-part', await run(1, placed()));
     expect([...zones]).toEqual([1, ...Array<number>(11).fill(0)]);
-    expect(standIn.given.slice(-2)).toEqual([['together', Uint32Array.of(1)], ['together', Uint32Array.of(1)]]);
+    expect(standIn.given.slice(-2)).toEqual([['together', Uint32Array.of(1), undefined], ['together', Uint32Array.of(1), undefined]]);
     for (const [id, beta] of [[2, 1], [3, 4]] as const) {
       const found = resultOf('evaluate', await run(id, { kind: 'evaluate', design, beta }));
       expect(found.loads).toEqual([{ compliance: beta, complianceDerivative: design.map(() => -0.5) }, { compliance: 2 * beta, complianceDerivative: design.map(() => -1) }]);
@@ -464,6 +464,19 @@ describe('a part for an optimizer outside', () => {
 });
 
 describe('a part in a grid', () => {
+  it('takes load cases with their weights and refuses them without', async () => {
+    await start({ shared: false });
+    const cases = [{ weight: 2, forces: [1] }, { weight: 1, forces: [1] }];
+    const { deformations } = resultOf('optimize', await run(1, { ...part(1), cases }));
+    expect(deformations).toHaveLength(2);
+    expect(standIn.given.slice(-2)).toEqual([['together', Uint32Array.of(1), 2], ['together', Uint32Array.of(1), 1]]);
+    await run(2, { ...part(1), cases, worst: true });
+    expect(standIn.given.at(-1)).toEqual(['worst']);
+    for (const wrong of [[], [{ forces: [1] }], [{ weight: 0, forces: [1] }]] as unknown as (typeof cases)[]) {
+      expect(await run(3, { ...part(1), cases: wrong })).toMatchObject({ type: 'failed', issue: { code: 'bad-input' } });
+    }
+  });
+
   it('is refused with a condition of a later version', async () => {
     await start({ shared: false });
     const later = [{ type: 'heat', triangles: new Uint32Array([1]) }, { type: 'solid', body: { kind: 'ball', radius: 1 } }] as unknown as JobSpec<'optimize-part'>['conditions'];

@@ -188,6 +188,17 @@ With an additional load the compliances differ by at most 1.5 %. The exponent $`
 **Update.** The method of moving asymptotes gives practically the same result as the optimality criteria: for the bracket with cells of 2.5 mm the
 compliance after 160 iterations is 0.24862 with a negligible weight and 0.24863 without weight.
 
+With the curvature from the asymptotes alone, as for the other objectives, the densities of a part whose weight predominates keep oscillating. The
+approximation therefore also takes the derivatives of the previous design (`Curvature::Fitted`, `opt/asymptotes.rs`). For a bracket with three load
+cases, 20 runs of 100 iterations with cells of 3 and 4 mm, the compliance became up to 4.6 % lower where the weight is most of the load and changed by
+less than 0.2 % where it is small. The derivatives are kept as a fifth array, for the worst of several load cases as one more array for each of them, times the
+number of cells, so that a run that changes to smaller cubes can use them. A state saved by version 1.6.1 or before has four arrays and goes
+on without them for one iteration.
+
+A density that has hardly moved (`MOVED`) has no usable curvature, since the difference of both derivatives is then rounding. Taken as it is, a
+density at its optimum jumped by the whole move limit from time to time, at different iterations in different units. Such a density makes a very small
+step instead, which shows the curvature again.
+
 **Unsupported cells and bodies.**
 
 - Cutting the part by the grid can produce groups of cells that are connected to nothing. They would move without limit under their weight and are

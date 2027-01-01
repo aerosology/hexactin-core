@@ -2,11 +2,14 @@
 
 [Overview](../ARCHITECTURE.md)
 
-A part often has to carry several loads that do not act at the same time. With the field `cases` of
-`optimize-part` the module minimizes a weighted mean of the compliances or the highest of them, or makes the part as light as a limit of the
-stress in every load case allows. This optimizer is written in TypeScript (`module/src/load-cases/`) and separate from the one described in
-[Optimization](optimization.md), which is used without load cases; it asks the solver to analyze each design. Load cases are available in the
-browser only, not yet on the command line.
+A part often has to carry several loads that do not act at the same time. With `cases` in the [job file](../command-line.md#load-cases) or in
+`optimize-part` the forces act in groups, one after the other. There are three objectives:
+
+| Objective | Optimizer | Available |
+|---|---|---|
+| A weighted mean of the compliances is minimized | The one described in [Optimization](optimization.md) | On the command line and in the browser |
+| With `worst` the highest of the compliances is minimized | The same | On the command line and in the browser |
+| With `maxStress` the part becomes as light as a limit of the stress in every load case allows | One in TypeScript (`module/src/load-cases/`) that asks the solver to analyze each design | In the browser |
 
 ## Problem statement
 
@@ -59,6 +62,10 @@ optimum can use less material than $`v_{\max}`$ allows [[3]](#references).
 
 ## Course of an optimization
 
+For the mean and the worst load case an iteration is that of a part with a single load, with one solution of the equilibrium equations for each
+load case. For the mean the derivatives are added before the filter, so the filter is solved once for all of them; for the worst load case it is
+solved once for each. For a light and safe part the optimizer in TypeScript runs beside the solver:
+
 ```mermaid
 sequenceDiagram
     participant O as Optimizer (worker)
@@ -75,45 +82,32 @@ sequenceDiagram
     K-->>O: stress and displacement of each case
 ```
 
-Filter, projection and analysis are those of every optimization. The optimizer determines the next design, increases the projection parameter $`\beta`$ and
-decides when the run ends.
+Filter, projection and analysis are those of every optimization. This optimizer determines the next design, increases the projection parameter
+$`\beta`$ and decides when the run ends.
 
 **Symmetry.** A mirror plane of the part halves the number of cells if it keeps or reverses each load case by itself; the load cases need not behave alike.
 A pull downwards, for example, is kept by a vertical plane, and a pull across that plane is reversed by it. Compliance and stress of a case do not change when its loads are
-reversed, so the optimal part is symmetric in both cases. The solver computes each case with its own mirroring (`mirrorEach`). A saved design has
+reversed, so the optimal part is symmetric in both cases. The solver computes each case with its own mirroring (on the command line always, in the browser with `mirrorEach`). A saved design has
 only the cells of the computed share and has to be continued with the same value. On a bracket with three load cases and one such plane, a light and
 safe part took half the time, with the same volume and stress within 1 %.
 
 ## Update of the design
 
-Without gravity the update for the weighted mean uses optimality criteria [[1]](#references). For a cell $`e`$ outside prescribed zones, the gain per volume is
+For the weighted mean the update is that of every [optimization](optimization.md#update-of-the-design), with the derivative of the mean. The worst
+load case and a light and safe part have several objectives or constraints at once and need the method of moving asymptotes
+[[4]](#references) [[5]](#references) in the form described here. The optimizer in Rust and the one in TypeScript both use it, with the constants in
+the table below.
 
-```math
-g_e = \frac{\max\bigl(0,\, -\partial c / \partial \rho_e\bigr)}{\partial V / \partial \rho_e} ,
-```
+### Approximation
 
-and the new density
-
-```math
-\rho_e^{\text{new}} = \mathrm{clip}\!\left( s\, \max(\rho_e, \rho_0)\, \sqrt{g_e} \right) .
-```
-
-`clip` limits the change to `moveLimit` and the value to the interval $`[0, 1]`$. The scale $`s`$ is found by bisection such that the volume,
-linearized at the current design, reaches the admissible value to a relative accuracy of $`10^{-9}`$. Because of the projection the actual volume
-can deviate slightly; it is determined in the next iteration. In the first iterations the move limit can prevent the value from being reached. The
-constant $`\rho_0 = 10^{-3}`$ allows empty cells to grow again; without it they would remain empty. Prescribed zones keep the densities 1 and 0.
-
-### Update with gravity
-
-Optimality criteria cannot represent a positive derivative. With gravity the update therefore uses the method of moving asymptotes
-[[4]](#references) [[5]](#references). It replaces the compliance near the current design $`\rho_e`$ by a separable convex function,
+The method replaces each objective and each constraint, here written as $`c`$, near the current design $`\rho_e`$ by a separable convex function,
 
 ```math
 \tilde c(\mathbf y) = \text{const} + \sum_e \left( \frac{p_e}{\rho_e + d_e - y_e} + \frac{q_e}{y_e - \rho_e + d_e} \right) , \qquad p_e, q_e \ge 0 .
 ```
 
 $`d_e`$ is the distance of the two asymptotes from the density. It starts at 0.5, grows by the factor 1.2 while a density keeps its direction,
-shrinks by the factor 0.7 when it turns back, and stays between 0.01 and 10 [[5]](#references).
+shrinks by the factor 0.7 when it turns back, and stays between a lower and an upper bound [[5]](#references).
 
 The coefficients $`p_e`$ and $`q_e`$ are chosen such that $`\tilde c`$ has the derivatives of $`c`$ at the current and at the previous design
 [[3]](#references). This gives the curvature that is needed to find a minimum in the interior of the interval; with the rule of
@@ -125,24 +119,39 @@ or if $`\beta`$ has just been increased, because the previous derivatives then b
 p_e = d_e^2 \left( 1.001\, c_e^+ + 0.001\, c_e^- + r_e \right) , \qquad q_e = d_e^2 \left( 0.001\, c_e^+ + 1.001\, c_e^- + r_e \right) ,
 ```
 
-where $`c_e^{\pm}`$ are the positive and negative parts of $`\partial c / \partial \rho_e`$. The constant $`r_e = 10^{-5}\, c\; \partial V / \partial \rho_e`$
+where $`c_e^{\pm}`$ are the positive and negative parts of $`\partial c / \partial \rho_e`$. The constant $`r_e`$
 replaces the absolute constant of [[5]](#references), which would depend on units and mesh.
 
-With a multiplier $`\lambda \ge 0`$ for the volume, $`P_e = p_e + \lambda\, d_e^2\, \partial V / \partial \rho_e`$, the new density is
+| | Mean with a body force, worst load case | Light and safe part, [natural frequency](frequency-goal.md) |
+|---|---|---|
+| Bounds of $`d_e`$ | 0.002 and 1, for the worst load case 0.002 and 10 | 0.01 and 10 |
+| $`r_e`$ | $`10^{-6} / (2\, d_e)`$ times the mean absolute derivative of the objective | $`10^{-5}\, c\; \partial V / \partial \rho_e`$ |
+| A density between its bounds that has not moved | Gets a step just large enough to show the curvature again, because the difference of its two derivatives is only rounding | Follows the rule above |
+| Volume | Approximated as $`d_e^2 / (\rho_e + d_e - y_e)`$ times its derivative | Linear; in the dual below approximated as well |
+| Prescribed zones | Densities stay within [0.99, 1] and [0, 0.01] | Densities stay 1 and 0 |
+
+With the upper bound 10 the worst load case of a bracket with cells of 2 mm had after 50 iterations the compliance that took more than 80 with the
+bound 1. With a body force the compliance after 100 iterations became between 2 % lower and 2 % higher. For a single objective that consists mostly
+of weight, the bound 1 gives the better parts.
+
+With a multiplier $`\lambda \ge 0`$ for the volume, $`P_e = p_e + \lambda\, d_e^2\, \partial V / \partial \rho_e`$, the new density for a single
+objective is
 
 ```math
 \rho_e^{\text{new}} = \mathrm{clip}\!\left( \rho_e + d_e\, \frac{\sqrt{q_e} - \sqrt{P_e}}{\sqrt{q_e} + \sqrt{P_e}} \right) .
 ```
 
-`clip` additionally keeps the change below $`0.9\, d_e`$. If the linearized volume stays below the admissible value with $`\lambda = 0`$, this is the
-next design. Otherwise $`\lambda`$ is found by bisection as above. The last two designs, the distances and the last derivatives belong to the saved
-state, so that a resumed run continues exactly.
+`clip` limits the change to `moveLimit` and to $`0.9\, d_e`$, and the value to its bounds.
+If the approximated volume stays below the admissible value with $`\lambda = 0`$, this is the next design. Otherwise $`\lambda`$
+is found such that it reaches that value. The actual volume can
+deviate slightly, because of the approximation and the projection; it is determined in the next iteration. In the first iterations the move limit can prevent the value from being reached. The last
+two designs, the distances and the last derivatives belong to the saved state, so that a resumed run continues exactly.
 
 ### Update for the worst load case
 
 The maximum has a kink wherever two load cases are equally bad, which is where the optimum usually lies. The update therefore keeps the load cases
-apart. Each weighted compliance gets its own approximation $`\tilde c_k`$ of the form above, with common asymptotes $`d_e`$, with and without
-gravity. The next design solves [[5]](#references)
+apart. Each weighted compliance gets its own approximation $`\tilde c_k`$ of the form above, with common asymptotes $`d_e`$. The next design solves
+[[5]](#references)
 
 ```math
 \min_{\mathbf y,\, z}\ z \qquad \text{subject to}\quad \tilde c_k(\mathbf y) \le z \ \text{for all } k , \quad V(\mathbf y) / V_0 \le v_{\max} .
@@ -150,10 +159,11 @@ gravity. The next design solves [[5]](#references)
 
 Its dual [[4]](#references) has one multiplier $`\mu_k \ge 0`$ for each load case, with $`\sum_k \mu_k = 1`$, and the multiplier $`\lambda`$ of the volume. For given
 multipliers the densities follow from the formula above with $`p_e = \sum_k \mu_k\, p_{k,e}`$ and $`q_e = \sum_k \mu_k\, q_{k,e}`$. The dual is concave;
-it is maximized by Newton's method with a logarithmic barrier [[6]](#references), which is reduced to $`10^{-8}`$ of the highest compliance. The
-volume is approximated there by $`d_e^2 / (\rho_e + d_e - y_e)`$, which has the same derivative. With the $`\mu_k`$ found, $`\lambda`$ is determined by bisection
+it is maximized by Newton's method with a logarithmic barrier [[6]](#references), which is reduced to $`10^{-8}`$ of the highest compliance. This
+usually takes 20 to 35 passes over the cells. With the $`\mu_k`$ found, $`\lambda`$ is determined
 as before. The derivatives of all load cases belong to the saved state, which
-therefore has 3 plus the number of load cases values per cell. The `compliance` of an iteration is that of the worst load case without its weight.
+therefore has 4 plus the number of load cases values per cell. The `compliance` of an iteration is that of the worst load case without its weight, so with different weights it jumps when another load
+case becomes the worst.
 
 ### Update for a light and safe part
 
@@ -198,29 +208,27 @@ The run ends when no density changes by more than the tolerance, or at the maxim
 
 | Check | Result |
 |---|---|
-| One load case compared with the [optimizer without load cases](optimization.md) | Compliance within 0.5 % after 30 iterations |
-| Several equal load cases compared with one | Same final compliance |
-| Different units | Same design, scaled values |
-| Cantilever with two loads, compared with the published 88-line program [[1]](#references) extended by $`\rho_0`$ | Agreement to $`10^{-8}`$ in every step |
-| One load case with gravity compared with the same | Bracket, volume limit reached: compliance within 0.3 % after 40 iterations |
-| The same with a volume limit of 90 % | Both optimizers use about 45 % of the volume; compliance within 0.4 % after 120 iterations |
-| Worst of two load cases on bars, compared with the optimum from its optimality conditions | Agreement to $`10^{-4}`$; both compliances equal to $`10^{-5}`$ |
-| Worst load case on the bracket, 40 iterations | Highest compliance 4 % lower than with the mean; the two load cases that count agree to $`10^{-5}`$, a third with a tenth of the force has no influence |
+| Mean: gain per volume in the free cells of a beam with two loads after 150 iterations | Equal in all cells with a density between the bounds, as the optimality conditions require |
+| Mean: one load case compared with the same job without `cases` | Same design bit for bit |
+| Mean: several equal load cases compared with one; weights with the same ratio | Same design |
+| Mean: different units; half the cell size | Same design with scaled values; compliance within 5 % |
+| Mean: bracket with three load cases, compared with the separate optimizer that versions up to 1.6.1 had for it | Compliance 0.1 to 0.2 % higher after 80 iterations |
+| The same with gravity, 20 runs with weights from small to predominant | Compliance after 100 iterations between 1.9 % lower and 0.1 % higher, in 19 of them lower or the same |
+| Worst of two load cases on a beam, with and without a body force: gain per volume in the free cells, with the shares of the load cases at which it varies least | Equal within 3 % in all cells with a density between the bounds, as the optimality conditions require; both weighted compliances equal to $`10^{-3}`$ |
+| Worst load case on the bracket, 40 iterations | Highest compliance 14 % lower than with the mean; the two load cases that count agree to $`10^{-4}`$, a third with a tenth of the force has no influence |
+| Worst load case: seven runs on the bracket, compared with the separate optimizer that versions up to 1.6.1 had for it | Highest compliance between 0.06 % lower and 0.08 % higher |
 | Light and safe: bars with several load cases, compared with the analytical optimum | Volume within 2 %, allowed stress reached |
 | Light and safe: bracket with one load case, compared with the same | Volume 1 % higher with cells of 5 mm, 7 % higher with cells of 4 mm |
 | Light and safe: bracket with three load cases | Highest stress within 1 % of the allowed value |
 | Bars under their own weight, compared with the analytical optimum | Agreement to $`10^{-5}`$, with and without an active volume limit |
 
-Two load cases take 1.6 to 1.8 times as long as one. A single load case takes 1 to 7 % longer than without `cases`; the exchange of
-messages accounts for 1 to 3 ms per iteration.
-
-The update for the worst load case goes over all cells about 10 to 40 times more per iteration. Its time has not been measured on its own
-yet.
+Two load cases take 1.6 to 1.8 times as long as one. For a light and safe part the exchange of messages adds 1 to 3 ms per iteration. The time of
+the update for the worst load case has not been measured on its own yet.
 
 ## Limitations
 
-Load cases cannot be combined with compliant mechanisms, forces of uncertain direction, mesh continuation or the goal of
-the lightest part with a limited displacement.
+Load cases cannot be combined with compliant mechanisms, forces of uncertain direction or the goal of the lightest part with a limited
+displacement, and with `maxStress` not with mesh continuation.
 
 With `maxStress` the run finds a light part, not provably the lightest: runs with slightly different settings ended up to 25 % apart in volume at the same safety. Struts need a
 thickness of several cells; if the allowed stress leads to thinner ones, the finished part comes apart during the run and a smaller cell size is necessary.

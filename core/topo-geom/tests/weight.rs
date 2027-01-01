@@ -94,6 +94,8 @@ fn run(
             material: MATERIAL,
             conditions,
             together: together.clone(),
+            weights: vec![],
+            worst: false,
             chosen: chosen.to_vec(),
             mirror_each: false,
             half: [None; 3],

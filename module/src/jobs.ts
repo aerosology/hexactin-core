@@ -2,9 +2,12 @@ import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
 import {
-  shownFrom, SYMMETRIES, type Block, type EvaluatedStress, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
-  type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizePartSpec, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type SurfaceRepair, type Symmetry, type Vec3,
+  shownFrom, SYMMETRIES, type Block, type EvaluatedStress, type FaceCondition, type FindSymmetryResult, type FreeMesh, type GridSpec, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  type FitMeshResult, type OptimizeParameters, type OptimizePartSpec, type OptimizeResult, type OptimizeSpec, type Surface, type Symmetry, type Vec3,
 } from '../../interface/protocol';
+import type { LoadCase } from '../../interface/cases';
+import { fromEarlier } from './load-cases/from-earlier';
+import { describe, facesOf, gridOf, holesOf, meshOf, surfaceOf, type GridPlan, type OpenPart } from './opened-part';
 import { upToPockets } from './pockets';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
@@ -30,8 +33,6 @@ type Api = LoadedCore['api'];
 type OptimizationJob = InstanceType<Api['OptimizationJob']>;
 type GridProblem = InstanceType<Api['GridProblem']>;
 type PartProblem = InstanceType<Api['PartProblem']>;
-type OpenPart = NonNullable<ReturnType<InstanceType<Api['OpenFileJob']>['take']>>;
-type GridPlan = ReturnType<OpenPart['plan']>;
 
 const badInput = (message: string): Error => issue('bad-input', message);
 
@@ -41,93 +42,6 @@ function copy(view: Float32Array): Float32Array {
   } catch {
     throw issue('out-of-memory', `not enough memory for ${String(view.byteLength)} more bytes`);
   }
-}
-
-function facesOf(part: OpenPart, angle: number): Faces {
-  const faces = part.faces(angle);
-  try {
-    return { ofTriangle: faces.of_triangle(), areas: faces.areas(), edges: faces.edges() };
-  } finally {
-    faces.free();
-  }
-}
-
-const triple = ([x = NaN, y = NaN, z = NaN]: Float64Array): Vec3 => [x, y, z];
-const gridOf = (plan: GridPlan): GridSpec => ({ cells: triple(plan.grid_cells()), size: triple(plan.size()), origin: triple(plan.origin()) });
-
-const holesOf = (numbers: Float64Array): Hole[] =>
-  Array.from({ length: numbers.length / 19 }, (_, i) => {
-    const [axis = 0, x = NaN, y = NaN, z = NaN, radius = NaN, low = NaN, high = NaN, flatLow, flatHigh, ...rest] = numbers.subarray(19 * i);
-    const [wideLow = NaN, rimLow = NaN, wideHigh = NaN, rimHigh = NaN, coneLow, coneHigh, sunkLow, sunkHigh, startLow = NaN, startHigh = NaN] = rest;
-    return {
-      axis: axis as Hole['axis'], center: [x, y, z], radius, ends: [low, high],
-      flat: [flatLow === 1, flatHigh === 1], rims: [{ radius: wideLow, at: rimLow }, { radius: wideHigh, at: rimHigh }],
-      cones: [coneLow === 1, coneHigh === 1], sunk: [sunkLow === 1, sunkHigh === 1], whole: [startLow, startHigh],
-    };
-  });
-
-/** `around`: the part that the grid shows. */
-function meshOf(part: OpenPart, around = part, layer = false): PartMesh {
-  const plan = part.mesh_grid(around, layer);
-  try {
-    return {
-      cells: {
-        points: part.mesh_points(),
-        cellSizes: part.mesh_cell_sizes(),
-        nodes: part.mesh_nodes(),
-        nodeOfPoint: part.node_of_point(),
-        cellOfTriangle: part.cell_of_triangle(),
-      },
-      nodes: part.mesh_used_nodes(),
-      volume: part.mesh_volume(),
-      memory: part.mesh_memory(),
-      grid: gridOf(plan),
-    };
-  } finally {
-    plan.free();
-  }
-}
-
-const surfaceOf = (part: OpenPart): Surface => ({ points: part.points(), triangles: part.triangles() });
-
-function repairOf(part: OpenPart): SurfaceRepair | undefined {
-  const repair = part.repair();
-  if (!repair) return undefined;
-  try {
-    return {
-      removed: repair.removed(), joined: repair.joined(), holes: repair.holes(), holeArea: repair.hole_area(), cracks: repair.cracks(),
-      separated: repair.separated(), places: repair.places(),
-    };
-  } finally {
-    repair.free();
-  }
-}
-
-function describe(part: OpenPart, faces: Faces, lostBodies: number): OpenFileResult {
-  const [x0 = NaN, y0 = NaN, z0 = NaN, x1 = NaN, y1 = NaN, z1 = NaN] = part.bounds();
-  const repair = repairOf(part);
-  return {
-    kind: 'open-file',
-    format: part.format() as OpenFileResult['format'],
-    surface: surfaceOf(part),
-    faces,
-    report: {
-      min: [x0, y0, z0],
-      max: [x1, y1, z1],
-      area: part.area(),
-      volume: part.volume() ?? null,
-      bodies: part.bodies(),
-      unit: part.unit() as LengthUnit,
-      dropped: part.dropped(),
-      turned: part.turned(),
-      openEdges: part.open_edges(),
-      crowdedEdges: part.crowded_edges(),
-      twistedEdges: part.twisted_edges(),
-    },
-    lostBodies,
-    mesh: part.has_mesh() ? meshOf(part) : null,
-    ...(repair && { repair }),
-  };
 }
 
 const place = (blocks: readonly Block[]): Float64Array => Float64Array.from(blocks.flatMap(({ min, max }) => [...min, ...max]));
@@ -251,9 +165,10 @@ function onPart<T>(api: Api, { surface, conditions, material }: Pick<OptimizePar
 
 const numbersOf = (symmetry: readonly Symmetry[]): Uint8Array => Uint8Array.from(symmetry, (s) => SYMMETRIES.indexOf(s));
 
-function actTogether(problem: PartProblem, loads: JobSpec<'analyze-part'>['loads'] = []): void {
-  for (const forces of loads) problem.act_together(whole(forces, 'numbers of the forces'));
+function actTogether(problem: PartProblem, loads: readonly (Pick<LoadCase, 'forces'> & Partial<LoadCase>)[] = []): void {
+  for (const { forces, weight } of loads) problem.act_together(whole(forces, 'numbers of the forces'), weight);
 }
+const withoutWeight = (loads: JobSpec<'analyze-part'>['loads'] = []) => loads.map((forces) => ({ forces }));
 
 /** In the order of the core. */
 const HALVES: readonly (HalfPart[number])[] = [null, 'kept', 'reversed'];
@@ -278,14 +193,18 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
     for (const condition of conditions) add(problem, condition);
     if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
     if (spec.kind === 'analyze-part') {
-      actTogether(problem, spec.loads);
-      if (spec.mirrorEach) problem.mirror_each();
+      actTogether(problem, withoutWeight(spec.loads));
       if (spec.half) problem.half(Uint8Array.from(spec.half, (like) => HALVES.indexOf(like)));
       p.for_evaluation = !isHalf(spec.half);
     } else {
+      if (spec.cases?.length === 0) throw badInput('there is no load case');
+      if (spec.cases && !spec.cases.every(({ weight }) => weight > 0)) throw badInput('the weight of a load case must be above 0');
+      actTogether(problem, spec.cases);
+      if (spec.worst && spec.cases) problem.worst();
       p.coarse_iterations = spec.continuation?.coarseIterations;
-      if (spec.from) goOn(api, p, spec.from);
+      if (spec.from) goOn(api, p, spec.cases ? fromEarlier(spec.from, spec.worst ? spec.cases.length : 1, conditions.some(({ type }) => type === 'body-force')) : spec.from);
     }
+    if (spec.mirrorEach) problem.mirror_each();
     return api.OptimizationJob.on_part(id, problem, p);
   } finally {
     p.free();
@@ -326,7 +245,8 @@ const BESIDES_WITH_STRESS = 8;
 
 export function createJobs({ api, memory, graphics, threads, mostThreads }: LoadedCore): (id: JobId, spec: JobSpec) => RunningJob | Promise<RunningJob> {
   let part: OpenPart | null = null;
-  let kept: OptimizationJob | null = null;
+  /** With the number of its load cases, null if it has none. */
+  let kept: { readonly job: OptimizationJob; readonly cases: number | null } | null = null;
   /** For `evaluate` and `deform`, with the level of the design evaluated last. Never beside `kept`. */
   let analysis: { readonly job: OptimizationJob; readonly loads: number; readonly isHalf: boolean; readonly onMesh: boolean; level: number | null } | null = null;
   /** For the last optimization, also when that goes on. Each one starts anew, as the best number depends on its size. */
@@ -490,7 +410,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         }
         const { mesh } = spec;
         onPart(api, { ...spec, material }, (problem) => {
-          actTogether(problem, spec.loads);
+          actTogether(problem, withoutWeight(spec.loads));
           found = listed(problem.symmetries(id));
           if (!mesh) return;
           onMesh(problem, mesh);
@@ -553,7 +473,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   };
 
   function release(): void {
-    kept?.free();
+    kept?.job.free();
     kept = null;
     analysis?.job.free();
     analysis = null;
@@ -668,7 +588,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     return { kind: 'differentiate', derivative: job.differentiate(number, Float64Array.from(weights), all, byDensity) };
   });
 
-  function optimization(job: OptimizationJob): RunningJob {
+  function optimization({ job, cases }: NonNullable<typeof kept>): RunningJob {
     const { set_threads } = api;
     if (choice) set_threads(choice.inUse);
     let done = false;
@@ -712,6 +632,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         if (choice) set_threads(choice.threads);
         const best = showKept(job);
         const density = copy(show());
+        const level = shownFrom(density);
+        const deformations = Array.from({ length: cases ?? 1 }, (_, load) => deformationOf(job, level, load));
         return {
           kind: 'optimize',
           ended: stopped ? 'stopped' : job.converged() ? 'converged' : 'max-iterations',
@@ -720,7 +642,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
           ...meshDensityOf(job),
           ...(best && { kept: best }),
           state: stateOf(job),
-          deformation: deformationOf(job, shownFrom(density)),
+          deformation: deformations[0] ?? 'not-carried',
+          ...(cases !== null && { deformations }),
         };
       },
       end(failed) {
@@ -759,8 +682,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       case 'optimize':
       case 'optimize-part':
         release(); // first, so that there is room for the next one
-        kept = spec.kind === 'optimize' ? createOptimization(api, id, spec) : createPartOptimization(api, id, spec);
-        if (graphics) kept.accelerate(graphics.set, graphics.solve);
+        kept = spec.kind === 'optimize' ? { job: createOptimization(api, id, spec), cases: null } : { job: createPartOptimization(api, id, spec), cases: spec.cases?.length ?? null };
+        if (graphics) kept.job.accelerate(graphics.set, graphics.solve);
         choice = newChoice();
         coarse = spec.kind === 'optimize-part' ? (spec.continuation?.coarseIterations ?? 0) : 0;
         return optimization(kept);
@@ -778,7 +701,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return differentiate(id, spec);
       case 'resume':
         if (!kept) throw badInput('there is no run to go on with');
-        kept.resume(id, spec.maxIterations);
+        kept.job.resume(id, spec.maxIterations);
         return optimization(kept);
       default: // from a page that knows more kinds
         throw badInput(`this core has no job “${(spec as JobSpec).kind}”`);

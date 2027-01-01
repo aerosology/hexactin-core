@@ -5,7 +5,7 @@ mod common;
 use common::{MATERIAL, SOLID, index, iterate, unloaded};
 use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::{CancelWord, Context, Job};
-use topo_core::opt::{Optimization, Solid, Stress};
+use topo_core::opt::{Optimization, Solid, State, Stress};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Block, Condition, Parameters, Problem, Zone};
 
@@ -270,6 +270,51 @@ fn units_threads_and_a_break_change_nothing() {
         assert!(off < 1e-4, "{unit} {force} {stop}: {off}");
         close(by, compliance * force * unit, 1e-4);
     }
+}
+
+/// Versions before 1.7.0 saved no derivatives.
+#[test]
+fn a_run_goes_on_without_the_last_derivatives() {
+    let (grid, problem, parameters) = bridge(2, 1.0, 1.0);
+    let start = |from| Optimization::on_grid(&grid, problem.clone(), parameters, from);
+    let mut job = start(None).unwrap();
+    iterate(&mut job, 40).unwrap();
+    let with_arrays = |count: usize| {
+        let mut state = job.state().clone();
+        state.asymptotes.truncate(count * state.design.len());
+        state
+    };
+    let end = |from| iterate(&mut start(Some(from)).unwrap(), 40).unwrap()[39].compliance;
+    close(end(with_arrays(4)), end(with_arrays(5)), 0.01);
+    assert!(start(Some(with_arrays(3))).is_err());
+
+    // Nor are they used when β increases, in iteration 15: before, it was another problem.
+    for (iterations, same) in [(13, false), (14, true)] {
+        let mut job = start(None).unwrap();
+        iterate(&mut job, iterations).unwrap();
+        let [without, with] = [4, 5].map(|count| {
+            let mut state = job.state().clone();
+            state.asymptotes.truncate(count * state.design.len());
+            let mut job = start(Some(state)).unwrap();
+            iterate(&mut job, 1).unwrap();
+            job.state().design.clone()
+        });
+        assert_eq!(without == with, same, "{iterations}");
+    }
+}
+
+/// A run with larger cubes first takes the derivatives along.
+#[test]
+fn the_last_derivatives_do_not_depend_on_the_mesh() {
+    let [coarse, fine] = [2, 4].map(|n| {
+        let (grid, problem, parameters) = bridge(n, 1.0, 1.0);
+        let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+        iterate(&mut job, 1).unwrap();
+        let State { design, asymptotes, .. } = job.state();
+        let last = &asymptotes[4 * design.len()..];
+        last.iter().map(|x| x.abs()).sum::<f64>() / design.len() as f64
+    });
+    close(coarse, fine, 0.1);
 }
 
 #[test]
