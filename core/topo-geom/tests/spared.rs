@@ -103,9 +103,9 @@ fn run(radius: f64, chosen: Vec<Turn>, coarse: Option<usize>) -> Result<Vec<Iter
         beta_max: 16.0,
         max_iterations: 16,
         tolerance: 1e-9,
-        most_compliance: None,
-        most_displacement: None,
-        most_stress: Some(60.0),
+        max_compliance: None,
+        max_displacement: None,
+        max_stress: Some(60.0),
         conservatism: None,
         bending_modes: false,
     };

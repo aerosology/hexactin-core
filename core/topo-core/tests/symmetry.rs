@@ -17,9 +17,9 @@ const PARAMETERS: Parameters = Parameters {
     beta_max: 8.0,
     max_iterations: 18,
     tolerance: 1e-9,
-    most_compliance: None,
-    most_displacement: None,
-    most_stress: None,
+    max_compliance: None,
+    max_displacement: None,
+    max_stress: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -288,7 +288,7 @@ fn a_quarter_of_a_mechanism_agrees_with_the_whole() {
         ],
     );
     let parameters = Parameters {
-        most_compliance: Some(0.3 * 1.6 * 1.6 / 5.0),
+        max_compliance: Some(0.3 * 1.6 * 1.6 / 5.0),
         ..PARAMETERS
     };
     compare(&grid, None, &problem, parameters, &[1, 2], [false; 3]);
@@ -351,7 +351,7 @@ fn a_half_agrees_with_the_whole_where_the_loads_are_reversed() {
     };
     let mechanism = base(&[input, output, spring(middle()), spring(end())]);
     let parameters = Parameters {
-        most_compliance: Some(0.5),
+        max_compliance: Some(0.5),
         ..PARAMETERS
     };
     compare(&grid, Some(&inside), &mechanism, parameters, &[1], [false, true, false]);

@@ -17,9 +17,9 @@ const PARAMETERS: Parameters = Parameters {
     beta_max: 128.0,
     max_iterations: 200,
     tolerance: 1e-9,
-    most_compliance: None,
-    most_displacement: None,
-    most_stress: Some(MOST),
+    max_compliance: None,
+    max_displacement: None,
+    max_stress: Some(MOST),
     conservatism: None,
     bending_modes: false,
 };
@@ -114,7 +114,7 @@ fn the_stress_comes_close_to_its_limit() {
             let spared = problem.spared.clone();
             let parameters = Parameters {
                 filter_radius: unit * PARAMETERS.filter_radius,
-                most_stress: Some(force * MOST),
+                max_stress: Some(force * MOST),
                 max_iterations,
                 ..PARAMETERS
             };
@@ -295,13 +295,13 @@ fn what_cannot_be_is_refused() {
     let says = |text: &str, words: &str| assert!(text.contains(words), "{text}");
     assert_eq!(refusal(&|_, _| ()), "");
     // Even the full part has more: it stays full.
-    assert_eq!(refusal(&|_, parameters| parameters.most_stress = Some(1e-3)), "");
+    assert_eq!(refusal(&|_, parameters| parameters.max_stress = Some(1e-3)), "");
     says(
-        &refusal(&|_, parameters| parameters.most_stress = Some(0.0)),
+        &refusal(&|_, parameters| parameters.max_stress = Some(0.0)),
         "limit of the stress",
     );
     says(
-        &refusal(&|_, parameters| parameters.most_displacement = Some(1.0)),
+        &refusal(&|_, parameters| parameters.max_displacement = Some(1.0)),
         "not both",
     );
     says(
@@ -312,7 +312,7 @@ fn what_cannot_be_is_refused() {
     says(&refusal(&|problem, _| problem.spared.truncate(3)), "spared nodes");
     let mechanism = |problem: &mut Problem, parameters: &mut Parameters| {
         problem.output = problem.load.clone();
-        parameters.most_compliance = Some(1.0);
+        parameters.max_compliance = Some(1.0);
     };
     says(&refusal(&mechanism), "a mechanism has to move");
 }

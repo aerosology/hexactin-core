@@ -1,7 +1,7 @@
 {
   "file": "../geometry/bracket.stl",
   "angle": 30,
-  "cell": 2.5,
+  "cellSize": 2.5,
   "material": {"young": 2000, "poisson": 0.3},
   "symmetry": ["y"],
   "conditions": [

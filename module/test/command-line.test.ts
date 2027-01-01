@@ -18,7 +18,7 @@ const bytesOf = (path: string) => new Uint8Array(readFileSync(path));
 
 type OnFaces<C> = C extends { readonly triangles: Uint32Array } ? Omit<C, 'triangles'> & { readonly faces: readonly number[] } : C;
 interface Job {
-  readonly cell: number;
+  readonly cellSize: number;
   readonly angle: number;
   readonly material: { readonly young: number; readonly poisson: number };
   readonly symmetry?: readonly Symmetry[];
@@ -55,7 +55,7 @@ async function run<K extends JobKind>(spec: JobSpec<K> & { readonly kind: K }): 
 const fixture = (name: string) => JSON.parse(readFileSync(pathOf(`fixtures/jobs/${name}.json`), 'utf8')) as Job;
 const symmetric = fixture('bracket-symmetric');
 /** Large cells, so that one thread is enough. */
-const coarse = (job: Job, cell: number): Job => ({ ...job, cell, parameters: { ...job.parameters, filterRadius: 1.5 * cell } });
+const coarse = (job: Job, cellSize: number): Job => ({ ...job, cellSize, parameters: { ...job.parameters, filterRadius: 1.5 * cellSize } });
 const jobs: readonly (readonly [string, Job])[] = [
   ['with a bolt, springs and zones', coarse(fixture('bracket'), 4)],
   ['with a symmetry', coarse(symmetric, 4)],
@@ -82,7 +82,7 @@ describe('a job', () => {
     const { surface, faces: { ofTriangle } } = await run({ kind: 'open-file', name: 'bracket.stl', bytes, angle: job.angle });
     const trianglesOf = (faces: readonly number[]) => Uint32Array.from([...ofTriangle.keys()].filter((t) => faces.includes(ofTriangle[t] ?? NaN)));
     const symmetry = job.symmetry ?? [];
-    const { grid } = await run({ kind: 'plan-grid', cellSize: job.cell, symmetry });
+    const { grid } = await run({ kind: 'plan-grid', cellSize: job.cellSize, symmetry });
     const conditions = job.conditions.map((c) => ('faces' in c ? (({ faces, ...rest }) => ({ ...rest, triangles: trianglesOf(faces) }))(c) : c)) as FaceCondition[];
     const { material, parameters } = job;
     const { density, deformation } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters });
@@ -103,8 +103,8 @@ describe('a job', () => {
     const weighs = conditions.some((c) => c.type === 'body-force');
     const on = (...types: FaceCondition['type'][]) => Uint32Array.from(conditions.flatMap((c) => ('triangles' in c && types.includes(c.type) ? [...c.triangles] : [])));
     const again = await run({
-      kind: 'recalculate', surface, grid, density, level: shownFrom(density), deviation: 0.025 * job.cell, held: on('fixed', 'spring', 'bolt'), loaded: on('force', ...(weighs ? ['solid' as const] : [])), moved: [],
-      ...(pockets.length && { pockets }), material, conditions, cellSize: job.cell,
+      kind: 'recalculate', surface, grid, density, level: shownFrom(density), deviation: 0.025 * job.cellSize, held: on('fixed', 'spring', 'bolt'), loaded: on('force', ...(weighs ? ['solid' as const] : [])), moved: [],
+      ...(pockets.length && { pockets }), material, conditions, cellSize: job.cellSize,
     });
     const alongSurface = await run({ kind: 'save-mesh', format: 'vtu', mesh: again.mesh.cells, stress: again.mesh.stress, displacement: again.mesh.displacement });
     expect(Buffer.compare(alongSurface.bytes, bytesOf(recalculated))).toBe(0);

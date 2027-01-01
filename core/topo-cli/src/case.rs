@@ -274,7 +274,7 @@ impl Case {
             Some("tetrahedron") => (3, Some(CellKind::Tetrahedron)),
             other => return Err(format!("cells of the kind {other:?} cannot be computed this way").into()),
         };
-        let most_compliance = match (json["use_oc"].as_bool(), json["opt_compliance"].as_bool()) {
+        let max_compliance = match (json["use_oc"].as_bool(), json["opt_compliance"].as_bool()) {
             (Some(true), Some(true)) => None,
             (Some(false), Some(false)) if !free => Some(number("compliance_bound")?),
             _ => return Err("this goal cannot be computed with this method".into()),
@@ -295,9 +295,9 @@ impl Case {
             max_iterations: history.len(),
             // The references never stop early.
             tolerance: 1e-12,
-            most_compliance,
-            most_displacement: None,
-            most_stress: None,
+            max_compliance,
+            max_displacement: None,
+            max_stress: None,
             conservatism: json["conservatism"].as_f64(),
             bending_modes: json["bendingModes"].as_bool().unwrap_or(false),
         };

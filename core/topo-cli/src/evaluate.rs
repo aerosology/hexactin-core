@@ -297,7 +297,7 @@ mod tests {
     /// A solid bar pulled along x, with its lengths times `scale`.
     fn bar(file: &str, cell: Option<f64>, scale: f64) -> Value {
         json!({
-            "file": file, "angle": 30, "cell": cell.map(|c| c * scale),
+            "file": file, "angle": 30, "cellSize": cell.map(|c| c * scale),
             "material": {"young": YOUNG / scale / scale, "poisson": 0},
             "conditions": [
                 {"type": "fixed", "faces": [0], "components": [true, true, true]},
@@ -381,7 +381,7 @@ mod tests {
         let file = with(|cx| mesh_file(false, &mesh(&source, 4.0, 30.0, false, cx).unwrap(), cx).unwrap());
         std::fs::write(folder.0.join("bar.msh"), file).unwrap();
         let mut job = bar("bar.msh", None, 1.0);
-        job.as_object_mut().unwrap().remove("cell");
+        job.as_object_mut().unwrap().remove("cellSize");
         let faces = with(|cx| crate::part::faces(&folder.0.join("bar.msh"), 30.0, cx)).unwrap();
         // The order of the faces of a mesh is its own.
         let at = |x: &str| {

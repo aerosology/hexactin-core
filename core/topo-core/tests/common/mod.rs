@@ -22,9 +22,9 @@ pub const SOLID: Parameters = Parameters {
     beta_max: 128.0,
     max_iterations: 20,
     tolerance: 1e-9,
-    most_compliance: None,
-    most_displacement: None,
-    most_stress: None,
+    max_compliance: None,
+    max_displacement: None,
+    max_stress: None,
     conservatism: None,
     bending_modes: false,
 };

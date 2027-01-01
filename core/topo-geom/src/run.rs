@@ -178,7 +178,7 @@ fn spare(
     parameters: &Parameters,
     cx: &Context<'_>,
 ) -> Result<(), JobError> {
-    if parameters.most_stress.is_some() {
+    if parameters.max_stress.is_some() {
         let held = Held::new(surface, conditions, cx)?;
         let reach = parameters.filter_radius;
         problem.spared = match volume {

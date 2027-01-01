@@ -55,6 +55,10 @@ cd core && cargo run --release -p topo-cli -- optimize ../fixtures/jobs/bracket.
 
 ## Versions
 
+From version 1.0 on, a job file or a web page that works with one version 1.x also works with every later one; a change that breaks this requires
+version 2.0. What this covers in detail is described for [job files and the command line](docs/command-line.md#versions) and for the
+[messages between page and core](interface/README.md#versions). The Rust crates are not covered: their functions can change in every version.
+
 `package.json`, `core/Cargo.toml` and the tag `v<version>` have the same version number. The module states it in its first message, together with
 the address of this source code.
 

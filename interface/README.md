@@ -14,7 +14,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/0.22.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.0.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -119,7 +119,20 @@ Transfer from the core to the page, measured in Chromium with 4 processors:
 
 ## Versions
 
-`INTERFACE` is increased with every change that the other side would not understand: a message or field that is renamed, removed, newly required
-or changed in meaning. Additions that can be ignored do not increase it, nor do new kinds of jobs or
-conditions: a page that uses one needs a core of the version that introduced it. The core states its number in `ready`, and the client refuses a different
-one with an error message. The version of the core is independent of this number.
+`INTERFACE` is the number of the interface. The core states it in `ready`, and the client refuses a different one with an error message. It is
+not the version of the core, but stays the same in all versions 1.x: **a page that works with one version 1.x of the core also works
+with every later one.** A change that the other side would not understand requires version 2.0 of the core and a new number: a message or field
+that is renamed, removed, newly required or changed in meaning, or a different effect of leaving a field out.
+
+| Subject | Rule within 1.x |
+|---|---|
+| New jobs, conditions and optional fields | Can be added in any version. An older core refuses jobs and conditions it does not know, but ignores unknown fields, so a page that uses an addition has to check `capabilities.version`. |
+| New fields in results | Can be added; a page ignores those it does not know. |
+| New values, for example a file format in `open-file` or a code in `Issue` | A page has to expect them and treat an unknown code as a failure. In other places they only occur if the page uses something new. |
+| `DesignState` | A state from an earlier version is accepted as `from` with the same job, including its grid or mesh. `plan-grid` and `fit-mesh` can return different ones in a later version, so a page that stores a state has to store them as well. |
+| Numbers of triangles and faces | Can change for the same file. A page that stores them has to check them, for example by the area and center of the faces. |
+| Loading | `worker.js` stays the entry, and no further [HTTP headers](#http-headers) become necessary. The names of the other files can change. |
+| Computed values | Can change when an error is corrected or a method improved, but not their meaning or unit. Results are only identical bit for bit within one version. |
+| Input that contradicts its description | Can be refused later even if it is accepted today. |
+
+Not covered are the text of messages and everything marked as being for tests, such as `faultAt` and `software-too`.

@@ -99,7 +99,7 @@ impl Optimization {
             .apply(cx.pool, design));
         };
         // What is computed may use its share of the limit.
-        let most = mechanism.most_compliance / self.copies;
+        let most = mechanism.max_compliance / self.copies;
         // The update makes its goal small.
         scale(movement_change, -1.0);
         scale(compliance_change, 1.0 / most);

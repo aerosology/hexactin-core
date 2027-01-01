@@ -5,21 +5,12 @@ can be dropped if it does not prove itself. What the program can do today is lis
 
 Each item links to an issue with the details. Comments and ideas are welcome there; see also [Contributing](CONTRIBUTING.md).
 
-## Now: version 1.0
-
-- **Stable formats** ([#51](https://github.com/aerosology/hexactine-core/issues/51)): job files and the messages between page and core that work with
-  1.0 also work with every later 1.x version.
-
-## Later
-
-Not part of version 1.0.
-
-### Command line
+## Command line
 
 - **Finished programs to download** ([#65](https://github.com/aerosology/hexactine-core/issues/65)): the command line for Windows, macOS and
   Linux, so that nobody has to build it from the source code.
 
-### 3D printing
+## 3D printing
 
 Today the core assumes solid material with the same properties in all directions. Parts from filament printers (FDM) differ from this in
 two ways: they are weaker between the layers, and inside they are usually filled only in part.

@@ -77,7 +77,7 @@ impl Lightest {
         started: bool,
     ) -> Result<Option<Self>, JobError> {
         let bad = |why: &str| Err(JobError::BadInput(why.into()));
-        let limit = match (parameters.most_displacement, parameters.most_stress) {
+        let limit = match (parameters.max_displacement, parameters.max_stress) {
             (None, None) => return Ok(None),
             (Some(most), None) => Limit::Displacement(most),
             (None, Some(most)) => Limit::Stress(most),
@@ -369,15 +369,15 @@ mod tests {
             beta_max: 128.0,
             max_iterations: 10,
             tolerance: 1e-5,
-            most_compliance: None,
-            most_displacement: Some(1.0),
-            most_stress: None,
+            max_compliance: None,
+            max_displacement: Some(1.0),
+            max_stress: None,
             conservatism: None,
             bending_modes: false,
         };
         let stressed = Parameters {
-            most_displacement: None,
-            most_stress: Some(1.0),
+            max_displacement: None,
+            max_stress: Some(1.0),
             ..parameters
         };
         // A quarter of some cells, and nothing of the last one, is missing.
@@ -409,7 +409,7 @@ mod tests {
         let at = |job: &mut Optimization, step: f64| {
             job.state.design = start.iter().zip(&direction).map(|(x, d)| x + step * d).collect();
             let (found, change) = job.analyze(&cx, 4.0).unwrap().largest.unwrap();
-            if job.parameters.most_stress.is_some() {
+            if job.parameters.max_stress.is_some() {
                 assert!(found.steady < found.value);
                 return (found.steady.ln(), change);
             }
@@ -426,7 +426,7 @@ mod tests {
             let slope: f64 = at(&mut job, 0.0).1.iter().zip(&direction).map(|(a, b)| a * b).sum();
             let difference = (at(&mut job, 5e-4).0 - at(&mut job, -5e-4).0) / 1e-3;
             // The solver is less exact for the stress.
-            let close = job.parameters.most_stress.map_or(1e-5, |_| 2e-5);
+            let close = job.parameters.max_stress.map_or(1e-5, |_| 2e-5);
             assert!((slope / difference - 1.0).abs() < close, "{slope} {difference}");
         }
     }

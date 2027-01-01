@@ -35,9 +35,9 @@ const PARAMETERS: Parameters = Parameters {
     beta_max: 4.0,
     max_iterations: 24,
     tolerance: 1e-5,
-    most_compliance: None,
-    most_displacement: None,
-    most_stress: None,
+    max_compliance: None,
+    max_displacement: None,
+    max_stress: None,
     conservatism: None,
     bending_modes: false,
 };
@@ -284,7 +284,7 @@ fn a_saved_design_goes_on_where_it_was() {
                 },
             ],
             parameters: Parameters {
-                most_compliance: Some(1000.0),
+                max_compliance: Some(1000.0),
                 max_iterations: 12,
                 ..PARAMETERS
             },
@@ -301,7 +301,7 @@ fn a_saved_design_goes_on_where_it_was() {
     let light = || Case {
         parameters: Parameters {
             volume_fraction: 1.0,
-            most_displacement: Some(3.0),
+            max_displacement: Some(3.0),
             beta_interval: 3,
             beta_max: 8.0,
             max_iterations: 12,

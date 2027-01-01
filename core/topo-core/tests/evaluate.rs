@@ -397,7 +397,7 @@ fn what_cannot_be_evaluated_is_refused() {
     mechanism.output = loads(&end(&grid, 0.0), ASIDE);
     mechanism.springs = vec![1.0; 135];
     let parameters = Parameters {
-        most_compliance: Some(100.0),
+        max_compliance: Some(100.0),
         ..PARAMETERS
     };
     assert!(refusal(&mut start(&grid, mechanism, parameters), vec![0.5; 16], 1.0).contains("mechanism"));

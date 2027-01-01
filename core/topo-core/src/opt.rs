@@ -52,12 +52,12 @@ pub struct State {
     /// Which [contacts](Problem::contacts) hold in the next iteration; empty without any, and until the first steps
     /// have found it. A run that goes on without it finds it anew. With several loads one after another.
     pub contact: Vec<bool>,
-    /// What the update of a [mechanism](Problem::output), with a [limited displacement](Parameters::most_displacement) or
+    /// What the update of a [mechanism](Problem::output), with a [limited displacement](Parameters::max_displacement) or
     /// with a [body force](Problem::body_force) keeps, four values per cell: the design before, the one before that, and
     /// the lower and upper asymptotes. Empty otherwise, and before the first iteration.
     pub asymptotes: Vec<f64>,
-    /// With a [limited displacement](Parameters::most_displacement) how many times as far as the design the finished part
-    /// moves, with a [limited stress](Parameters::most_stress) how many times the mean stress of the design its highest one
+    /// With a [limited displacement](Parameters::max_displacement) how many times as far as the design the finished part
+    /// moves, with a [limited stress](Parameters::max_stress) how many times the mean stress of the design its highest one
     /// is, see [`Optimization::follow_finished`]. 1 otherwise, and at the start.
     pub finished: f64,
 }
@@ -72,10 +72,10 @@ pub struct Iteration {
     pub compliance: f64,
     /// Movement of the [output](Problem::output) of a mechanism.
     pub output: Option<f64>,
-    /// How far the place moves that moves farthest, where this is [limited](Parameters::most_displacement). From β = 8 on
+    /// How far the place moves that moves farthest, where this is [limited](Parameters::max_displacement). From β = 8 on
     /// in the finished part; `None` where that does not carry the load.
     pub displacement: Option<f64>,
-    /// The highest stress, where this is [limited](Parameters::most_stress) and not [spared](Problem::spared). As for the
+    /// The highest stress, where this is [limited](Parameters::max_stress) and not [spared](Problem::spared). As for the
     /// displacement.
     pub stress: Option<f64>,
     pub volume: f64,
@@ -88,7 +88,7 @@ pub struct Iteration {
 /// If more rounds than this are needed, the contact does not settle.
 const MOST_ROUNDS: usize = 20;
 
-/// From this β on a [limited displacement](Parameters::most_displacement) is that of the finished part. At its walls the
+/// From this β on a [limited displacement](Parameters::max_displacement) is that of the finished part. At its walls the
 /// density of a design is in between, which makes it softer: the more, the larger the cells. Before, there is no part yet.
 const FORMED: f64 = 8.0;
 
@@ -202,7 +202,7 @@ pub struct Optimization {
 /// A mechanism, with the start vectors of its own equations.
 struct Movement {
     output: Vec<f64>,
-    most_compliance: f64,
+    max_compliance: f64,
     /// The displacement if the output were the load.
     adjoint: Vec<f64>,
     filtered: Vec<f64>,
@@ -370,7 +370,7 @@ impl Optimization {
                 *zone = Zone::Void;
             }
         }
-        if parameters.most_stress.is_some() {
+        if parameters.max_stress.is_some() {
             spare_slivers(&mut problem, grid, inside)?;
         }
         problem.check(grid.cell_count(), grid.node_count())?;
@@ -441,7 +441,7 @@ impl Optimization {
             rounds: 0,
         });
         let nodes = on.nodes();
-        let mechanism = match (output.is_empty(), parameters.most_compliance) {
+        let mechanism = match (output.is_empty(), parameters.max_compliance) {
             (true, None) => None,
             (true, Some(_)) => {
                 return Err(JobError::BadInput(
@@ -449,9 +449,9 @@ impl Optimization {
                 ));
             }
             (false, None) => return Err(JobError::BadInput("a mechanism needs a limit of its compliance".into())),
-            (false, Some(most_compliance)) => Some(Movement {
+            (false, Some(max_compliance)) => Some(Movement {
                 output,
-                most_compliance,
+                max_compliance,
                 adjoint: try_vec(0.0, 3 * nodes)?,
                 filtered: try_vec(0.0, nodes)?,
             }),
@@ -1021,7 +1021,7 @@ fn check_saved(
     problem: &Problem,
     parameters: &Parameters,
 ) -> Result<(), JobError> {
-    let limited = parameters.most_displacement.is_some() || parameters.most_stress.is_some();
+    let limited = parameters.max_displacement.is_some() || parameters.max_stress.is_some();
     let contacts = problem.contacts.len() * (problem.load.len() / (3 * nodes));
     // By the method of moving asymptotes after its first iteration
     let kept = |iterations| {
@@ -1150,8 +1150,8 @@ impl Job for Optimization {
             number,
             compliance: self.copies * analysis.compliances[0].0,
             output: analysis.movement.map(|(output, _)| self.copies * output),
-            displacement: has.filter(|_| self.parameters.most_displacement.is_some()),
-            stress: has.filter(|_| self.parameters.most_stress.is_some()),
+            displacement: has.filter(|_| self.parameters.max_displacement.is_some()),
+            stress: has.filter(|_| self.parameters.max_stress.is_some()),
             volume: analysis.volume,
             change,
             beta,
@@ -1182,9 +1182,9 @@ mod tests {
         beta_max: 128.0,
         max_iterations: 10,
         tolerance: 1e-5,
-        most_compliance: None,
-        most_displacement: None,
-        most_stress: None,
+        max_compliance: None,
+        max_displacement: None,
+        max_stress: None,
         conservatism: None,
         bending_modes: false,
     };
@@ -1224,7 +1224,7 @@ mod tests {
 
         let mut mechanism = problem.clone();
         mechanism.output = problem.load.clone();
-        let refusal = |iterations, asymptotes: &[f64], most_compliance| {
+        let refusal = |iterations, asymptotes: &[f64], max_compliance| {
             let from = State {
                 design: vec![0.5],
                 iterations,
@@ -1234,7 +1234,7 @@ mod tests {
                 finished: 1.0,
             };
             let parameters = Parameters {
-                most_compliance,
+                max_compliance,
                 ..PARAMETERS
             };
             Optimization::on_grid(&grid, mechanism.clone(), parameters, Some(from))
@@ -1323,7 +1323,7 @@ mod tests {
         problem.body_force = body_force;
         let parameters = Parameters {
             penalty,
-            most_compliance: Some(1.0),
+            max_compliance: Some(1.0),
             ..PARAMETERS
         };
         // The edge at the top in the middle, along x and y
@@ -1350,7 +1350,7 @@ mod tests {
                 },
             ];
             let parameters = Parameters {
-                most_compliance: None,
+                max_compliance: None,
                 conservatism: Some(0.6),
                 ..parameters
             };

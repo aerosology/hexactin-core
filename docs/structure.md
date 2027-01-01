@@ -9,7 +9,7 @@ still right is for whoever changes the file and for the review.
 
 | To change | Start at |
 |---|---|
-| a message or a kind of job | `interface/protocol.ts`; `module/src/jobs.ts` has one case per kind; its struct in `core/topo-wasm/src/`; `INTERFACE` |
+| a message or a kind of job | `interface/protocol.ts`; `module/src/jobs.ts` has one case per kind; its struct in `core/topo-wasm/src/`; `INTERFACE` only with version 2.0 |
 | a parameter of an optimization | `Parameters` in `core/topo-core/src/problem.rs`; `core/topo-wasm/src/optimize.rs`; `OptimizeParameters` in `interface/protocol.ts` and `parametersOf` in `module/src/jobs.ts`; for the command line `core/topo-cli/src/part.rs` |
 | the loop of an optimization, or its goal | `core/topo-core/src/opt.rs` and the files in `opt/` |
 | the solver for grids of cubes | `core/topo-core/src/grid.rs`; its preconditioner `core/topo-core/src/grid/multigrid.rs` |

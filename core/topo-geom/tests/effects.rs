@@ -113,9 +113,9 @@ impl Case {
             beta_max: 8.0,
             max_iterations: self.iterations,
             tolerance: 1e-9,
-            most_compliance: None,
-            most_displacement: None,
-            most_stress: None,
+            max_compliance: None,
+            max_displacement: None,
+            max_stress: None,
             conservatism: None,
             bending_modes: false,
         };
