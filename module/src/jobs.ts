@@ -2,7 +2,7 @@ import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
 import {
-  shownFrom, SYMMETRIES, type Block, type DesignState, type EvaluatedStress, type FaceCondition, type FindSymmetryResult, type FreeMesh, type GridSpec, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  shownFrom, SYMMETRIES, type Block, type EvaluatedStress, type FaceCondition, type FindSymmetryResult, type FreeMesh, type GridSpec, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
   type FitMeshResult, type OptimizeParameters, type OptimizePartSpec, type OptimizeResult, type OptimizeSpec, type Surface, type Symmetry, type Vec3,
 } from '../../interface/protocol';
 import type { LoadCase } from '../../interface/cases';
@@ -12,6 +12,7 @@ import { upToPockets } from './pockets';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
 import { isStep, loadKernel, readStep } from './step-file';
+import { goOn, lastIteration, showKept, stateOf } from './run-state';
 import type { Graphics } from './graphics';
 import { ThreadChoice } from './thread-choice';
 
@@ -71,12 +72,9 @@ function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Ap
   p.conservatism = parameters.conservatism;
   p.bending_modes = parameters.bendingModes ?? false;
   p.solver_tolerance = parameters.solverTolerance;
+  p.keeps_best = parameters.keepsBest ?? false;
   return p;
 }
-
-const goOn = (p: InstanceType<Api['OptimizationParameters']>, { design, iterations, beta, contact, asymptotes, finished }: DesignState): void => {
-  p.go_on_from(design, iterations, beta, contact, asymptotes, finished);
-};
 
 const ON_GRID: readonly string[] = ['fixed', 'load', 'spring', 'output', 'solid', 'void'];
 const ON_PART: readonly string[] = ['fixed', 'force', 'output', 'spring', 'bolt', 'solid', 'void', 'body-force'];
@@ -112,7 +110,7 @@ const createOptimization = (api: Api, id: JobId, spec: OptimizeSpec): Optimizati
   const p = parametersOf(api, parameters);
   try {
     if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
-    if (from) goOn(p, from);
+    if (from) goOn(api, p, from);
     return new api.OptimizationJob(id, problem, p);
   } finally {
     p.free();
@@ -204,7 +202,7 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
       actTogether(problem, spec.cases);
       if (spec.worst && spec.cases) problem.worst();
       p.coarse_iterations = spec.continuation?.coarseIterations;
-      if (spec.from) goOn(p, spec.cases ? fromEarlier(spec.from, spec.worst ? spec.cases.length : 1, conditions.some(({ type }) => type === 'body-force')) : spec.from);
+      if (spec.from) goOn(api, p, spec.cases ? fromEarlier(spec.from, spec.worst ? spec.cases.length : 1, conditions.some(({ type }) => type === 'body-force')) : spec.from);
     }
     if (spec.mirrorEach) problem.mirror_each();
     return api.OptimizationJob.on_part(id, problem, p);
@@ -212,14 +210,6 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
     p.free();
     problem.free();
   }
-}
-
-function lastIteration(job: OptimizationJob): Iteration | null {
-  const last = job.last();
-  if (!last) return null;
-  const { number, compliance, output, displacement, stress, volume, change, beta, solver_iterations: solverIterations } = last;
-  last.free();
-  return { number, compliance, ...(output !== undefined && { output }), ...(displacement !== undefined && { displacement }), ...(stress !== undefined && { stress }), volume, change, beta, solverIterations };
 }
 
 /** Left out when memory runs out: the design must not be lost for it. */
@@ -640,6 +630,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       },
       result(stopped) {
         if (choice) set_threads(choice.threads);
+        const best = showKept(job);
         const density = copy(show());
         const level = shownFrom(density);
         const deformations = Array.from({ length: cases ?? 1 }, (_, load) => deformationOf(job, level, load));
@@ -649,7 +640,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
           iterations: takeFresh(),
           density,
           ...meshDensityOf(job),
-          state: { design: job.design(), iterations: job.iterations(), beta: job.beta(), contact: job.contact(), asymptotes: job.asymptotes(), finished: job.finished() },
+          ...(best && { kept: best }),
+          state: stateOf(job),
           deformation: deformations[0] ?? 'not-carried',
           ...(cases !== null && { deformations }),
         };

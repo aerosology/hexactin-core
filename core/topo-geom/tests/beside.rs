@@ -160,6 +160,8 @@ fn effects(part: Part, cell: f64, conditions: Vec<FaceCondition>) -> Result<(f64
         let start = Start {
             parameters,
             from: None,
+            keeps_best: false,
+            kept: None,
             coarse: None,
             for_evaluation: true,
         };

@@ -220,6 +220,8 @@ pub fn faces(path: &Path, angle: f64, cx: &Context<'_>) -> Result<String> {
 pub struct Outcome {
     pub part: Computed,
     pub run: Box<Run>,
+    /// As from `Optimization::show_kept`
+    pub kept: Option<Iteration>,
 }
 
 /// What was computed, for an evaluation.
@@ -301,6 +303,7 @@ pub fn optimize(
         conservatism,
         bending_modes,
         solver_tolerance,
+        keeps_best,
     } = file.parameters;
     let start = Start {
         parameters: Parameters {
@@ -321,6 +324,8 @@ pub fn optimize(
             solver_tolerance,
         },
         from: None,
+        keeps_best,
+        kept: None,
         coarse,
         for_evaluation: false,
     };
@@ -374,6 +379,7 @@ pub fn optimize(
             break;
         }
     }
+    let kept = run.job_mut().show_kept();
     let mut density = vec![0.0; grid.node_count()];
     run.read(
         run.job().physical().as_chunks::<1>().0,
@@ -395,6 +401,7 @@ pub fn optimize(
             level,
         },
         run,
+        kept,
     })
 }
 
@@ -478,6 +485,45 @@ mod tests {
         // 40 % of the bracket, at most a cell more around it
         assert!(volume > 0.3 * 227_496.46 && volume < 0.7 * 227_496.46, "{volume}");
         assert_eq!(run(1), (checksum, file, iterations));
+    }
+
+    /// On a mesh, with bolts
+    #[test]
+    fn the_best_design_is_the_result() {
+        let text = std::fs::read(fixture("jobs/bracket-mesh.json")).unwrap();
+        let mut job: serde_json::Value = serde_json::from_slice(&text).unwrap();
+        job["file"] = fixture("../core/topo-geom/tests/files/bracket.msh")
+            .to_str()
+            .unwrap()
+            .into();
+        for (name, value) in [("volumeFraction", 1.0), ("maxDisplacement", 0.4)] {
+            job["parameters"][name] = value.into();
+        }
+        job["parameters"]["betaInterval"] = 2.into();
+        job["parameters"]["maxIterations"] = 13.into();
+        job["parameters"]["keepsBest"] = true.into();
+        let path = std::env::temp_dir().join(format!("topo-{}-best.json", std::process::id()));
+        std::fs::write(&path, job.to_string()).unwrap();
+        let mut rows = vec![];
+        with(4, |cx| {
+            let out = optimize(&path, cx, None, |i| rows.push(*i));
+            std::fs::remove_file(&path).unwrap();
+            let Outcome { part, mut run, kept } = out.unwrap();
+            let kept = kept.unwrap();
+            assert!(
+                kept.number == 12 && kept == rows[11] && kept.volume < rows[12].volume,
+                "{kept:?}"
+            );
+            let solid = run.job_mut().solid(cx, part.level, 0).unwrap().unwrap();
+            let moved = solid.displacement.chunks(3).zip(&solid.density);
+            let moved = moved.filter(|(_, density)| **density >= part.level);
+            let moves = moved.map(|(u, _)| u.iter().map(|x| x * x).sum::<f64>().sqrt());
+            let far = moves.fold(0.0, f64::max);
+            assert!(
+                far <= 0.4 && (far / kept.displacement.unwrap() - 1.0).abs() < 1e-5,
+                "{far} {kept:?}"
+            );
+        });
     }
 
     /// Job files name faces by these numbers, so they are part of the format.

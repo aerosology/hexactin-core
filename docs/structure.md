@@ -53,6 +53,7 @@ The core for the browser.
 | `host.ts` | `serveEngine` connects the engine to its worker. |
 | `engine.ts` | `createEngine`: one job at a time, in steps. |
 | `jobs.ts` | `createJobs`: one case per kind of job, from message to WebAssembly and back. |
+| `run-state.ts` | What a run reports and goes on from: `lastIteration`, `stateOf`, `goOn`. |
 | `opened-part.ts` | For `jobs.ts` the faces, holes, mesh and report of an opened part, as the messages have them. |
 | `core-load.ts` | `loadThreaded`, `loadSingle`, `defaultThreads`. |
 | `pool-worker.ts` | A thread of the pool. |
@@ -144,6 +145,7 @@ The computations.
 | `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms, of the lightest part, for the worst load case and with a body force. |
 | `opt/multipliers.rs` | `Balance`: how much each of several goals counts, so that the highest becomes as low as possible; `Place` of a density between its asymptotes. |
 | `opt/contact.rs` | Finds which contacts hold. |
+| `opt/kept.rs` | `Kept`: the best design of a run with such a limit. |
 | `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement or stress. |
 | `opt/directions.rs` | `Directions`: forces of uncertain direction, on a share each with what it becomes beyond the planes. |
 | `opt/update.rs` | One update of the design, by the criteria or the asymptotes. |

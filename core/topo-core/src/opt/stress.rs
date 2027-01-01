@@ -55,20 +55,20 @@ impl Counted {
         Ok(on.stress_mean(cx, &self.weights, u, pull, change)?.unwrap_or(none))
     }
 
-    /// The highest one in a finished part. Nodes with a load count as solid.
+    /// The highest one in a finished part, which is solid from `level` on. Nodes with a load count as solid.
     pub fn highest(
         &self,
         cx: &Context<'_>,
         on: &dyn Discretization,
         loaded: &[bool],
         finished: &Carried,
+        level: f64,
     ) -> Result<f64, JobError> {
         let Carried {
             density, displacement, ..
         } = finished;
         let mut stress = try_vec(0.0, density.len())?;
         on.von_mises(cx, displacement, &mut stress)?;
-        let level = shown_from(density);
         let there = |node: &usize| !self.spared[*node] && (loaded[*node] || density[*node] >= level);
         Ok(largest((0..stress.len()).filter(there).map(|node| stress[node])))
     }
@@ -151,7 +151,7 @@ impl Optimization {
         if !self.has_material(&of.counted, &part, level, number)? {
             return Ok(None);
         }
-        of.counted.highest(cx, &*self.on, &of.loaded, &part).map(Some)
+        of.counted.highest(cx, &*self.on, &of.loaded, &part, level).map(Some)
     }
 
     /// Whether material of the design carries the load. What is solid under the loads only because they have to act on something may be

@@ -178,6 +178,13 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     go_on_from(design: Float64Array, iterations: number, beta: number, contact?: Uint8Array, asymptotes?: Float64Array, finished?: number) {
       this.from = { design, iterations, beta, contact, asymptotes, finished };
     }
+    keeps_best = false;
+    /** The number of its iteration */
+    kept: number | undefined;
+    keep(iteration: OptimizationIteration, density: Float64Array, contact?: Uint8Array) {
+      given.push(['kept', iteration.number, iteration.displacement, density, contact]);
+      this.kept = iteration.number;
+    }
   }
 
   class OptimizationIteration extends Tracked {
@@ -185,11 +192,17 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     readonly volume = 0.5;
     readonly change: number;
     readonly solver_iterations = 10;
-    constructor(readonly number: number, readonly beta: number, tolerance: number, readonly output: number | undefined, readonly displacement: number | undefined, readonly stress: number | undefined) {
+    constructor(readonly number = 0, readonly beta = 0, tolerance = 0, readonly output?: number, readonly displacement?: number, readonly stress?: number) {
       super();
       this.compliance = 1 + 1 / number;
       this.change = number >= 1000 ? tolerance / 2 : 1;
     }
+  }
+
+  class KeptDesign extends Tracked {
+    constructor(private readonly of: () => OptimizationIteration, readonly density: Float64Array, readonly contact: Uint8Array) { super(); }
+    /** Each time a new one, as the real one */
+    get iteration() { return this.of(); }
   }
 
   class SolidPart extends Tracked {
@@ -230,6 +243,10 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     private readonly light: boolean;
     private readonly safe: boolean;
     private readonly softer: number;
+    /** The best design is that of the second iteration. */
+    private best: number | undefined;
+    private showsBest = false;
+    private readonly keeps: boolean;
     private solve: () => void = () => undefined;
     static on_part(id: number, problem: PartProblem, p: OptimizationParameters) {
       problem.take();
@@ -255,6 +272,8 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       this.light = p.max_displacement !== undefined;
       this.safe = p.max_stress !== undefined;
       this.softer = finished ?? (this.light || this.safe ? 0.8 : 1);
+      this.keeps = p.keeps_best;
+      this.best = p.kept;
       this.values = design?.slice() ?? new Float64Array(problem.cells).fill(p.volume_fraction);
       this.done = iterations;
       this.b = beta;
@@ -277,10 +296,12 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
         this.before--;
         return false;
       }
+      this.showsBest = false;
       if (this.done >= this.limit) return true;
       compute(this.id);
       this.solve();
       this.done++;
+      if (this.keeps && this.done === 2) this.best = 2;
       this.own = true;
       this.memory = Math.sin(1 + this.memory + this.done);
       this.values = this.values.map((x, i) => Math.abs(Math.cos(x + this.memory * i)));
@@ -350,16 +371,30 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     }
     last() {
       this.use();
-      return this.own ? new OptimizationIteration(this.done, this.b, this.tolerance, this.mechanism ? this.done / 10 : undefined, this.light ? 1 / this.done : undefined, this.safe ? 1 / this.done : undefined) : undefined;
+      return this.own ? this.iteration(this.done) : undefined;
     }
+    private iteration(number: number) {
+      return new OptimizationIteration(number, this.b, this.tolerance, this.mechanism ? number / 10 : undefined, this.light ? 1 / number : undefined, this.safe ? 1 / number : undefined);
+    }
+    kept() {
+      this.running();
+      const best = this.best;
+      return best === undefined ? undefined : new KeptDesign(() => this.iteration(best), new Float64Array(this.count).fill(best), this.holds.slice());
+    }
+    show_kept() {
+      this.running();
+      this.showsBest = this.best !== undefined && this.best !== this.done;
+      return this.showsBest ? this.iteration(this.best ?? 0) : undefined;
+    }
+    private get showing() { return this.showsBest ? (this.best ?? 0) : this.done; }
     converged() { this.running(); return this.done >= 1000; }
-    /** Every node shows the number of iterations done. */
+    /** Every node shows the number of the iteration. */
     show_density() {
       this.running();
-      this.shown().fill(this.done);
+      this.shown().fill(this.showing);
       return this.at;
     }
-    mesh_density() { this.running(); if (noRoom) throw error('out-of-memory', 'not enough memory'); return this.withMesh ? new Float32Array(4).fill(this.done) : undefined; }
+    mesh_density() { this.running(); if (noRoom) throw error('out-of-memory', 'not enough memory'); return this.withMesh ? new Float32Array(4).fill(this.showing) : undefined; }
     nodes() { this.running(); return this.count; }
     /** Nothing carries the load in the first iteration. */
     solid(level: number, load: number) {
@@ -368,7 +403,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       this.solve();
       if (noRoom) throw error('out-of-memory', 'not enough memory');
       if (unsolved) throw error('not-converged', 'no convergence within 1000 iterations');
-      return this.done > 1 ? new SolidPart(new Float32Array(this.count).fill(this.done), new Float32Array(3 * this.count).fill(-level - load), this.mechanism ? this.done / 20 : undefined, this.effects) : undefined;
+      return this.done > 1 ? new SolidPart(new Float32Array(this.count).fill(this.showing), new Float32Array(3 * this.count).fill(-level - load), this.mechanism ? this.done / 20 : undefined, this.effects) : undefined;
     }
     design() { this.running(); return this.values.slice(); }
     iterations() { this.running(); return this.done; }
@@ -490,7 +525,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
   }
 
   const replaced = {
-    GridProblem, PartProblem, OptimizationParameters, OptimizationJob, OpenFileJob,
+    GridProblem, PartProblem, OptimizationParameters, OptimizationIteration, OptimizationJob, OpenFileJob,
     version: () => 'stand-in',
     set_threads: (threads: number) => given.push(['threads', threads]),
     last_panic: () => 'trapped on purpose',

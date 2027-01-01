@@ -41,7 +41,7 @@ fn acting(part: &Computed, load: usize) -> Vec<usize> {
 
 /// On the cells of the run, for the load case with this number, from 0; without load cases it is 0.
 pub fn evaluate(out: &mut Outcome, load: usize, cx: &Context<'_>) -> Result<Values> {
-    let Outcome { part, run } = out;
+    let Outcome { part, run, .. } = out;
     let Some(solid) = run.job_mut().solid(cx, part.level, load)? else {
         return Err("the result does not carry its loads yet: let it compute longer".into());
     };

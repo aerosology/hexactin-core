@@ -272,6 +272,45 @@ fn a_run_goes_on_with_its_contact() {
 }
 
 #[test]
+fn the_best_design_is_kept_with_its_contact() {
+    let grid = Grid {
+        cells: [12, 4, 4],
+        ..GRID
+    };
+    let limited = |most| Parameters {
+        max_iterations: 44,
+        volume_fraction: 1.0,
+        max_displacement: Some(most),
+        beta_interval: 3,
+        beta_max: 32.0,
+        ..EVEN
+    };
+    let thin = run(&grid, tilting(&grid, 1.0), limited(1e9), 1);
+    let most = 0.002 * thin.last().unwrap().displacement.unwrap();
+    let mut job = Optimization::on_grid(&grid, tilting(&grid, 1.0), limited(most), None).unwrap();
+    job.keep_best(None).unwrap();
+    let cx = Context {
+        pool: &NativePool::new(4).unwrap(),
+        cancel: &CancelWord::new(),
+        id: 1,
+    };
+    // Once the last design is the best, whose iteration changed a contact for the next one, and once one before it
+    for (most, best) in [(11, 11), (44, 42)] {
+        until(&mut job, most).unwrap();
+        assert_eq!(job.show_kept().is_some(), best != most);
+        let kept = job.kept().unwrap().iteration;
+        assert!(kept.number == best && job.contact(0) != job.state().contact);
+        let level = 0.5 * job.physical().iter().fold(0.0, |most: f64, x| most.max(*x));
+        let solid = job.solid(&cx, level, 0).unwrap().unwrap();
+        let moved = solid.displacement.chunks(3).zip(&solid.density);
+        let moved = moved.filter(|(_, density)| **density >= level);
+        let moves = moved.map(|(u, _)| u.iter().map(|x| x * x).sum::<f64>().sqrt());
+        let far = moves.fold(0.0, f64::max) / kept.displacement.unwrap();
+        assert!((far - 1.0).abs() < 1e-5, "{far}");
+    }
+}
+
+#[test]
 fn a_part_that_nothing_holds_is_refused() {
     let refusal = |problem: Problem| {
         let mut job = Optimization::on_grid(&GRID, problem, EVEN, None).unwrap();

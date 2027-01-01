@@ -15,7 +15,7 @@ use topo_core::accelerator::Accelerator;
 use topo_core::discretization::{Grid, Mesh};
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
 use topo_core::mesh::Folded;
-use topo_core::opt::{Optimization, Solid, State};
+use topo_core::opt::{Kept, Optimization, Solid, State};
 use topo_core::problem::{Material, Parameters, Problem};
 use topo_core::symmetry::{Loads, Symmetry, Turn};
 
@@ -47,6 +47,10 @@ pub struct PartInGrid {
 pub struct Start {
     pub parameters: Parameters,
     pub from: Option<State>,
+    /// Whether the run does [`Optimization::keep_best`], with the `kept` design of the one that it goes on from. Designs of cubes twice as
+    /// large are not kept.
+    pub keeps_best: bool,
+    pub kept: Option<Kept>,
     /// So many iterations are done with cubes twice as large, fewer if they converge there. If the part, its conditions
     /// or the solver do not get along with these, the run goes on with the cubes of the grid. Needs a grid from
     /// [`plan`](crate::place::plan) for it.
@@ -381,13 +385,31 @@ impl Stage {
                 )?;
                 Ok(Self::Placed(grid, placed, symmetry, start))
             }
-            Self::Placed(grid, placed, symmetry, Start { parameters, from, .. }) => {
+            Self::Placed(grid, placed, symmetry, start) => {
                 let Placed { inside, problem, acts } = placed;
-                let job = Optimization::on_symmetric_grid(&grid, Some(inside), problem, &symmetry, parameters, from)?;
+                let Start {
+                    parameters,
+                    from,
+                    keeps_best,
+                    kept,
+                    ..
+                } = start;
+                let mut job =
+                    Optimization::on_symmetric_grid(&grid, Some(inside), problem, &symmetry, parameters, from)?;
+                if keeps_best {
+                    job.keep_best(kept)?;
+                }
                 let acts = acts.mirrored(&grid, &symmetry)?;
                 Ok(Self::running(job, View::of(&grid, &symmetry), Some(acts)))
             }
-            Self::PlacedOnMesh(on_mesh, Start { parameters, from, .. }) => {
+            Self::PlacedOnMesh(on_mesh, start) => {
+                let Start {
+                    parameters,
+                    from,
+                    keeps_best,
+                    kept,
+                    ..
+                } = start;
                 let OnMesh {
                     surface,
                     volume,
@@ -396,7 +418,7 @@ impl Stage {
                     acts,
                     mut folded,
                 } = *on_mesh;
-                let job = match &mut folded {
+                let mut job = match &mut folded {
                     Some(folded) => {
                         let job = Optimization::on_folded_mesh(&volume.mesh, folded, problem, parameters, from)?;
                         folded.mesh = Mesh::default(); // the job has its own
@@ -404,6 +426,9 @@ impl Stage {
                     }
                     None => Optimization::on_mesh(&volume.mesh, problem, parameters, from)?,
                 };
+                if keeps_best {
+                    job.keep_best(kept)?;
+                }
                 cx.check_cancelled()?;
                 let sampling = Sampling::new(&surface, volume, &grid, cx)?;
                 Ok(Self::running(
@@ -433,6 +458,7 @@ struct Finer {
     symmetry: Symmetry,
     /// Of the whole run
     parameters: Parameters,
+    keeps_best: bool,
     /// With the large cubes
     iterations: usize,
     /// The large cubes that are computed, along x, y and z
@@ -447,9 +473,15 @@ impl Run {
         iterations: usize,
         cx: &Context<'_>,
     ) -> Result<Result<Self, PartInGrid>, JobError> {
-        let Start { parameters, .. } = *start;
+        let Start {
+            parameters, keeps_best, ..
+        } = *start;
         if part.volume.is_some() {
             return bad("only a part in a grid of cubes can start with larger ones");
+        }
+        // Otherwise `keep_best` refuses this only after the large cubes.
+        if keeps_best && parameters.max_displacement.or(parameters.max_stress).is_none() {
+            return bad("only a run with a limited displacement or stress can keep its best design");
         }
         if !(1..parameters.max_iterations).contains(&iterations) {
             return bad(format!(
@@ -520,6 +552,7 @@ impl Run {
                 part,
                 symmetry,
                 parameters,
+                keeps_best,
                 iterations,
                 computed,
             }),
@@ -574,6 +607,9 @@ impl Run {
             cx,
         )?;
         let mut job = Optimization::on_symmetric_grid(&part.grid, inside, problem, symmetry, parameters, Some(state))?;
+        if finer.keeps_best {
+            job.keep_best(None)?;
+        }
         if let Some(accelerator) = self.job.release() {
             job.accelerate(accelerator);
         }

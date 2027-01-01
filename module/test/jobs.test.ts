@@ -216,6 +216,31 @@ describe.each([
     expect(resultOf('optimize', await run(2, longer))).toMatchObject({ state: { iterations: 5, finished: 0.7 } });
   });
 
+  it('ends with the best design, also after a run that goes on, and hands it over', async () => {
+    const from = part(4);
+    const spec = { ...from, parameters: { ...from.parameters, maxDisplacement: 0.5, keepsBest: true } };
+    readAtOnce(1);
+    const first = resultOf('optimize', await run(1, spec));
+    const best = { number: 2, displacement: 1 / 2, solverIterations: 10 };
+    expect(first).toMatchObject({ kept: best, state: { iterations: 4, kept: { iteration: best, density: new Float64Array(NODES).fill(2) } } });
+    expect(first.density).toEqual(new Float32Array(NODES).fill(2));
+    expect(first.deformation).toMatchObject({ stress: new Float32Array(NODES).fill(2) });
+    // While it goes on the page sees the design of each iteration.
+    readAtOnce(2);
+    const seen = reports().length;
+    const second = resultOf('optimize', await run(2, { kind: 'resume', maxIterations: 6 }));
+    expect(reports().slice(seen).flatMap((p) => (p.density ? [p.density[0]] : []))).not.toContain(2);
+    expect(second).toMatchObject({ kept: best, state: { iterations: 6 } });
+    readAtOnce(3);
+    const third = resultOf('optimize', await run(3, { ...spec, parameters: { ...spec.parameters, maxIterations: 7 }, from: first.state }));
+    expect(standIn.given).toContainEqual(['kept', 2, 1 / 2, new Float64Array(NODES).fill(2), new Uint8Array()]);
+    expect(third).toMatchObject({ kept: best, state: { iterations: 7 } });
+    readAtOnce(4);
+    const last = resultOf('optimize', await run(4, { ...spec, parameters: { ...spec.parameters, maxIterations: 2 } }));
+    expect([last.kept, last.state.kept?.iteration.number]).toEqual([undefined, 2]);
+    expect(standIn.alive()).toEqual(['OptimizationJob']);
+  });
+
   it('keeps the design when the solid part does not carry the load, when there is no memory for its deformation, or when that is not found', async () => {
     expect(resultOf('optimize', await run(1, job(1)))).toMatchObject({ deformation: 'not-carried', state: { iterations: 1 } });
     await start({ shared, noRoom: true });

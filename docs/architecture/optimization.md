@@ -164,6 +164,15 @@ If even the full design domain exceeds the limit, the run ends with nearly all o
 mean less stress, for instance at a sharp inner corner. The stress of an iteration is that of the cells. The smoothed surface of the part can carry
 more, see [accuracy of the limit](../notes/optimization.md#minimum-volume-under-a-stress-limit).
 
+### Best design of a run with a limit
+
+Where struts are about as thin as the cells, single ones appear and disappear until the end, and the displacement or stress varies with them. The
+last iteration can then exceed the limit by a third or more, or contain far more material than an earlier one. With `keepsBest` the result of a run is
+therefore the lightest design whose solid part satisfies the limit. Only designs with the largest $`\beta`$ for which there is one are compared,
+from $`\beta = 8`$ on: the smaller $`\beta`$, the less the volume of the design says about that of the solid part. If no design satisfies the
+limit, the last one remains the result. The iteration itself does not change, and a run that continues starts from its last design, not from the
+best one. [Measurements](../notes/optimization.md#best-design-of-a-run)
+
 ### Compliant mechanisms
 
 The vector $`\mathbf l`$ defines the output as the mean displacement of a face in a given direction. With the adjoint solution
@@ -275,8 +284,8 @@ analyses. Afterwards each iteration updates it from the current solution for the
 ## Interruption and continuation
 
 A run held in memory continues bit for bit as if it had not been interrupted. A saved state contains the design variables, the ratio of the
-solid part to the design, $`\beta`$, the iteration counter, the active contacts, the asymptotes and, with body forces or for the worst load case, the last derivatives of the
-compliance, but not the start vectors of the solvers. A run
+solid part to the design, $`\beta`$, the iteration counter, the active contacts, the asymptotes, with `keepsBest` the best design so far and,
+with body forces or for the worst load case, the last derivatives of the compliance, but not the start vectors of the solvers. A run
 continued from it agrees with the uninterrupted one within the tolerance of the solver.
 
 ---

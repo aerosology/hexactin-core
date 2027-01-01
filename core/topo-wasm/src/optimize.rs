@@ -5,7 +5,7 @@ use crate::{Failure, bad, context, grid, triple};
 use js_sys::Function;
 use topo_core::discretization::Grid;
 use topo_core::job::{Status, try_vec};
-use topo_core::opt::{State, Stress};
+use topo_core::opt::{Iteration, Kept, State, Stress};
 use topo_core::problem::{Block, Condition, Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{Effect, symmetries_of_box};
@@ -152,7 +152,10 @@ pub struct OptimizationParameters {
     pub coarse_iterations: Option<f64>,
     /// For a part whose designs come from outside, to `evaluate`
     pub for_evaluation: bool,
+    /// With a limited displacement or stress only: as `Optimization::keep_best`
+    pub keeps_best: bool,
     from: Option<State>,
+    kept: Option<Kept>,
 }
 
 #[wasm_bindgen]
@@ -182,6 +185,15 @@ impl OptimizationParameters {
             finished: finished.unwrap_or(1.0),
         });
         Ok(())
+    }
+
+    /// The best design of the run that this one goes on from
+    pub fn keep(&mut self, iteration: &OptimizationIteration, density: Vec<f64>, contact: Option<Vec<u8>>) {
+        self.kept = Some(Kept {
+            iteration: iteration.into(),
+            physical: density,
+            contact: contact.unwrap_or_default().into_iter().map(|c| c != 0).collect(),
+        });
     }
 }
 
@@ -218,6 +230,8 @@ impl OptimizationParameters {
         Ok(Start {
             parameters,
             from: self.from.take(),
+            keeps_best: self.keeps_best,
+            kept: self.kept.take(),
             coarse: self
                 .coarse_iterations
                 .map(|n| count(n, "number of iterations with larger cubes"))
@@ -302,6 +316,7 @@ pub struct Evaluated {
 }
 
 #[wasm_bindgen]
+#[derive(Clone, Copy, Default)]
 pub struct OptimizationIteration {
     pub number: usize,
     pub compliance: f64,
@@ -315,12 +330,65 @@ pub struct OptimizationIteration {
 }
 
 #[wasm_bindgen]
+impl OptimizationIteration {
+    /// All 0
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl From<&Iteration> for OptimizationIteration {
+    fn from(i: &Iteration) -> Self {
+        Self {
+            number: i.number,
+            compliance: i.compliance,
+            output: i.output,
+            displacement: i.displacement,
+            stress: i.stress,
+            volume: i.volume,
+            change: i.change,
+            beta: i.beta,
+            solver_iterations: i.solver_iterations,
+        }
+    }
+}
+
+impl From<&OptimizationIteration> for Iteration {
+    fn from(i: &OptimizationIteration) -> Self {
+        Self {
+            number: i.number,
+            compliance: i.compliance,
+            output: i.output,
+            displacement: i.displacement,
+            stress: i.stress,
+            volume: i.volume,
+            change: i.change,
+            beta: i.beta,
+            solver_iterations: i.solver_iterations,
+        }
+    }
+}
+
+/// As `OptimizationParameters::keep` takes it
+#[wasm_bindgen]
+pub struct KeptDesign {
+    pub iteration: OptimizationIteration,
+    #[wasm_bindgen(getter_with_clone)]
+    pub density: Float64Array,
+    #[wasm_bindgen(getter_with_clone)]
+    pub contact: Vec<u8>,
+}
+
+#[wasm_bindgen]
 impl OptimizationJob {
     #[wasm_bindgen(constructor)]
     pub fn new(id: u32, problem: &GridProblem, parameters: &mut OptimizationParameters) -> Result<Self, Failure> {
         let Start {
             parameters,
             from,
+            keeps_best,
+            kept,
             coarse,
             ..
         } = parameters.start()?;
@@ -334,9 +402,15 @@ impl OptimizationJob {
             chosen,
         } = problem;
         let problem = grid.problem(*material, conditions)?;
+        let mut stage = Stage::of_box(grid, problem, chosen, parameters, from)?;
+        if let Stage::Running(run) = &mut stage
+            && keeps_best
+        {
+            run.job_mut().keep_best(kept)?;
+        }
         Ok(Self {
             id,
-            stage: Stage::of_box(grid, problem, chosen, parameters, from)?,
+            stage,
             shown: Vec::new(),
             graphics: None,
         })
@@ -526,17 +600,25 @@ impl OptimizationJob {
     }
 
     pub fn last(&self) -> Option<OptimizationIteration> {
-        self.running().ok()?.job().last().map(|i| OptimizationIteration {
-            number: i.number,
-            compliance: i.compliance,
-            output: i.output,
-            displacement: i.displacement,
-            stress: i.stress,
-            volume: i.volume,
-            change: i.change,
-            beta: i.beta,
-            solver_iterations: i.solver_iterations,
-        })
+        self.running().ok()?.job().last().map(|i| (&i).into())
+    }
+
+    /// Of the whole run. Nothing unless it keeps its best design and one meets the limit.
+    pub fn kept(&self) -> Result<Option<KeptDesign>, Failure> {
+        let Some(kept) = self.running()?.job().kept() else {
+            return Ok(None);
+        };
+        Ok(Some(KeptDesign {
+            iteration: (&kept.iteration).into(),
+            density: float64(&kept.physical)?,
+            contact: kept.contact.iter().map(|c| u8::from(*c)).collect(),
+        }))
+    }
+
+    /// As `Optimization::show_kept`: `show_density`, `mesh_density` and `solid` are then about this design until the next step.
+    pub fn show_kept(&mut self) -> Result<Option<OptimizationIteration>, Failure> {
+        let shown = self.running_mut()?.job_mut().show_kept();
+        Ok(shown.map(|i| (&i).into()))
     }
 
     pub fn converged(&self) -> Result<bool, Failure> {

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use support::*;
 use topo_core::accelerator::{Accelerator, Answer, System};
 use topo_core::job::{CancelWord, Context, JobError, Status};
-use topo_core::opt::{Iteration, State};
+use topo_core::opt::{Iteration, Kept, State};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Material, Parameters, Zone};
 use topo_core::symmetry::Turn;
@@ -79,6 +79,8 @@ struct Case {
     parameters: Parameters,
     coarse: Option<usize>,
     from: Option<State>,
+    keeps_best: bool,
+    kept: Option<Kept>,
 }
 
 impl Case {
@@ -92,6 +94,8 @@ impl Case {
             parameters: PARAMETERS,
             coarse,
             from: None,
+            keeps_best: false,
+            kept: None,
         }
     }
 
@@ -122,6 +126,8 @@ impl Case {
                 ..self.parameters
             },
             from: self.from,
+            keeps_best: self.keeps_best,
+            kept: self.kept,
             coarse: self.coarse,
             for_evaluation: false,
         };
@@ -361,6 +367,47 @@ fn a_saved_design_goes_on_where_it_was() {
     });
 }
 
+/// On the half that is computed, and not before the small cubes
+#[test]
+fn the_best_design_is_one_of_the_small_cubes() {
+    let case = |coarse, most| Case {
+        chosen: vec![Turn::mirror(1)],
+        parameters: Parameters {
+            volume_fraction: 1.0,
+            max_displacement: Some(3.5),
+            beta_interval: 4,
+            beta_max: 128.0,
+            max_iterations: most,
+            ..PARAMETERS
+        },
+        keeps_best: true,
+        ..Case::new(coarse)
+    };
+    on(4, |cx| {
+        for (coarse, most) in [(None, 60), (Some(20), 33)] {
+            let mut run = case(coarse, most).start(cx).unwrap();
+            let mut rows = go(&mut run, cx, most);
+            rows.retain(|i| i.beta == 128.0 && i.displacement.is_some_and(|moves| moves <= 3.5));
+            let best = rows.iter().min_by(|a, b| a.volume.total_cmp(&b.volume));
+            assert!(best.unwrap().number < most && coarse.is_none_or(|coarse| best.unwrap().number > coarse));
+            let last = density(&run);
+            assert_eq!(run.job_mut().show_kept().as_ref(), best);
+            let (shown, kept) = (density(&run), run.job().kept().cloned());
+            assert!(shown != last);
+            // Going on from there finds nothing better in one iteration.
+            let on = Case {
+                from: Some(state(&run)),
+                kept: kept.clone(),
+                ..case(coarse, most + 1)
+            };
+            let mut on = on.start(cx).unwrap();
+            assert_eq!(go(&mut on, cx, most + 1).len(), 1);
+            assert!(on.job_mut().show_kept().as_ref() == best && on.job().kept() == kept.as_ref());
+            assert_eq!(density(&on), shown);
+        }
+    });
+}
+
 #[test]
 fn a_limit_before_the_change_holds_and_can_be_raised() {
     on(2, |cx| {
@@ -436,6 +483,13 @@ fn what_cannot_be_meant_is_refused() {
     let refused = |case: Case| on(1, |cx| case.start(cx).err().unwrap().to_string());
     assert!(refused(Case::new(Some(0))).contains("at least one"));
     assert!(refused(Case::new(Some(24))).contains("at least one"));
+    for coarse in [None, Some(8)] {
+        let keeping = Case {
+            keeps_best: true,
+            ..Case::new(coarse)
+        };
+        assert!(refused(keeping).contains("can keep its best design"));
+    }
 }
 
 /// Compliances, cells computed and the density that the page sees in the grid and at the nodes of the mesh, on the mesh along the surface of
@@ -487,6 +541,8 @@ fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<On
                     ..PARAMETERS
                 },
                 from: None,
+                keeps_best: false,
+                kept: None,
                 coarse: None,
                 for_evaluation: false,
             },

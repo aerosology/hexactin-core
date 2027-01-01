@@ -106,6 +106,8 @@ fn outcome(
         let start = Start {
             parameters,
             from: None,
+            keeps_best: false,
+            kept: None,
             coarse: None,
             for_evaluation: true,
         };

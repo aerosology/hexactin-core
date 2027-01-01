@@ -68,6 +68,8 @@ pub struct ParametersEntry {
     #[serde(default)]
     pub bending_modes: bool,
     pub solver_tolerance: Option<f64>,
+    #[serde(default)]
+    pub keeps_best: bool,
 }
 
 #[derive(Clone, Copy, Deserialize)]

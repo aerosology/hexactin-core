@@ -224,6 +224,12 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
             i.number, i.beta, i.compliance, i.volume, i.change
         );
     })?;
+    if let Some(i) = out.kept {
+        println!(
+            "the result is iteration {}, the lightest that meets the limit",
+            i.number
+        );
+    }
     let write = |name: &str, bytes: Vec<u8>| std::fs::write(name, bytes).map_err(|e| format!("{name}: {e}"));
     let solid = out.part.solid(&cx)?;
     // None of the files depends on another one.
@@ -254,7 +260,7 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
     for (load, name) in evaluated.iter().enumerate() {
         finish("evaluation", load, name, evaluate::evaluate(&mut out, load, &cx));
     }
-    let part::Outcome { part, run } = out;
+    let part::Outcome { part, run, .. } = out;
     drop(run); // the recalculation may need its memory
     if !recalculated.is_empty() {
         let cut = evaluate::cut_out(part, solid, &cx).map_err(|e| e.to_string());

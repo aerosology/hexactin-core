@@ -231,11 +231,19 @@ export interface OptimizeParameters {
   readonly bendingModes?: boolean;
   /**
    * From version 1.6.0 on, 1e-10 to 1e-5, 1e-8 when left out: the solver of each iteration ends once its residual has fallen to this share. For
-   * the stiffest part, 1e-6 saves up to a third of the time and shifts the compliance by less than 0.1 %. A mechanism, `maxDisplacement` and
-   * `maxStress` should keep the default: their runs can take another path. The evaluation at the end always uses 1e-8. Ignored with
-   * `vibration` and with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
+   * the stiffest part, 1e-6 saves up to a third of the time and shifts the compliance by less than 0.1 %. With `maxDisplacement` and
+   * `maxStress` it saves as much; where the material still swings at the end of a run, every value leads to another part, on average as good.
+   * A mechanism should keep the default: nobody has examined what a larger one does to it. The evaluation at the end always uses 1e-8.
+   * Ignored with `vibration` and with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
    */
   readonly solverTolerance?: number;
+  /**
+   * From version 1.8.0 on, only with `maxDisplacement` or `maxStress`; off when left out. The result is then not the last design but the lightest
+   * one whose finished part meets the limit, see `OptimizeResult.kept`: where struts are about as thin as the cells, the last one may be far off
+   * by chance. Only designs with the largest β that has one count, from β = 8 on, and with `continuation` only those of the small cells. The
+   * run itself stays the same. Without effect with `vibration` and with `cases` and `maxStress`.
+   */
+  readonly keepsBest?: boolean;
 }
 
 /** Mesh refinement continuation: the design found with large cells is the start for the small ones. */
@@ -264,6 +272,19 @@ export interface DesignState {
    * part is taken to be. 1 when left out.
    */
   readonly finished?: number;
+  /**
+   * With `keepsBest`: the best design so far. Leave it out for a run that goes on with other loads or supports, or that shall not end with this
+   * design. One that does not meet the limit of that run is ignored.
+   */
+  readonly kept?: KeptDesign;
+}
+
+export interface KeptDesign {
+  readonly iteration: Iteration;
+  /** Physical densities, one per computed node */
+  readonly density: Float64Array;
+  /** As in `DesignState`, during this iteration */
+  readonly contact?: Uint8Array;
 }
 
 /**
@@ -699,7 +720,7 @@ export interface OptimizeResult {
   readonly kind: 'optimize';
   readonly ended: 'converged' | 'max-iterations' | 'stopped';
   readonly iterations: readonly Iteration[];
-  /** Physical densities, one per node, of the last iteration. */
+  /** Physical densities, one per node, of the last iteration or of the one in `kept`. */
   readonly density: Float32Array;
   /** Only with `mesh`, and if there is memory for it: the same at the nodes of that. */
   readonly meshDensity?: Float32Array;
@@ -709,6 +730,8 @@ export interface OptimizeResult {
   readonly deformations?: readonly OptimizeResult['deformation'][];
   /** With `vibration`: the slowest natural frequency of the finished part; null where a mass is no longer joined to a support, or nothing of the part is left. */
   readonly frequency?: number | null;
+  /** With `keepsBest`, if an iteration before the last one is the best: `density`, `meshDensity` and `deformation` are then of it. `state` is always that after the last one. */
+  readonly kept?: Iteration;
   readonly state: DesignState;
 }
 

@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::{CancelWord, Context, Job, JobError, Status};
-use topo_core::opt::{Iteration, Optimization, State};
+use topo_core::opt::{Iteration, Kept, Optimization, State};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Block, Condition, Material, Parameters, Problem, Turning};
 use topo_core::symmetry::{Symmetry, Turn};
@@ -141,6 +141,177 @@ fn the_limit_is_met_with_no_more_material_than_the_stiffest_part_needs() {
     });
 }
 
+/// The finished part is solid where the load acts, and there denser than all the rest.
+#[test]
+fn a_part_that_is_grey_everywhere_counts_as_a_whole() {
+    let run = |to_the_middle: usize, parameters: Parameters| {
+        with(4, |cx| {
+            let (grid, mut problem) = beam(16, 1.0, 1.0);
+            problem.load.rotate_left(3 * to_the_middle);
+            let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+            let last = *go(&mut job, cx).last().unwrap();
+            let most = job.physical().iter().fold(0.0, |most: f64, x| most.max(*x));
+            let solid = job.solid(cx, 0.5 * most, 0).unwrap().unwrap();
+            assert!(most < 0.4 && solid.density.contains(&1.0), "{most}");
+            let moved = solid.displacement.chunks(3);
+            let moved = moved.map(|u| u.iter().map(|x| x * x).sum::<f64>().sqrt()).collect();
+            let (has, found) = match last.stress {
+                Some(has) => (has, solid.stress),
+                None => (last.displacement.unwrap(), moved),
+            };
+            let there = found.iter().zip(&solid.density).filter(|(_, rho)| **rho >= 0.5 * most);
+            let highest = there.fold(0.0, |highest: f64, (x, _)| highest.max(*x));
+            assert!((has / highest - 1.0).abs() < 1e-5, "{has} {highest}");
+        });
+    };
+    let parameters = Parameters {
+        filter_radius: 0.2,
+        beta_interval: 2,
+        max_iterations: 11,
+        max_displacement: None,
+        max_stress: Some(30.0),
+        ..PARAMETERS
+    };
+    run(0, parameters);
+    // The end moves farther than the place of the load.
+    let parameters = Parameters {
+        filter_radius: 0.05,
+        beta_interval: 1,
+        max_iterations: 8,
+        max_displacement: Some(0.5 * MOST),
+        ..PARAMETERS
+    };
+    run(16, parameters);
+}
+
+/// A beam as in `beam`, with the limit and the radius in its units, which keeps its best design
+fn keeping(
+    [n, most]: [usize; 2],
+    unit: f64,
+    force: f64,
+    from: Option<(State, Option<Kept>)>,
+) -> Result<Optimization, JobError> {
+    let (grid, problem) = beam(n, unit, force);
+    let parameters = Parameters {
+        filter_radius: unit * PARAMETERS.filter_radius,
+        max_displacement: Some(unit * MOST),
+        max_iterations: most,
+        ..PARAMETERS
+    };
+    let (from, kept) = from.unzip();
+    let mut job = Optimization::on_grid(&grid, problem, parameters, from)?;
+    job.keep_best(kept.flatten())?;
+    Ok(job)
+}
+
+/// The lightest with the largest β among those from β = 8 on whose finished part meets the limit
+fn best(rows: &[Iteration], most: f64) -> Iteration {
+    let meets = |row: &&Iteration| row.beta >= 8.0 && row.displacement.is_some_and(|moves| moves <= most);
+    let order = |a: &&Iteration, b: &&Iteration| a.beta.total_cmp(&b.beta).then(b.volume.total_cmp(&a.volume));
+    *rows.iter().filter(meets).max_by(order).unwrap()
+}
+
+#[test]
+fn the_best_design_is_kept_and_the_run_stays_the_same() {
+    let run = |n: usize, unit: f64, force: f64, threads: usize| {
+        with(threads, |cx| {
+            let mut job = keeping([n, 200], unit, force, None).unwrap();
+            let rows = go(&mut job, cx);
+            let physical = job.physical().to_vec();
+            let found = job.show_kept().unwrap();
+            assert_eq!(found, best(&rows, unit * MOST));
+            assert!(physical != job.physical() && job.kept().unwrap().physical == job.physical());
+            let moves = farthest(&mut job, cx);
+            assert!(
+                (moves / found.displacement.unwrap() - 1.0).abs() < 1e-6,
+                "{moves} {found:?}"
+            );
+            (job, rows, found)
+        })
+    };
+    let (mut job, rows, found) = run(16, 1.0, 1.0, 4);
+    assert!(rows[199].displacement.unwrap() > MOST);
+    for (n, unit, force, near) in [(16, 1e-3, 1.0, 1e-5), (16, 1e3, 1e4, 1e-5), (32, 1.0, 1.0, 0.03)] {
+        let (_, _, other) = run(n, unit, force, 2);
+        assert!(
+            (other.volume / found.volume - 1.0).abs() < near,
+            "{n} {unit} {force}: {other:?} {found:?}"
+        );
+        assert!(
+            n != 16 || other.number == found.number,
+            "{unit} {force}: {other:?} {found:?}"
+        );
+    }
+    let (other, same, _) = run(16, 1.0, 1.0, 1);
+    assert!(same == rows && other.kept() == job.kept());
+    with(4, |cx| {
+        // Having shown the best design changes nothing for the iterations after it.
+        job.set_max_iterations(210);
+        let on = go(&mut job, cx);
+        let (grid, problem) = beam(16, 1.0, 1.0);
+        let parameters = Parameters {
+            max_iterations: 210,
+            ..PARAMETERS
+        };
+        let mut plain = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+        let all = go(&mut plain, cx);
+        assert!(all[..200] == rows && all[200..] == on[on.len() - 10..]);
+        assert!(plain.state() == job.state() && plain.kept().is_none() && plain.show_kept().is_none());
+        assert_eq!(job.kept().unwrap().iteration, best(&all, MOST));
+    });
+}
+
+#[test]
+fn a_saved_run_goes_on_with_its_best_design() {
+    with(4, |cx| {
+        let run = |most, from| {
+            let mut job = keeping([16, most], 1.0, 1.0, from).unwrap();
+            go(&mut job, cx);
+            (job.state().clone(), job.kept().cloned())
+        };
+        let (state, kept) = run(197, None);
+        let kept = kept.unwrap();
+        assert_eq!(kept.iteration.number, 195);
+        // None of the three iterations left is better.
+        assert_eq!(
+            run(200, Some((state.clone(), Some(kept.clone())))).1,
+            Some(kept.clone())
+        );
+        // Without an iteration the saved design, which is the next one, is not taken for the best.
+        let (state_then, kept_then) = run(195, None);
+        let mut ended = keeping([16, 195], 1.0, 1.0, Some((state_then, kept_then.clone()))).unwrap();
+        assert!(go(&mut ended, cx).is_empty() && ended.physical() != kept.physical);
+        assert!(ended.show_kept().is_none() && ended.physical() == kept.physical && kept_then.as_ref() == Some(&kept));
+        let forgotten = run(200, Some((state.clone(), None))).1;
+        assert!(forgotten.is_none(), "{:?}", forgotten.map(|k| k.iteration));
+        // The one of a looser limit is none.
+        let mut far = kept.clone();
+        far.iteration.displacement = Some(1.001 * MOST);
+        assert_eq!(run(200, Some((state.clone(), Some(far)))).1, None);
+        let refused = |change: &dyn Fn(&mut Kept)| {
+            let mut kept = kept.clone();
+            change(&mut kept);
+            keeping([16, 200], 1.0, 1.0, Some((state.clone(), Some(kept))))
+                .err()
+                .unwrap()
+                .to_string()
+        };
+        let changes: [&dyn Fn(&mut Kept); 4] = [
+            &|kept| kept.physical.truncate(9),
+            &|kept| kept.physical[3] = f64::NAN,
+            &|kept| kept.contact.push(true),
+            &|kept| kept.iteration.number = 198,
+        ];
+        for change in changes {
+            assert!(
+                refused(change).contains("does not fit this problem"),
+                "{}",
+                refused(change)
+            );
+        }
+    });
+}
+
 #[test]
 fn a_half_agrees_with_the_whole_on_any_number_of_threads() {
     let (grid, problem) = beam(16, 1.0, 1.0);
@@ -266,10 +437,29 @@ fn a_free_mesh_keeps_the_limit() {
             max_displacement: Some(most),
             ..PARAMETERS
         };
-        let mut job = Optimization::on_mesh(&mesh, problem, parameters, None).unwrap();
+        let mut job = Optimization::on_mesh(&mesh, problem.clone(), parameters, None).unwrap();
         let last = *go(&mut job, cx).last().unwrap();
         let share = farthest(&mut job, cx) / most;
         assert!((0.9..1.03).contains(&share) && last.volume < 0.7, "{share} {last:?}");
+        let parameters = Parameters {
+            filter_radius: 0.05,
+            max_iterations: 90,
+            ..parameters
+        };
+        let mut job = Optimization::on_mesh(&mesh, problem.clone(), parameters, None).unwrap();
+        job.keep_best(None).unwrap();
+        go(&mut job, cx);
+        let kept = job.kept().unwrap();
+        // The filter of a mesh leaves this range, and the design goes on all the same.
+        assert!(
+            !kept.physical.iter().all(|x| (0.0..=1.0).contains(x)),
+            "{:?}",
+            kept.iteration
+        );
+        let from = Some(job.state().clone());
+        let mut on = Optimization::on_mesh(&mesh, problem, parameters, from).unwrap();
+        on.keep_best(Some(kept.clone())).unwrap();
+        assert_eq!(on.kept(), job.kept());
     });
 }
 
