@@ -69,8 +69,7 @@ export function createConductor(
       const running = conducted.run(spec, {
         signal: job.abort.signal,
         onProgress: (progress) => {
-          // A copy, as the run goes on with its own.
-          const density = 'density' in progress && progress.density && unread !== id ? progress.density.slice() : null;
+          const density = 'density' in progress && progress.density && unread !== id ? copied(progress.density) : null;
           if (density) unread = id;
           toPage({ type: 'progress', id, progress: 'density' in progress ? { ...progress, density } : progress });
         },
@@ -93,6 +92,10 @@ export function createConductor(
           const { id, spec } = message;
           if (current) {
             toPage({ type: 'failed', id, issue: { code: 'busy', message: 'another job is running' } });
+            return;
+          }
+          if (isConducted(spec) && !capabilities) {
+            toPage({ type: 'failed', id, issue: { code: 'unavailable', message: 'the engine is not ready' } });
             return;
           }
           if (!passed && (isConducted(spec) || (spec.kind === 'resume' && conducted?.canResume()))) {
@@ -143,6 +146,16 @@ export function createConductor(
   };
 }
 
+/** As the run goes on with its own. Null without memory for it: the page gets the next one. */
+function copied(density: Float32Array): Float32Array | null {
+  try {
+    return density.slice();
+  } catch {
+    return null;
+  }
+}
+
 function issueOf(e: unknown): Issue {
-  return { code: e instanceof Error && 'code' in e ? (e.code as Issue['code']) : 'crashed', message: messageOf(e) };
+  // The browser has errors whose `code` is a number.
+  return { code: e instanceof Error && 'code' in e && typeof e.code === 'string' ? (e.code as Issue['code']) : 'crashed', message: messageOf(e) };
 }

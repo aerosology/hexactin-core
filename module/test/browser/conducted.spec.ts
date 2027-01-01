@@ -81,3 +81,17 @@ test('what does not go together is refused before anything is computed', async (
   });
   expect(seen).toEqual(Array(7).fill('bad-input'));
 });
+
+test('the lightest part with a least frequency has no given volume that its solid zones could exceed', async ({ page }) => {
+  const seen = await page.evaluate(async () => {
+    const { parameters, conditions } = cases;
+    const [hold] = conditions;
+    if (hold?.type !== 'fixed') throw new Error('it is held');
+    const spec = {
+      ...cases, cases: [], conditions: [...conditions, { type: 'solid', triangles: hold.triangles, depth: 15 }], parameters: { ...parameters, volumeFraction: 0.1, maxIterations: 3 },
+    } as const;
+    const vibration = { massDensity: 7.85e-9, masses: [] };
+    return { given: await topo.ending(engine.run({ ...spec, vibration })), least: await topo.ending(engine.run({ ...spec, vibration: { ...vibration, leastFrequency: 1000 } })) };
+  });
+  expect(seen).toEqual({ given: 'bad-input', least: 'done' });
+});

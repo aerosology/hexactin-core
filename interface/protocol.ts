@@ -253,7 +253,8 @@ export interface DesignState {
   readonly asymptotes?: Float64Array;
   /**
    * With `maxDisplacement`: how many times as far as the design the finished part is taken to move. With `maxStress`: how many times the mean
-   * stress of the design its highest one is taken to be. 1 when left out.
+   * stress of the design its highest one is taken to be. With `leastFrequency`: how many times 1 / frequency² of the design that of the finished
+   * part is taken to be. 1 when left out.
    */
   readonly finished?: number;
 }

@@ -6,6 +6,7 @@ import { withOnePull } from '../vibration/components';
 import { DesignFrequencies, type DesignFrequency } from '../vibration/of-design';
 import type { Distributed, Goal, Limit } from './distribution';
 import type { FromWorker, ToWorker } from './distribution.worker';
+import { DOES_NOT_FIT } from './moving-asymptotes';
 import { average, orbitsOf } from './symmetry';
 
 /** One that needs this optimizer. */
@@ -96,7 +97,7 @@ function ask(worker: DistributionWorker, question: ToWorker, signal: AbortSignal
   };
   signal?.addEventListener('abort', abort);
   worker.onmessage = ({ data }) => {
-    if ('error' in data) reject(new EngineError('crashed', data.error));
+    if ('error' in data) reject(new EngineError(data.error === DOES_NOT_FIT ? 'bad-input' : 'crashed', data.error));
     else resolve(data);
   };
   worker.onerror = (e) => {
@@ -162,7 +163,8 @@ export class CasesOptimizer {
     this.kept = { spec, worker, swinging: frequencies && { frequencies, orbits, analysis, most, finished: from?.finished ?? 1, hasHeld: false }, state: { design: new Float64Array(), iterations: from?.iterations ?? 0, beta: from?.beta ?? 1 }, last: null };
     const { result: { zones } } = await this.engine.run(analysis, { signal: either });
     const goal: Goal = {
-      weights: swinging ? [1] : cases.map(({ weight }) => weight), volumeFraction, moveLimit, weighs: swinging !== undefined || part.conditions.some(({ type }) => type === 'body-force'),
+      // An allowed stress holds in each of them alike.
+      weights: swinging ? [1] : cases.map(({ weight }) => (parameters.maxStress === undefined ? weight : 1)), volumeFraction, moveLimit, weighs: swinging !== undefined || part.conditions.some(({ type }) => type === 'body-force'),
       aim: most !== null ? 'volume' : parameters.maxStress !== undefined ? 'product' : worst && !swinging ? 'worst' : 'mean', limits: parameters.maxStress !== undefined ? cases.length : most === null ? 0 : 1,
     };
     const design = (await ask(worker, { zones, goal, from }, signal)) as Float64Array<ArrayBuffer>;
@@ -196,7 +198,7 @@ export class CasesOptimizer {
       const loads = swings ? [{ compliance: swings.level, complianceDerivative: swings.derivative }] : found.loads;
       const own = found.loads[0]?.compliance ?? 0;
       const { design, compliance, change, solid, stress, asymptotes } = (await ask(worker, { found: { loads, volume, volumeDerivative, sharper: isSharper || isOther, ...(maxStress !== undefined && { allowedStress: maxStress, moveLimit: step }), ...(swings && swinging.most !== null && { limits: [limitOf(swinging, swings, swinging.most)], moveLimit: step }) } }, signal)) as Distributed;
-      if (number === 1 && solid > volumeFraction) {
+      if (number === 1 && solid > volumeFraction && !swinging?.most) {
         throw new EngineError('bad-input', 'the zones that stay solid need more material than allowed');
       }
       kept.state = { design, iterations: number, beta, ...(asymptotes && { asymptotes }), ...(swinging?.most && { finished: swinging.finished }) };

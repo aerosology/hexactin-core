@@ -80,6 +80,8 @@ export function delivery(): { module: Plugin; worker: Plugin } {
     generateBundle(_, bundle) {
       for (const output of Object.values(bundle)) {
         for (const file of output.type === 'chunk' ? output.moduleIds : output.originalFileNames) files.add(file);
+        // With a query in its address the page would have another worker.js than this file, and both would run.
+        if (output.type === 'chunk' && [...output.imports, ...output.dynamicImports].includes('worker.js')) this.error(`${output.fileName} imports worker.js`);
       }
     },
   };

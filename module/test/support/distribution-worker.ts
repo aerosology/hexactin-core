@@ -10,8 +10,12 @@ export function createWorker(): DistributionWorker & { ended: boolean } {
     postMessage(sent: ToWorker, transfer) {
       const data = structuredClone(sent, { transfer });
       let answer: FromWorker;
-      if ('zones' in data) answer = (distribution = new Distribution(data.zones, data.goal, data.from)).first();
-      else answer = distribution?.next(data.found) ?? { error: 'there is no design' };
+      try {
+        if ('zones' in data) answer = (distribution = new Distribution(data.zones, data.goal, data.from)).first();
+        else answer = distribution?.next(data.found) ?? { error: 'there is no design' };
+      } catch (e) {
+        answer = { error: (e as Error).message };
+      }
       queueMicrotask(() => worker.onmessage?.({ data: answer } as MessageEvent<FromWorker>));
     },
     terminate() { worker.ended = true; },

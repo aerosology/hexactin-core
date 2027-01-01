@@ -19,6 +19,8 @@ export default defineConfig(({ mode }) => {
       outDir: testing ? 'dist-e2e' : measuring ? 'dist-bench' : 'dist',
       modulePreload: false,
       rolldownOptions: {
+        // So that no file imports worker.js, see `delivery`.
+        preserveEntrySignatures: 'strict',
         input: { worker: 'src/worker.ts', ...(testing && { page: 'test/browser/index.html' }), ...(measuring && { page: 'bench/index.html' }) },
         // The one name that a page has to know.
         output: { entryFileNames: ({ name }) => (name === 'worker' ? 'worker.js' : 'assets/[name]-[hash].js') },

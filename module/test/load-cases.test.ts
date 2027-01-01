@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { OptimizeProgress } from '../../interface/protocol';
+import type { DesignState, Iteration, OptimizeProgress } from '../../interface/protocol';
 import { Distribution, type Distributed, type Goal } from '../src/load-cases/distribution';
 import { CasesOptimizer, type CasesSpec } from '../src/load-cases/optimizer';
 import { stressLimits } from '../src/load-cases/stress-limits';
@@ -500,6 +500,14 @@ describe('the optimizer', () => {
     expect(result.iterations.at(-1)?.volume).toBeLessThan(1.05 * mean(needed));
     expect(result.state.asymptotes).toHaveLength(6 * CELLS);
     expect((await run(4)).result.iterations.at(-1)?.volume).toBeCloseTo((result.iterations.at(-1)?.volume ?? NaN) / 2, 2);
+    expect((await run(2, 10)).result.state.design).toEqual(result.state.design);
+  });
+
+  it('refuses to go on from the design of another problem', async () => {
+    const run = (from: DesignState) => new CasesOptimizer(new FakeEngine(), createWorker).run({ ...SPEC, worst: true, from });
+    const state = { iterations: 3, beta: 1 };
+    await expect(run({ ...state, design: new Float64Array(3) })).rejects.toMatchObject({ code: 'bad-input' });
+    await expect(run({ ...state, design: new Float64Array(CELLS).fill(0.5), asymptotes: new Float64Array(CELLS) })).rejects.toMatchObject({ code: 'bad-input' });
   });
 
   it('does not rest before the stress of the finished part is known', async () => {
@@ -523,10 +531,12 @@ describe('the optimizer', () => {
       if (result.kind !== 'evaluate' || ![30, 31].includes(++evaluated)) return done;
       return { ...done, result: { ...result, loads: result.loads.map((load) => ({ ...load, ...(load.stress && { stress: { ...load.stress, finished: 'not-carried' as const } }) })) } };
     });
-    const { result } = await new CasesOptimizer(fake, createWorker).run({ ...SPEC, parameters: { ...SPEC.parameters, maxStress: 2, maxIterations: 30, betaInterval: 1, betaMax: 8 } });
+    const reported: Iteration[] = []; // on a slow computer also these
+    const { result } = await new CasesOptimizer(fake, createWorker).run({ ...SPEC, parameters: { ...SPEC.parameters, maxStress: 2, maxIterations: 30, betaInterval: 1, betaMax: 8 } }, { onProgress: ({ iterations }) => reported.push(...iterations) });
     expect(result.ended).toBe('max-iterations');
-    expect(result.iterations.at(-1)).toMatchObject({ number: 32, stress: expect.any(Number) as number });
-    expect(result.iterations.at(-2)).not.toHaveProperty('stress');
+    const all = [...reported, ...result.iterations];
+    expect(all.at(-1)).toMatchObject({ number: 32, stress: expect.any(Number) as number });
+    expect(all.at(-2)).not.toHaveProperty('stress');
   });
 
   let engine: FakeEngine;

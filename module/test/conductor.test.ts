@@ -143,6 +143,35 @@ it('shows a copy of the density, and the next one once the page has taken it', a
   expect(relay).toEqual([]);
 });
 
+it('leaves the density out where there is no memory for a copy, and shows the next one', async () => {
+  start(1, CASES);
+  await settled();
+  const density = Float32Array.of(1, 2);
+  vi.spyOn(density, 'slice').mockImplementationOnce(() => { throw new RangeError('Array buffer allocation failed'); });
+  running[0]?.report({ iterations: [], density });
+  running[0]?.report({ iterations: [], density });
+  expect(page.slice(1).map(({ message: m }) => (m.type === 'progress' && 'density' in m.progress ? m.progress.density : undefined))).toEqual([null, density]);
+});
+
+it('refuses its jobs before the core is there, and takes them afterwards', async () => {
+  const messages: FromEngine[] = [];
+  const early = createConductor((message) => messages.push(message), () => undefined, () => Promise.resolve({ run: () => Promise.resolve(RESULT), canResume: () => false, ...parts } as unknown as Conducted));
+  early.fromPage({ type: 'start', id: 1, spec: FIND });
+  await settled();
+  early.fromRelay({ type: 'ready', interface: INTERFACE, capabilities });
+  early.fromPage({ type: 'start', id: 2, spec: FIND });
+  await settled();
+  expect(messages).toMatchObject([{ type: 'failed', id: 1, issue: { code: 'unavailable' } }, { type: 'ready' }, { type: 'done', id: 2 }]);
+});
+
+it('takes an error of the browser with a number as its code for a crash', async () => {
+  start(1, FIND);
+  await settled();
+  running[0]?.fail(new DOMException('no', 'DataCloneError'));
+  await settled();
+  expect(answers().at(-1)).toEqual(['failed', 1, 'crashed']);
+});
+
 it('gives the arrays of a result away, but not those of a run that can go on', async () => {
   const result = { kind: 'find-frequencies', vibrations: [{ frequency: 1, shape: new Float32Array(3), moving: [0, 0, 0] }] } as const satisfies JobResult;
   for (const [id, keep, moved] of [[1, false, [result.vibrations[0].shape.buffer]], [2, true, []]] as const) {

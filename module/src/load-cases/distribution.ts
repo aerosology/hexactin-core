@@ -10,7 +10,7 @@
  * - for a part with weight, for the worst load case and for limits: `moving-asymptotes.ts`
  */
 import type { DesignState, EvaluateResult } from '../../../interface/protocol';
-import { MovingAsymptotes, type Quantity } from './moving-asymptotes';
+import { DOES_NOT_FIT, MovingAsymptotes, type Quantity } from './moving-asymptotes';
 import { stressLimits, type StressesBefore } from './stress-limits';
 
 export interface Goal {
@@ -74,7 +74,7 @@ export class Distribution {
   constructor(private readonly zones: Uint8Array, private readonly goal: Goal, from?: Pick<DesignState, 'design' | 'asymptotes'>) {
     const all = goal.aim === 'worst' ? Math.max(...goal.weights) : goal.weights.reduce((sum, w) => sum + w, 0);
     this.weights = goal.weights.map((w) => w / all);
-    if (from && from.design.length !== zones.length) throw new Error('the saved design does not fit this problem');
+    if (from && from.design.length !== zones.length) throw new Error(DOES_NOT_FIT);
     const start = goal.aim === 'volume' ? 1 : goal.volumeFraction;
     this.design = from ? Float64Array.from(from.design) : Float64Array.from(zones, (zone) => (zone === FREE ? start : zone === 1 ? 1 : 0));
     const quantities = (goal.aim === 'worst' ? goal.weights.length : 1) + goal.limits;

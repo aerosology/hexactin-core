@@ -38,8 +38,9 @@ export interface CasesOfPart {
   /** With `cases`, as in `analyze-part`. */
   readonly mirrorEach?: boolean;
   /**
-   * The slowest natural frequency is to become high, or the part light with at least `leastFrequency` once it is finished. The `cases` are then
-   * only looked at. Not with a `mesh`, `maxStress` or `mirrorEach`. All of a symmetric part is computed.
+   * The slowest natural frequency is to become high, or the part light with at least `leastFrequency` once it is finished; `volumeFraction` is then
+   * without effect. The `cases` are only looked at: without them no force acts, and `deformation` is `not-carried`. Not with a `mesh`, `maxStress`
+   * or `mirrorEach`. All of a symmetric part is computed.
    */
   readonly vibration?: Swinging & { readonly leastFrequency?: number };
 }

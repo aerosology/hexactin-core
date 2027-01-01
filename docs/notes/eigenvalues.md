@@ -22,7 +22,7 @@ in numerical tests with 8 to 15 frequencies within 1 to 5 % of each other, singl
 
 ## Computation in halves
 
-- **Both kinds of shapes are necessary.** For the bracket, the symmetric shapes alone would have given 2.2 times the correct lowest frequency and
+- **Both kinds of shapes are necessary.** For an angle bracket of 80 × 50 × 60 mm, the example part of the core up to version 0.19.1, the symmetric shapes alone would have given 2.2 times the correct lowest frequency and
   4 times the correct buckling factor.
 - **Early termination.** The search on one half ends as soon as one of its exact eigenvalues $`\mu`$, counted from the largest, is smaller than as
   many values of all halves as are wanted. For buckling the repeated search must be completed as well. An estimate instead of an exact value is
@@ -44,7 +44,7 @@ buckling, the result contains the factors found so far, and `atMost` the last es
 
 **Loads beside the part.** Where a load acts on a gap in the finished part, the gap is filled, as in the evaluation of the stress.
 
-**Effect of the cell size.** The following factors belong to the same design of the bracket, analyzed with different cells:
+**Effect of the cell size.** The following factors belong to the same design of this angle bracket, analyzed with different cells:
 
 | Cell size | 4 mm | 3 mm | 1.6 mm | 1.33 mm |
 |---|--:|--:|--:|--:|
@@ -60,7 +60,7 @@ triangles of such a surface would not move.
 
 ## Computing times
 
-Measured in Chromium in a cloud environment with 4 processors, for the bracket of the tests. "Whole part" means that the symmetry was not used.
+Measured in Chromium in a cloud environment with 4 processors, for the same angle bracket. "Whole part" means that the symmetry was not used.
 
 | Case | In halves | Whole part | Whole part, exact solutions |
 |---|--:|--:|--:|

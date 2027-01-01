@@ -1,4 +1,4 @@
-/** The lightest part with a natural frequency as high as asked for,. */
+/** The lightest part with a natural frequency as high as asked for. */
 import { expect, test } from '@playwright/test';
 import type { JobSpec } from '../../../interface/protocol';
 import type { Tools } from './page';

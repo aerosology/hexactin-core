@@ -194,6 +194,8 @@ The run ends when no density changes by more than the tolerance, or at the maxim
 
 ## Validation
 
+"The bracket" on this page is an angle bracket of 80 × 50 × 60 mm with a boss and three holes, the example part of the core up to version 0.19.1.
+
 | Check | Result |
 |---|---|
 | One load case compared with the [optimizer without load cases](optimization.md) | Compliance within 0.5 % after 30 iterations |
