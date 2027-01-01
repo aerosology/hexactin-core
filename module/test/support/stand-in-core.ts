@@ -238,6 +238,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     private before = 0;
     private refusal: Error | null = null;
     private withMesh = false;
+    private isNear = false;
     private holds = new Uint8Array();
     private effects = new Float64Array();
     private readonly mechanism: boolean;
@@ -257,6 +258,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       job.holds = Uint8Array.from({ length: problem.bolts }, (_, i) => i % 2);
       if (design && String(contact ?? '') !== String(job.holds)) throw error('bad-input', 'the saved design does not fit');
       job.before = 2;
+      job.isNear = p.near_material !== undefined;
       job.withMesh = problem.withMesh;
       job.effects = Float64Array.of(...Array<number>(10).fill(0), 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9);
       if (!problem.loads) job.refusal = noLoad();
@@ -389,6 +391,8 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     }
     private get showing() { return this.showsBest ? (this.best ?? 0) : this.done; }
     converged() { this.running(); return this.done >= 1000; }
+    /** Every ten iterations, near the material only */
+    changed_cells() { this.running(); return this.isNear && this.done > 1 && this.done % 10 === 1; }
     /** Every node shows the number of the iteration. */
     show_density() {
       this.running();

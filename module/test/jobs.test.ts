@@ -718,6 +718,15 @@ it('hands on how far from the material the small cells are computed', async () =
   expect(standIn.given.filter(([name]) => name === 'coarse')).toEqual([['coarse', 1, 4], ['coarse', 1]]);
 });
 
+it('compares no iteration that also changed the cells', async () => {
+  await start({ shared: true, stepMs: 210, mostThreads: 2 });
+  readAtOnce(1);
+  const { iterations } = resultOf('optimize', await run(1, { ...part(14), continuation: { coarseIterations: 2, nearMaterial: 4 } }));
+  const rows = [...reports().flatMap((p) => p.iterations), ...iterations];
+  // The turn of 11 is taken again in 12.
+  expect(rows.map((i) => i.threads)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1]);
+});
+
 it('looks for the number of threads with the graphics card too', async () => {
   await start({ shared: true, cardMs: 1, stepMs: 210, mostThreads: 2 });
   readAtOnce(1);

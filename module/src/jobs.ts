@@ -523,7 +523,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
           if (choice && last.number === coarse) {
             choice = newChoice();
             set_threads(threads);
-          } else tellChoice(ms, last.solverIterations, waited);
+          } else if (!job.changed_cells()) tellChoice(ms, last.solverIterations, waited);
         }
         return done;
       },

@@ -157,6 +157,12 @@ impl Run {
         })
     }
 
+    /// Whether the last iteration also took the time to change the cells.
+    pub fn changed_cells(&self) -> bool {
+        let changed = self.around.as_ref().and_then(|around| around.renewed);
+        changed.is_some_and(|after| self.job.state().iterations == after + 1)
+    }
+
     /// Determines anew which cells are near the material, if it is time to.
     pub(super) fn renew(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
         let Some(Around {

@@ -628,6 +628,11 @@ impl OptimizationJob {
         Ok(shown.map(|i| (&i).into()))
     }
 
+    /// Whether the last iteration also took the time to change the cells.
+    pub fn changed_cells(&self) -> Result<bool, Failure> {
+        Ok(self.running()?.changed_cells())
+    }
+
     pub fn converged(&self) -> Result<bool, Failure> {
         Ok(self.running()?.converged())
     }
