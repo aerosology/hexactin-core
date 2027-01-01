@@ -421,6 +421,11 @@ export interface AnalyzePartSpec extends Omit<OptimizePartSpec, 'kind' | 'contin
    */
   readonly loads?: readonly (readonly number[])[];
   /**
+   * From version 1.2.0 on. With several `loads`, a mirror plane of `symmetry` also halves what is computed where it keeps some of them and reverses others, as
+   * `find-symmetry` says with `each`. Without it the whole is computed there. The cells of the design differ, see `zones`.
+   */
+  readonly mirrorEach?: boolean;
+  /**
    * Places only the half with the smaller coordinates along x, y and z, for `place-density` and `displace`, whose grid is then that half:
    * every value per node or cell is one of it, and on the plane a node has its share of volume and loads in this half only. For parts
    * whose loads and supports `find-symmetry` calls `loaded`; `bad-input` for others, with an uneven number of cells there, a grid whose
@@ -858,8 +863,10 @@ export interface FoundSymmetry {
   readonly loaded: boolean;
   /** `loaded`, but the loads are reversed by it. */
   readonly reversed?: true;
+  /** From version 1.2.0 on. Not `loaded`, because it keeps some of the `loads` and reverses others: see `mirrorEach`. */
+  readonly each?: true;
   /**
-   * With `mesh`. `divided`: a mirror plane with borders between cells on it, so with `loaded` a share of the cells is enough.
+   * With `mesh`. `divided`: a mirror plane with borders between cells on it, so with `loaded` or `each` a share of the cells is enough.
    * `crossed`: the mesh falls onto itself, but the plane goes through cells, or it is a turn. `other`: the mesh does not fall onto
    * itself, and `optimize-part` refuses this symmetry.
    */

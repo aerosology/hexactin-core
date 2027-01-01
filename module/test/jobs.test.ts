@@ -410,6 +410,14 @@ describe('a part for an optimizer outside', () => {
     resultOf('evaluate', await run(6, { kind: 'evaluate', design, beta: 1 }));
   });
 
+  it('mirrors each load by itself only if asked to', async () => {
+    await start({ shared: false });
+    resultOf('analyze-part', await run(1, { ...placed(), symmetry: ['y'] }));
+    expect(standIn.given.map(([what]) => what)).not.toContain('each');
+    resultOf('analyze-part', await run(2, { ...placed(), symmetry: ['y'], mirrorEach: true }));
+    expect(standIn.given.at(-1)).toEqual(['each']);
+  });
+
   it('makes room for an optimization, and the other way round', async () => {
     await start({ shared: false });
     resultOf('analyze-part', await run(1, placed()));
@@ -495,10 +503,10 @@ describe('a part in a grid', () => {
     await start({ shared: false });
     const { surface, conditions } = part(1);
     const spec = { kind: 'find-symmetry', surface, conditions } as const;
-    expect(resultOf('find-symmetry', await run(1, spec)).found).toEqual([{ symmetry: 'x', loaded: true }, { symmetry: 'y', loaded: false }]);
+    expect(resultOf('find-symmetry', await run(1, spec)).found).toEqual([{ symmetry: 'x', loaded: true }, { symmetry: 'y', loaded: false }, { symmetry: 'z', loaded: false, each: true }]);
     expect(standIn.given[1]?.[0]).toBe(conditions[0]?.type === 'fixed' ? 'fix' : conditions[0]?.type);
     const mesh = { points: new Float64Array(), cellSizes: new Uint32Array(), nodes: new Uint32Array(), nodeOfPoint: new Uint32Array(), cellOfTriangle: new Uint32Array() };
-    expect(resultOf('find-symmetry', await run(2, { ...spec, mesh })).found).toEqual([{ symmetry: 'x', loaded: true, mesh: 'divided' }, { symmetry: 'y', loaded: false, mesh: 'crossed' }]);
+    expect(resultOf('find-symmetry', await run(2, { ...spec, mesh })).found).toEqual([{ symmetry: 'x', loaded: true, mesh: 'divided' }, { symmetry: 'y', loaded: false, mesh: 'crossed' }, { symmetry: 'z', loaded: false, each: true, mesh: 'other' }]);
     engine.send({ type: 'cancel', id: 3 });
     expect(await run(3, spec)).toMatchObject({ issue: { code: 'cancelled' } });
     expect(standIn.alive()).toEqual([]);

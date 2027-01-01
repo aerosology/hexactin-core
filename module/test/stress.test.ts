@@ -89,6 +89,41 @@ it('is the same for a symmetric part and for half of it', async () => {
   for (const key of ['mean', 'sum', 'finished'] as const) expect(half[key] / whole[key]).toBeCloseTo(1, 4);
 });
 
+it('is the same for half of a part that keeps one load and reverses the other', async () => {
+  const { part, grid } = await open(true);
+  const { parameters: { penalty, epsilon, filterRadius }, conditions, ...rest } = bracketPart(part, grid, CELL, 1, true);
+  const along = conditions[1];
+  if (along?.type !== 'force') throw new Error('there is a force');
+  const both = {
+    ...rest, kind: 'analyze-part', conditions: [...conditions, { ...along, force: [0, 30, 0] }], loads: [[1], [2]], parameters: { penalty, epsilon, filterRadius },
+  } as const;
+  const { found } = await run({ kind: 'find-symmetry', surface: part.surface, conditions: both.conditions, loads: both.loads });
+  expect(found).toEqual([{ symmetry: 'y', loaded: false, each: true }]);
+  // Without the field the whole is computed, as in version 1.1.
+  const cells = [];
+  const seen = [];
+  for (const change of [{ symmetry: [] }, {}, { mirrorEach: true }]) {
+    const { zones } = await run<'analyze-part'>({ ...both, ...change });
+    cells.push(zones.length);
+    const evaluated = await run({ kind: 'evaluate', design: new Float64Array(zones.length).fill(0.7), beta: 4, stress: { finished: true } });
+    seen.push({ evaluated, deformed: (await run({ kind: 'deform' })).loads });
+  }
+  const [whole, , half] = seen;
+  expect(cells).toEqual([cells[0], cells[0], (cells[0] ?? NaN) / 2]);
+  for (const load of [0, 1]) {
+    const [a, b] = [half, whole].map((of) => of?.evaluated.loads[load]);
+    const [u, v] = [half, whole].map((of) => of?.deformed[load]);
+    if (!a?.stress || !b?.stress || typeof u !== 'object' || typeof v !== 'object') throw new Error('the part carries each load');
+    expect(a.compliance / b.compliance).toBeCloseTo(1, 5);
+    expect(a.stress.mean / b.stress.mean).toBeCloseTo(1, 4);
+    expect(Number(a.stress.finished) / Number(b.stress.finished)).toBeCloseTo(1, 4);
+    // The triangles of the round faces are not quite the same on both sides.
+    const most = v.displacement.reduce((max, x) => Math.max(max, Math.abs(x)), 0);
+    expect(u.displacement).toHaveLength(v.displacement.length);
+    expect(u.displacement.every((x, i) => Math.abs(x - (v.displacement[i] ?? NaN)) < 1e-3 * most)).toBe(true);
+  }
+});
+
 it('says so where the finished part does not carry the load, and refuses a force of uncertain direction', async () => {
   const zones = await place(false);
   const empty = await run({ kind: 'evaluate', design: new Float64Array(zones.length).fill(0.01), beta: 32, stress: { finished: true } });
