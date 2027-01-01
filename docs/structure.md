@@ -12,6 +12,8 @@ still right is for whoever changes the file and for the review.
 | a message or a kind of job | `interface/protocol.ts`; `module/src/jobs.ts` has one case per kind; its struct in `core/topo-wasm/src/`; `INTERFACE` only with version 2.0 |
 | a parameter of an optimization | `Parameters` in `core/topo-core/src/problem.rs`; `core/topo-wasm/src/optimize.rs`; `OptimizeParameters` in `interface/protocol.ts` and `parametersOf` in `module/src/jobs.ts`; for the command line `core/topo-cli/src/part.rs` |
 | the loop of an optimization, or its goal | `core/topo-core/src/opt.rs` and the files in `opt/` |
+| load cases, or the goals of a frequency | `module/src/conducted.ts`; `module/src/load-cases/optimizer.ts`; `interface/cases.ts` |
+| natural frequencies, buckling | `module/src/vibration/frequencies.ts`, `module/src/buckling/factors.ts`; the search of both: `module/src/vibration/search.ts` |
 | the solver for grids of cubes | `core/topo-core/src/grid.rs`; its preconditioner `core/topo-core/src/grid/multigrid.rs` |
 | the solver for free meshes | `core/topo-core/src/mesh.rs`; its preconditioner `core/topo-core/src/mesh/multigrid.rs` |
 | the solver for a single layer | `core/topo-core/src/fronts.rs`, `core/topo-core/src/grid/plane.rs`, `core/topo-core/src/mesh/sheet.rs` |
@@ -31,6 +33,7 @@ still right is for whoever changes the file and for the review.
 | File | Task |
 |---|---|
 | `protocol.ts` | Every message and every kind of job with what it takes and returns: `Jobs`, `JobSpec`, `INTERFACE`. |
+| `cases.ts` | Load cases, natural frequencies and buckling: what their jobs take and return. |
 | `client.ts` | The page's side, `EngineClient`: runs jobs and replaces a core that crashed or hangs. |
 
 ## `module/src`
@@ -40,7 +43,11 @@ The core for the browser.
 | File | Task |
 |---|---|
 | `worker.ts` | What a page loads. |
-| `relay.ts` | `serveRelay` in that worker: always answers, passes on messages, writes the cancel word. |
+| `serve.ts` | `serve` answers the page in that worker. |
+| `conductor.ts` | `createConductor` behind it: takes the jobs that ask the core many times (`find-frequencies`, `find-buckling`, `optimize-part` with load cases or a frequency) and passes on all others. |
+| `conducted.ts` | `createConducted`: checks these jobs and starts them. Loaded with the first one. |
+| `relay.ts` | `createRelay` between it and the core: always answers, passes on messages, writes the cancel word; `connectRelay`, `coreWorker`. |
+| `start-core.ts` | `startCore`: a second core, for the other half of a symmetric part. |
 | `core-worker.ts` | The worker that computes: loads the core and serves the engine. |
 | `host.ts` | `serveEngine` connects the engine to its worker. |
 | `engine.ts` | `createEngine`: one job at a time, in steps. |
@@ -61,6 +68,51 @@ The core for the browser.
 | `step-save.ts` | `brepOf` and `solidOf`: a result as a body for STEP. |
 | `effects.ts` | `effectsOf` unpacks what each condition does. |
 | `issue.ts` | `issue`: an error with its code. |
+
+## `module/src/load-cases`
+
+| File | Task |
+|---|---|
+| `optimizer.ts` | `CasesOptimizer`: the loop for several load cases, with the core for each design; also for the goals of a frequency. |
+| `distribution.ts` | `Distribution`: which design comes next. |
+| `moving-asymptotes.ts` | `MovingAsymptotes`: the same for a part with weight, for the worst load case and for limits. |
+| `multipliers.ts` | `sharesOf`: how much each aim and limit counts, so that the highest aim becomes as low as possible. |
+| `symmetry.ts` | Keeps a design symmetric that is computed as a whole: `orbitsOf`, `average`. |
+| `stress-limits.ts` | `stressLimits`: what makes a part light and safe in each load case, from the stress of a design. |
+| `distribution.worker.ts` | Runs it in a worker. |
+
+## `module/src/vibration`
+
+| File | Task |
+|---|---|
+| `frequencies.ts` | `findFrequencies` asks the core and the worker in turn. |
+| `masses.ts` | `Masses` of the material and of a `Component`, which moves with its faces without stiffening them. |
+| `modes.ts` | `Vibrations`: the search with masses, and the share of them that swings along. |
+| `modes.worker.ts` | Runs it in a worker. |
+| `of-design.ts` | `DesignFrequencies`: the lowest natural frequency of each design of an optimizer, and its derivative. |
+| `on-grid.ts` | `OnGrid`: the search for the nodes of a grid that are at the part. |
+| `search.ts` | `Search`: the largest values and their movements, after Davidson. Also for buckling, as the rest below. |
+| `components.ts` | Masses that the part carries: `placeComponents` asks the engine for the nodes of their faces. |
+| `design.ts` | `DesignSearch`: the slowest vibrations of a design as one value, and what is needed for its derivative; `massAt`. |
+| `design.worker.ts` | `DesignSearch` in a worker; `ToWorker`, `FromWorker`. |
+| `displace.ts` | `displace`: what forces do to the part, exactly or roughly. |
+| `nodes.ts` | `PartNodes`: from the nodes of a grid to those at the part and back; `farthestBy1`. |
+| `eigen.ts` | `eigen`: values and vectors of a small symmetric matrix. |
+| `half.ts` | `Half`: from a grid to half of it and back; `halvesOf` a part that is the same on both sides. |
+| `side-by-side.ts` | `sideBySide` searches the halves on two cores; `largestOf` all of them. |
+| `smooth.ts` | `smoothMovements` to begin a search with. |
+| `around.ts` | `aroundPart`: values for the nodes around the part. |
+| `ask.ts` | `ask` a worker and wait for its answer. |
+
+## `module/src/buckling`
+
+| File | Task |
+|---|---|
+| `factors.ts` | `findBuckling` asks the core and the worker in turn. |
+| `forces.ts` | `StressForces`: what the stress does to a part that bends, cell by cell. |
+| `loaded.ts` | `withLoaded` makes the part solid where a load acts beside it. |
+| `on-grid.ts` | `OnGrid`: the search for the nodes of a grid that are at the part. |
+| `buckling.worker.ts` | Runs it in a worker. |
 
 ## `module/config`
 
