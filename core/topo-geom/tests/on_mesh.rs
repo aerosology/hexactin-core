@@ -270,8 +270,8 @@ fn no_force_acts_where_the_image_of_a_zone_is_void() {
     let all = [fixed(low), force(top, [0.0, 0.0, 5.0], Per::Total), zone];
     let load = with(|cx| {
         let own = volume(&part);
-        let images = images(&part.surface, &all, &[], &[Turn::mirror(0)], cx)?;
-        let folded = Folded::new(&own.mesh, &images, cx)?;
+        let images = images(&part.surface, &all, &[], &[Turn::mirror(0)], false, cx)?;
+        let folded = Folded::by_load(&own.mesh, &images, cx)?;
         place_on_mesh(&part.surface, own, STEEL, &all, Some(&folded), false, cx)
     })
     .unwrap()

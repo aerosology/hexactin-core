@@ -206,12 +206,13 @@ impl Solved for Whole<'_> {
 
     fn displacement(&self, node: usize) -> Vec3 {
         let u = self.solid.displacement.as_chunks::<3>().0;
-        self.folded.map_or_else(|| u[node], |f| f.displacement_at(u, node))
+        self.folded.map_or_else(|| u[node], |f| f.displacement_at(u, node, 0))
     }
 
     fn answer(&self, node: usize) -> Vec3 {
         let answer = self.solid.answer.as_chunks::<3>().0;
-        self.folded.map_or_else(|| answer[node], |f| f.answer_at(answer, node))
+        self.folded
+            .map_or_else(|| answer[node], |f| f.answer_at(answer, node, 0))
     }
 
     fn cell(&self, cell: usize) -> (usize, bool) {
@@ -564,8 +565,8 @@ impl Recalculation {
         } = solid;
         self.copies = 1;
         if let Some(folded) = folded {
-            stress = folded.unfold(stress.as_chunks::<1>().0)?.into_flattened();
-            displacement = folded.unfold(displacement.as_chunks::<3>().0)?.into_flattened();
+            stress = folded.unfold(stress.as_chunks::<1>().0, 0)?.into_flattened();
+            displacement = folded.unfold(displacement.as_chunks::<3>().0, 0)?.into_flattened();
             self.copies = folded.copies();
         }
         let (stress_at_nodes, moved_at_nodes) = (stress, displacement);

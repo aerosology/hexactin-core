@@ -16,12 +16,12 @@ mod tests;
 use crate::discretization::{CellKind, Discretization, Mesh, StressMean};
 use crate::faces::{Face, Layers, Place};
 use crate::gradients::{Gradients, LIMIT, Preconditioner, TOLERANCE};
-use crate::job::{Context, JobError, try_vec};
+use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::math;
 use crate::pool::{Parts, Pool};
 use crate::problem::{Parameters, Problem};
 use crate::stress::Fit;
-use crate::symmetry::{Image, Images};
+use crate::symmetry::{Image, Images, of_load};
 use crate::vector::{change, change_by, convert, slices, slices_mut, sum, to_single};
 use cells::{Shapes, Stiffness, by_kind};
 use filter::Filter;
@@ -43,6 +43,23 @@ type Vector32 = Vec<[f32; 3]>;
 /// Iterations with [`Sheet`] before giving up. Two or three are usual.
 const MOST_ON_SHEET: usize = 30;
 
+/// How the part is held, and the solvers for that
+struct Supports {
+    /// See [`Free::by_load`].
+    number: usize,
+    /// By place, components held at zero, in the frame of the place if it has one.
+    held: Vec<[bool; 3]>,
+    planes: Planes,
+    /// For a single layer of cells; see [`Free::solve_on_sheet`].
+    sheet: Option<Sheet<3>>,
+    /// Set up where it is needed first, as a cancel can reach it there.
+    multigrid: Option<Multigrid<3, 6>>,
+    /// Those of the multigrid method for the design, while it has the solid part.
+    estimates: Option<Estimates<3, 6>>,
+    /// Whether `multigrid` had the solid part last, or has it next
+    is_solid: bool,
+}
+
 pub struct Free {
     mesh: Sorted,
     shapes: Shapes,
@@ -60,9 +77,11 @@ pub struct Free {
     pairs: Vec<u32>,
     /// ∫ of the shape functions, for the places in [`Sorted::corners`].
     integrals: Vec<f64>,
-    /// By place, components held at zero, in the frame of the place if it has one.
-    held: Vec<[bool; 3]>,
-    planes: Planes,
+    supports: Supports,
+    /// What takes the place of `supports` under other loads
+    others: Vec<Supports>,
+    /// For each load, or once for all, the [`Supports::number`] of what holds the part under it
+    by_load: Vec<usize>,
     /// With what they add to the diagonal of the matrix.
     springs: Vec<(u32, [f64; 3])>,
     faces: Vec<Face<f64>>,
@@ -76,16 +95,10 @@ pub struct Free {
     supported: Vec<[bool; 3]>,
     physical: Vec<f64>,
     matrix: Vec<[[f64; 3]; 3]>,
-    /// For a single layer of cells; see [`Free::solve_on_sheet`].
-    sheet: Option<Sheet<3>>,
     /// In single precision, for `sheet`: the right-hand side and the solution
     single: [Vector32; 2],
-    /// Set up where it is needed first, as a cancel can reach it there.
-    multigrid: Option<Multigrid<3, 6>>,
     /// Whether it has the current density.
     on_levels: bool,
-    /// Those of the multigrid method for the design, while it has the solid part.
-    estimates: Option<Estimates<3, 6>>,
     /// Three components per place.
     gradients: Gradients<1>,
 }
@@ -266,8 +279,14 @@ fn out_of_frame(frame: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
 }
 
 impl Free {
-    /// At `planes` the part goes on as its image; only this share of it is computed.
-    pub fn new(mesh: &Mesh, problem: &Problem, parameters: &Parameters, planes: &[Images]) -> Result<Self, JobError> {
+    /// At the planes of `by_load` the part goes on as its image under each load, or under all of them if there is one entry;
+    /// only this share of it is computed.
+    pub fn new(
+        mesh: &Mesh,
+        problem: &Problem,
+        parameters: &Parameters,
+        by_load: &[Vec<Images>],
+    ) -> Result<Self, JobError> {
         let file = mesh;
         // Without threads: this takes far less time than the first iteration.
         let pool = &Pool::new();
@@ -365,15 +384,40 @@ impl Free {
             *held = std::array::from_fn(|c| problem.fixed[3 * *node as usize + c]);
         }
         let supported = solid::supported(&held, &springs, &faces, &layers)?;
-        let planes = Planes::new(planes, &mesh.place, &mut held);
         let layer = Layer::new(&mesh, &graph).map(Arc::new);
-        let sheet = layer.as_ref().and_then(|layer| {
-            let (each, unknowns) = planes.unknowns(layer, &held)?;
-            Sheet::new(layer.clone(), &graph, each, unknowns)
-        });
-        let of_sheet = if sheet.is_some() { nodes } else { 0 };
+        let supports_as = |number: usize, images: &[Images]| -> Result<Supports, JobError> {
+            let mut held = try_collect(held.iter().copied())?;
+            let planes = Planes::new(images, &mesh.place, &mut held);
+            let sheet = layer.as_ref().and_then(|layer| {
+                let (each, unknowns) = planes.unknowns(layer, &held)?;
+                Sheet::new(layer.clone(), &graph, each, unknowns)
+            });
+            Ok(Supports {
+                number,
+                held,
+                planes,
+                sheet,
+                multigrid: None,
+                estimates: None,
+                is_solid: false,
+            })
+        };
+        let supports = supports_as(0, by_load.first().map_or(&[], |images| images))?;
+        let mut others: Vec<Supports> = vec![];
+        let mut numbers = vec![];
+        for (number, images) in by_load.iter().enumerate() {
+            let first = by_load[..number].iter().position(|known| known == images);
+            numbers.push(first.unwrap_or(number));
+            if number > 0 && first.is_none() {
+                others.push(supports_as(number, images)?);
+            }
+        }
+        let has_sheet = others.iter().chain([&supports]).any(|own| own.sheet.is_some());
+        let of_sheet = if has_sheet { nodes } else { 0 };
         Ok(Self {
-            sheet,
+            supports,
+            others,
+            by_load: numbers,
             single: [try_vec([0.0; 3], of_sheet)?, try_vec([0.0; 3], of_sheet)?],
             on_levels: false,
             stiffness,
@@ -386,15 +430,11 @@ impl Free {
                 parameters.penalty,
                 parameters.bending_modes,
             ),
-            held,
-            planes,
             springs,
             filter: Filter::new(graph.clone(), values, layer)?,
             filtered: try_vec(0.0, nodes)?,
             physical: try_vec(0.0, nodes)?,
             matrix: try_vec([[0.0; 3]; 3], graph.half.entries())?,
-            multigrid: None,
-            estimates: None,
             gradients: Gradients::new(3 * nodes)?,
             shapes,
             mesh,
@@ -422,7 +462,7 @@ impl Free {
     fn motions(&self) -> Result<Vec<[[f64; 3]; 6]>, JobError> {
         let mut motions = try_vec([[0.0; 3]; 6], self.mesh.points.len())?;
         for (place, ((motions, [x, y, z]), held)) in
-            (0..).zip(motions.iter_mut().zip(&self.mesh.points).zip(&self.held))
+            (0..).zip(motions.iter_mut().zip(&self.mesh.points).zip(&self.supports.held))
         {
             *motions = [
                 [1.0, 0.0, 0.0],
@@ -433,7 +473,7 @@ impl Free {
                 [-y, *x, 0.0],
             ];
             for motion in motions {
-                if let Some(frame) = self.planes.frame(place) {
+                if let Some(frame) = self.supports.planes.frame(place) {
                     *motion = into_frame(frame, *motion);
                 }
                 for (value, held) in motion.iter_mut().zip(held) {
@@ -499,17 +539,17 @@ impl Free {
                 }
             }
         }
-        if !self.planes.frames.is_empty() {
-            for i in 0..self.held.len() {
+        if !self.supports.planes.frames.is_empty() {
+            for i in 0..self.supports.held.len() {
                 // SAFETY: nothing else uses the matrix any more.
                 let row = unsafe { matrix.part(half.row(i).start, half.row(i).len()) };
-                let own = self.planes.frame(i as u32);
+                let own = self.supports.planes.frame(i as u32);
                 for (&j, block) in half.columns(i).iter().zip(row) {
                     // The block has a column for each component at `j`.
                     if let Some(frame) = own {
                         *block = block.map(|column| into_frame(frame, column));
                     }
-                    if let Some(frame) = self.planes.frame(j) {
+                    if let Some(frame) = self.supports.planes.frame(j) {
                         let columns = *block;
                         *block = std::array::from_fn(|c| {
                             std::array::from_fn(|r| (0..3).map(|k| frame[c][k] * columns[k][r]).sum())
@@ -519,11 +559,11 @@ impl Free {
             }
         }
         // A held component keeps only its entry on the diagonal.
-        for (i, held) in self.held.iter().enumerate() {
+        for (i, held) in self.supports.held.iter().enumerate() {
             // SAFETY: nothing else uses the matrix any more.
             let row = unsafe { matrix.part(half.row(i).start, half.row(i).len()) };
             for (&j, block) in half.columns(i).iter().zip(row) {
-                let other = self.held[j as usize];
+                let other = self.supports.held[j as usize];
                 if held.iter().chain(&other).any(|h| *h) {
                     for c in 0..3 {
                         for r in 0..3 {
@@ -545,7 +585,7 @@ impl Free {
         self.physical = own;
         self.assemble(cx.pool);
         cx.check_cancelled()?;
-        if let Some(sheet) = &mut self.sheet {
+        if let Some(sheet) = &mut self.supports.sheet {
             sheet.forget();
         }
         self.on_levels = false;
@@ -553,16 +593,16 @@ impl Free {
     }
 
     fn update_levels(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
-        if self.multigrid.is_none() {
-            let held: Vec<bool> = self.held.iter().map(|h| *h == [true; 3]).collect();
+        if self.supports.multigrid.is_none() {
+            let held: Vec<bool> = self.supports.held.iter().map(|h| *h == [true; 3]).collect();
             let graph = self.graph.clone();
             let nodes = Nodes {
                 points: self.mesh.points.clone(),
                 motions: self.motions()?,
             };
-            self.multigrid = Some(Multigrid::new(cx, graph, SMOOTHING, &held, &nodes)?);
+            self.supports.multigrid = Some(Multigrid::new(cx, graph, SMOOTHING, &held, &nodes)?);
         }
-        if let Some(multigrid) = &mut self.multigrid {
+        if let Some(multigrid) = &mut self.supports.multigrid {
             multigrid.update(cx, &self.matrix)?;
         }
         self.on_levels = true;
@@ -572,7 +612,7 @@ impl Free {
     /// Solves for `gradients.b`; `NotConverged` where that is not possible.
     fn solve_on_sheet(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
         let (pool, load) = (cx.pool, self.gradients.b[0].as_chunks().0);
-        let Some(sheet) = &mut self.sheet else {
+        let Some(sheet) = &mut self.supports.sheet else {
             return Err(JobError::NotConverged { iterations: 0 });
         };
         if !sheet.prepare(cx, &self.matrix, load)? {
@@ -599,7 +639,7 @@ impl Free {
 
     fn solve_by_place(&mut self, cx: &Context<'_>) -> Result<usize, JobError> {
         let pool = cx.pool;
-        if self.sheet.is_some() {
+        if self.supports.sheet.is_some() {
             match self.solve_on_sheet(cx) {
                 Err(JobError::NotConverged { iterations: 0 }) => {}
                 Err(JobError::NotConverged { .. }) => self.gradients.x[0].fill(0.0),
@@ -609,7 +649,7 @@ impl Free {
         if !self.on_levels {
             self.update_levels(cx)?;
         }
-        let Some(multigrid) = &mut self.multigrid else {
+        let Some(multigrid) = &mut self.supports.multigrid else {
             return Err(JobError::BadInput("the density comes before the load".into()));
         };
         // In double precision: rounded to single, a bent slender part loses more digits than the tolerance allows.
@@ -734,20 +774,23 @@ impl Discretization for Free {
     }
 
     fn set_density(&mut self, cx: &Context<'_>, physical: &[f64]) -> Result<(), JobError> {
-        if let (Some(multigrid), Some(_)) = (&mut self.multigrid, self.material.solid_above) {
-            match self.estimates.take() {
+        let own = &mut self.supports;
+        if let (Some(multigrid), true) = (&mut own.multigrid, own.is_solid) {
+            match own.estimates.take() {
                 Some(mut estimates) => multigrid.swap(&mut estimates),
                 // The solid part came first.
                 None => drop(multigrid.forget()?),
             }
         }
+        own.is_solid = false;
         self.update(cx, physical, None)
     }
 
     fn set_solid(&mut self, cx: &Context<'_>, physical: &[f64], level: f64) -> Result<(), JobError> {
-        if let (Some(multigrid), None) = (&mut self.multigrid, &self.estimates) {
-            self.estimates = Some(multigrid.forget()?);
+        if let (Some(multigrid), None) = (&mut self.supports.multigrid, &self.supports.estimates) {
+            self.supports.estimates = Some(multigrid.forget()?);
         }
+        self.supports.is_solid = true;
         self.update(cx, physical, Some(level))
     }
 
@@ -783,6 +826,18 @@ impl Discretization for Free {
         Ok(self.stiffness * energy)
     }
 
+    fn set_load(&mut self, number: usize) -> bool {
+        if self.others.is_empty() {
+            return false;
+        }
+        let wanted = *of_load(&self.by_load, number);
+        let Some(other) = self.others.iter_mut().find(|other| other.number == wanted) else {
+            return false;
+        };
+        std::mem::swap(&mut self.supports, other);
+        true
+    }
+
     fn set_contact(&mut self, holds: &[bool]) {
         self.layers.set_contact(holds);
     }
@@ -801,7 +856,7 @@ impl Discretization for Free {
         assert!(f.len() == u.len() && f.len().is_multiple_of(size));
         let mut most = 0;
         for (f, u) in f.chunks_exact(size).zip(u.chunks_exact_mut(size)) {
-            let (stiffness, held, planes) = (self.stiffness, &self.held, &self.planes);
+            let (stiffness, held, planes) = (self.stiffness, &self.supports.held, &self.supports.planes);
             let node = &self.mesh.node;
             for (to, from, factor) in [(&mut self.gradients.b, f, 1.0), (&mut self.gradients.x, &*u, stiffness)] {
                 change(pool, [to[0].as_chunks_mut::<3>().0], |piece, [to]| {
@@ -817,7 +872,7 @@ impl Discretization for Free {
             }
             most = most.max(self.solve_by_place(cx)?);
             let mut found = std::mem::take(&mut self.gradients.x[0]);
-            for (place, frame) in &self.planes.frames {
+            for (place, frame) in &self.supports.planes.frames {
                 let own = &mut found.as_chunks_mut::<3>().0[*place as usize];
                 *own = out_of_frame(frame, *own);
             }
@@ -888,7 +943,7 @@ impl Discretization for Free {
         let mut forces = try_vec([0.0; 3], self.nodes())?;
         for cell in 0..mesh.cells() {
             let corners = mesh.corners(cell);
-            if !corners.iter().any(|n| self.held[*n as usize].contains(&true)) {
+            if !corners.iter().any(|n| self.supports.held[*n as usize].contains(&true)) {
                 continue;
             }
             by_kind!(self.shapes, mesh.kinds[cell], |shape| {
@@ -919,7 +974,7 @@ impl Discretization for Free {
             }
             for (node, to) in piece.zip(to) {
                 let (at, mut fit) = (mesh.points[node], Fit::default());
-                let images = self.planes.images(node as u32);
+                let images = self.supports.planes.images(node as u32);
                 for cell in &around[first[node] as usize..first[node + 1] as usize] {
                     let cell = *cell as usize;
                     by_kind!(self.shapes, mesh.kinds[cell], |shape| {

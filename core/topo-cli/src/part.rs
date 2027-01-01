@@ -454,6 +454,7 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         conditions: conditions.clone(),
         together: vec![],
         chosen,
+        mirror_each: false,
         half: [None; 3],
     };
     let mut stage = Stage::Part(part, start);
@@ -476,7 +477,11 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         }
     }
     let mut density = vec![0.0; grid.node_count()];
-    run.read(run.job().physical().as_chunks::<1>().0, density.as_chunks_mut::<1>().0)?;
+    run.read(
+        run.job().physical().as_chunks::<1>().0,
+        0,
+        density.as_chunks_mut::<1>().0,
+    )?;
     // As `shownFrom` in `interface/protocol.ts`
     let largest = density.iter().fold(0.0, |most: f32, x| most.max(*x));
     let level = f64::from(largest / 2.0).min(0.5);

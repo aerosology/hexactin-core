@@ -26,6 +26,14 @@ impl Loads {
     }
 }
 
+/// Along x, y and z: what goes on beyond the end of a grid as the image of what is before it
+pub type Mirrored = [Option<Loads>; 3];
+
+/// The entry for a load, where there is one for each or a single one for all
+pub(crate) fn of_load<T>(entries: &[T], load: usize) -> &T {
+    &entries[if entries.len() == 1 { 0 } else { load }]
+}
+
 /// A map of space that lays a box of cubes over itself and leaves its middle where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Turn {
@@ -218,7 +226,7 @@ impl Image {
 }
 
 /// A node on one or several planes that the computed share of a mesh ends at.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Images {
     pub node: u32,
     /// All that leave it where it is.
@@ -232,8 +240,8 @@ pub struct Symmetry {
     turns: Vec<Turn>,
     /// The axes along which only the half with the smaller coordinates is computed.
     halved: [bool; 3],
-    /// Those of them whose mirroring reverses the loads
-    reversed: [bool; 3],
+    /// Those of them whose mirroring reverses the loads: for each load, or once for all of them
+    reversed: Vec<[bool; 3]>,
     /// See [`Symmetry::moving`].
     moving: Option<[Loads; 3]>,
 }
@@ -256,13 +264,13 @@ impl Symmetry {
         Self {
             turns,
             halved,
-            reversed: [false; 3],
+            reversed: vec![[false; 3]],
             moving: None,
         }
     }
 
-    /// The halved axes whose mirroring [reverses](Loads::Reversed) the loads
-    pub fn with_reversed(self, reversed: [bool; 3]) -> Self {
+    /// The halved axes whose mirroring [reverses](Loads::Reversed) the loads: one entry for all of them or one for each
+    pub fn with_reversed(self, reversed: Vec<[bool; 3]>) -> Self {
         Self { reversed, ..self }
     }
 
@@ -285,26 +293,28 @@ impl Symmetry {
         1 << self.halved.iter().filter(|h| **h).count()
     }
 
-    /// What lies beyond the end of the computed grid along each axis: nothing, or its image with these loads.
-    pub(crate) fn mirrored(&self) -> [Option<Loads>; 3] {
-        std::array::from_fn(|d| self.halved[d].then(|| self.movement(d)))
+    /// What lies beyond the end of the computed grid along each axis: nothing, or its image as under these loads. For each
+    /// load, or once for all of them.
+    pub(crate) fn mirrored(&self) -> Vec<Mirrored> {
+        let of = |load| std::array::from_fn(|d| self.halved[d].then(|| self.movement(load, d)));
+        (0..self.reversed.len()).map(of).collect()
     }
 
-    fn loads(&self, axis: usize) -> Loads {
-        if self.reversed[axis] {
+    fn loads(&self, load: usize, axis: usize) -> Loads {
+        if of_load(&self.reversed, load)[axis] {
             Loads::Reversed
         } else {
             Loads::Kept
         }
     }
 
-    fn movement(&self, axis: usize) -> Loads {
-        self.moving.map_or_else(|| self.loads(axis), |like| like[axis])
+    fn movement(&self, load: usize, axis: usize) -> Loads {
+        self.moving.map_or_else(|| self.loads(load, axis), |like| like[axis])
     }
 
-    /// The displacement on the other side of a halved axis, as [`Symmetry::unfold`] needs it
-    pub fn displacement(&self, u: [f64; 3], axis: usize) -> [f64; 3] {
-        self.movement(axis).of(Turn::mirror(axis).vector(u))
+    /// The displacement under a load on the other side of a halved axis, as [`Symmetry::unfold`] needs it
+    pub fn displacement(&self, u: [f64; 3], axis: usize, load: usize) -> [f64; 3] {
+        self.movement(load, axis).of(Turn::mirror(axis).vector(u))
     }
 
     pub fn is_halved(&self) -> bool {
@@ -358,7 +368,7 @@ impl Symmetry {
             ));
         }
         for axis in (0..3).filter(|d| self.halved[*d]) {
-            half = halve(&half, axis, self.loads(axis), self.movement(axis), inside, problem)?;
+            half = halve(&half, axis, &|load| self.loads(load, axis), inside, problem)?;
         }
         Ok(half)
     }
@@ -445,13 +455,12 @@ pub(crate) fn average(orbits: &[u32], values: &mut [f64]) -> Result<(), JobError
     Ok(())
 }
 
-/// Leaves the half with the smaller coordinates along `axis`. On the plane between both, a node carries half of its load
-/// and cannot leave the plane; where the `movement` is reversed it cannot move within the plane.
+/// Leaves the half with the smaller coordinates along `axis`. On the plane between both, a node carries half of its load.
+/// `loads` says what the mirroring makes of the load with a number. What the plane holds is up to the solver.
 fn halve(
     grid: &Grid,
     axis: usize,
-    loads: Loads,
-    movement: Loads,
+    loads: &dyn Fn(usize) -> Loads,
     inside: &mut Vec<[f32; 8]>,
     problem: &mut Problem,
 ) -> Result<Grid, JobError> {
@@ -476,7 +485,7 @@ fn halve(
     let (count, all) = (cells.map(|c| c + 1), grid.cells.map(|c| c + 1));
     let nodes = half.node_count();
     // A load, or the weights of an output
-    let halved = |values: &[f64]| -> Result<Vec<f64>, JobError> {
+    let halved = |values: &[f64], loads: Loads| -> Result<Vec<f64>, JobError> {
         let values = values.as_chunks::<3>().0;
         let mut half = try_vec([0.0; 3], if values.is_empty() { 0 } else { nodes })?;
         for (node, half) in half.iter_mut().enumerate() {
@@ -490,12 +499,13 @@ fn halve(
         Ok(half.into_flattened())
     };
     let mut halves = room_for(problem.load.len())?;
-    for load in problem.load.chunks_exact(3 * grid.node_count()) {
-        halves.extend(halved(load)?);
+    for (n, load) in problem.load.chunks_exact(3 * grid.node_count()).enumerate() {
+        halves.extend(halved(load, loads(n))?);
     }
     problem.load = halves;
-    problem.output = halved(&problem.output)?;
-    let image = loads.of(mirror.vector(problem.body_force));
+    problem.output = halved(&problem.output, loads(0))?;
+    // It acts with every load, so all of them go on as it does.
+    let image = loads(0).of(mirror.vector(problem.body_force));
     problem.body_force = std::array::from_fn(|c| 0.5 * (problem.body_force[c] + image[c]));
     problem.weightless.retain_mut(|cell| {
         let at = place(grid.cells, *cell);
@@ -514,9 +524,6 @@ fn halve(
         let on_plane = at[axis] == cells[axis];
         let own = number(all, at);
         *fixed = problem.fixed.as_chunks::<3>().0[own];
-        for (c, fixed) in fixed.iter_mut().enumerate() {
-            *fixed |= on_plane && (c == axis) == (movement == Loads::Kept);
-        }
         if let Some(spring) = springs.get_mut(node) {
             let share = if on_plane { 0.5 } else { 1.0 };
             *spring = problem.springs.as_chunks::<3>().0[own].map(|k| share * k);

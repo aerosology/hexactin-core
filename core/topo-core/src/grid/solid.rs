@@ -1,11 +1,10 @@
 //! What of a grid is solid where the density exceeds a level: its bodies, and the volume around each node.
 
 use super::elasticity::{FAR, NEAR, stored_row};
-use super::{Cubes, corners, nodes};
+use super::{Cubes, corners, holds, nodes};
 use crate::bodies::{Bodies, around};
 use crate::discretization::{Volumes, number, place, range_of, share_above};
 use crate::job::{JobError, try_vec};
-use crate::symmetry::Loads;
 
 /// Of the shape function of corner `a` at the Gauss point `q`, by point and corner
 fn weights() -> [[f64; 8]; 8] {
@@ -70,9 +69,8 @@ fn supports(cubes: &Cubes) -> Result<Vec<Support>, JobError> {
     let count = cubes.layout.cells.map(|cells| cells + 1);
     for (node, at) in nodes(&cubes.layout) {
         let on_plane = |d: usize| place(count, node)[d] + 1 == count[d];
-        let by_plane = |c: usize| {
-            (0..3).any(|d| cubes.mirrored[d].is_some_and(|like| (c == d) == (like == Loads::Kept)) && on_plane(d))
-        };
+        let by_plane =
+            |c: usize| (0..3).any(|d| cubes.mirrored[d].is_some_and(|like| holds(like, d, c)) && on_plane(d));
         let along = std::array::from_fn(|c| at_place[at].along[c] && !by_plane(c));
         let real = (0..3).any(|c| along[c] && !everywhere[c]);
         all[node] = Support { along, real };

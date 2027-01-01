@@ -275,6 +275,7 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
     if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
     if (spec.kind === 'analyze-part') {
       actTogether(problem, spec.loads);
+      if (spec.mirrorEach) problem.mirror_each();
       if (spec.half) problem.half(Uint8Array.from(spec.half, (like) => HALVES.indexOf(like)));
       p.for_evaluation = !isHalf(spec.half);
     } else {
@@ -483,7 +484,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
 
   function findSymmetry(id: JobId, spec: JobSpec<'find-symmetry'>): RunningJob {
     let found: FindSymmetryResult['found'] = [];
-    const listed = (numbers: Uint8Array): FindSymmetryResult['found'] => SYMMETRIES.flatMap((symmetry, i) => (numbers[i] ? [{ symmetry, loaded: numbers[i] > 1, ...(numbers[i] === 3 && { reversed: true }) }] : []));
+    const listed = (numbers: Uint8Array): FindSymmetryResult['found'] => SYMMETRIES.flatMap((symmetry, i) => (numbers[i] ? [{ symmetry, loaded: numbers[i] === 2 || numbers[i] === 3, ...(numbers[i] === 3 && { reversed: true }), ...(numbers[i] === 4 && { each: true }) }] : []));
     return {
       step() {
         const material = { young: 1, poisson: 0 }; // does not matter here, nor does the grid of a part

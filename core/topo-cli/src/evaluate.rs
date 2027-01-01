@@ -34,14 +34,14 @@ pub fn evaluate(out: &mut Outcome, cx: &Context<'_>) -> Result<Values> {
     let (stress, moved) = (solid.stress.as_chunks::<1>().0, solid.displacement.as_chunks::<3>().0);
     let taken_out;
     let (mesh, density, stress, displacement) = if let Some(volume) = &part.volume {
-        let density = run.on_mesh(run.job().physical().as_chunks::<1>().0)?;
-        let own = density.zip(run.on_mesh(stress)?).zip(run.on_mesh(moved)?);
+        let density = run.on_mesh(run.job().physical().as_chunks::<1>().0, 0)?;
+        let own = density.zip(run.on_mesh(stress, 0)?).zip(run.on_mesh(moved, 0)?);
         let ((density, stress), displacement) = own.ok_or("the run has lost its mesh")?;
         (&volume.mesh, density, stress, displacement)
     } else {
         let mut in_grid = (vec![[0.0]; run.nodes()], vec![[0.0; 3]; run.nodes()]);
-        run.read(stress, &mut in_grid.0)?;
-        run.read(moved, &mut in_grid.1)?;
+        run.read(stress, 0, &mut in_grid.0)?;
+        run.read(moved, 0, &mut in_grid.1)?;
         let (mesh, nodes) = cubes(&part.surface, &part.grid, cx)?;
         taken_out = mesh;
         let nodes = || nodes.iter().map(|n| *n as usize);

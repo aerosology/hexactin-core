@@ -267,7 +267,7 @@ fn run(
         let grid = plan(surface, cell, chosen, false, cx)?.grid;
         let placed = place(surface, &grid, STEEL, conditions, None, cx)?;
         let of = match computed {
-            Some(turns) => symmetry(surface, conditions, &[], turns, cx)?,
+            Some(turns) => symmetry(surface, conditions, &[], turns, false, cx)?,
             None => Symmetry::new(&[], [false; 3]),
         };
         let (inside, problem) = (Some(placed.inside), placed.problem);
@@ -332,7 +332,7 @@ fn a_quarter_of_a_part_agrees_with_the_whole() {
 #[test]
 fn only_what_the_loads_share_is_halved_and_what_the_part_lacks_is_refused() {
     let (surface, conditions) = plate();
-    let of = |chosen: &[Turn]| with(|cx| symmetry(&surface, &conditions, &[], chosen, cx));
+    let of = |chosen: &[Turn]| with(|cx| symmetry(&surface, &conditions, &[], chosen, false, cx));
     let [x, y, z] = [0, 1, 2].map(Turn::mirror);
     assert_eq!(of(&[x, y, z]).unwrap(), Symmetry::new(&[x, y, z], [false, true, true]));
     let refused = of(&[turns()[3]]).unwrap_err().to_string();
@@ -492,10 +492,10 @@ fn half_and_quarter_of_a_box_agree_with_the_whole() {
             while run.step(cx).unwrap() == Status::Running {}
             let mut shown = vec![0.0; run.nodes()];
             let physical = run.job().physical().as_chunks::<1>().0;
-            run.read(physical, shown.as_chunks_mut::<1>().0).unwrap();
+            run.read(physical, 0, shown.as_chunks_mut::<1>().0).unwrap();
             let solid = run.job_mut().solid(cx, 0.3, 0).unwrap().unwrap();
             let mut moved = vec![0.0; 3 * run.nodes()];
-            run.read(solid.displacement.as_chunks::<3>().0, moved.as_chunks_mut::<3>().0)
+            run.read(solid.displacement.as_chunks::<3>().0, 0, moved.as_chunks_mut::<3>().0)
                 .unwrap();
             (
                 run.job().last().unwrap().compliance,

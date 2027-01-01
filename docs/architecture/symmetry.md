@@ -52,7 +52,8 @@ other within $`10^{-4}`$ of the diagonal is refused for the selected symmetry.
 
 ## Symmetric and antisymmetric loads
 
-Loads and, for mechanisms, the output may both be symmetric or both antisymmetric, but not one of each.
+Loads and, for mechanisms, the output may both be symmetric or both antisymmetric, but not one of each. Several loads that are analyzed
+separately can differ, see [below](#several-loads).
 
 Let $`\mathbf n`$ be the normal of the plane and $`\mathbf u`$ the displacement on it.
 
@@ -72,6 +73,34 @@ reversal.
 
 Loads of [uncertain direction](optimization.md#loads-of-uncertain-direction) do not permit a reduced model, as most of their directions are not
 symmetric.
+
+### Several loads
+
+With several [loads for an optimizer of the page](../../interface/README.md#using-an-optimizer-of-the-page), each one has its own solution. A reflection
+can therefore keep one load and reverse another: the design is symmetric under all of them, and only the condition on the plane differs from load to
+load. On request (`mirrorEach` in `analyze-part`) the reduced model is used in this case as well, each load with the conditions on the planes that
+belong to it. Without the request the whole part is analyzed and the sensitivities are averaged. `find-symmetry` reports such a reflection with `each`.
+
+An example is a bracket with one load along each axis:
+
+| Load along | Plane normal to x | Plane normal to z |
+|---|---|---|
+| x | Antisymmetric | Symmetric |
+| y | Symmetric | Symmetric |
+| z | Symmetric | Antisymmetric |
+
+Each single load has to be symmetric or antisymmetric by itself. A body force acts together with every load, so all loads have to behave as it does.
+Bolts only permit symmetric loads.
+
+Another condition on the plane is another stiffness matrix, so the matrix is set up once per load and iteration. Without this, loads share it unless
+bolts are present. Measured with a bracket in a grid of 331,240 cells, two planes and one load along each axis, 4 threads on the command line:
+
+| | Whole part | Quarter |
+|---|--:|--:|
+| Processor time of the first four evaluations | 117 s | 27 s |
+| Highest memory use | 324 MB | 106 MB |
+
+The compliances of both agree within $`2 \cdot 10^{-7}`$, as do their sum and the compliance of the three forces acting at once on the whole part.
 
 Compliance, volume and output displacement always refer to the whole part. Density, stress and displacement are returned for the whole grid as
 well; only the saved design (`DesignState.design`) contains the computed cells alone.

@@ -79,6 +79,7 @@ impl Beam {
                 conditions,
                 together: vec![],
                 chosen: self.chosen.clone(),
+                mirror_each: false,
                 half,
             };
             let parameters = Parameters {

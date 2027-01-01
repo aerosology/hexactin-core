@@ -142,7 +142,7 @@ fn a_half_agrees_with_the_whole_on_any_number_of_threads() {
         with(threads, |cx| {
             // The load is reversed across the plane.
             let symmetry = Symmetry::new(&[Turn::mirror(1)], [false, halved, false]);
-            let symmetry = symmetry.with_reversed([false, halved, false]);
+            let symmetry = symmetry.with_reversed(vec![[false, halved, false]]);
             let parameters = Parameters {
                 max_iterations: 90,
                 ..PARAMETERS

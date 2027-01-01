@@ -298,7 +298,7 @@ fn half_of_a_part_has_the_stress_of_the_whole() {
         let problem = beam(&grid, &forces, 1.5);
         assert_eq!(mirror.loads(&grid, &problem), Some(loads));
         let reversed = [false, loads == Loads::Reversed, false];
-        let symmetry = Symmetry::new(&[mirror], [false, true, false]).with_reversed(reversed);
+        let symmetry = Symmetry::new(&[mirror], [false, true, false]).with_reversed(vec![reversed]);
         let half = Optimization::on_symmetric_grid(&grid, None, problem.clone(), &symmetry, PARAMETERS, None);
         let of = |job: &mut Optimization, design: &[f64]| finished(job, design, 4.0);
         let whole = of(&mut start(&grid, problem, PARAMETERS), &all);

@@ -204,11 +204,51 @@ fn nodes(layout: &Layout, fronts: &Fronts) -> impl Iterator<Item = ([usize; 2], 
     })
 }
 
+/// For both planes of nodes, by node and component
+type OnPlanes<T> = [Vec<[T; 3]>; 2];
+
+/// What is fixed, and the springs
+fn on_planes(layout: &Layout, held: &Held<f64>) -> (OnPlanes<bool>, OnPlanes<f64>) {
+    let nx = layout.cells[0] + 1;
+    let nodes = nx * (layout.cells[1] + 1);
+    let mut fixed = [vec![[false; 3]; nodes], vec![[false; 3]; nodes]];
+    let mut springs = [vec![[0.0; 3]; nodes], vec![[0.0; 3]; nodes]];
+    let at = |place: u32| {
+        let [i, j, k] = layout.position(place as usize);
+        (k, i + nx * j)
+    };
+    for c in 0..3 {
+        for place in &held.fixed[c] {
+            let (k, node) = at(*place);
+            fixed[k][node][c] = true;
+        }
+        for (place, stiffness) in &held.springs[c] {
+            let (k, node) = at(*place);
+            springs[k][node][c] = *stiffness;
+        }
+    }
+    (fixed, springs)
+}
+
+fn fixed_unknowns([low, _]: &OnPlanes<bool>, unknowns: usize) -> Vec<bool> {
+    low.iter().flat_map(|held| &held[..unknowns]).copied().collect()
+}
+
+fn springs_of_cells([low, high]: &OnPlanes<f64>, around: &[f64], unknowns: usize) -> Vec<f64> {
+    low.iter()
+        .zip(high)
+        .zip(around)
+        .flat_map(|((a, b), around)| (0..unknowns).map(move |c| (a[c] + b[c]) / f64::max(*around, 1.0)))
+        .collect()
+}
+
 /// K of such a layer.
 pub struct Sheet {
     plane: Plane,
     /// The matrices of the Gauss points of the lower half of a cell and of those above them, for stiffness 1.
     shares: [Vec<f64>; 4],
+    /// How many cells use each node of a plane
+    around: Vec<f64>,
     /// By unknown
     fixed: Vec<bool>,
     /// By unknown: what each cell around it has of the springs at a node.
@@ -235,23 +275,7 @@ impl Sheet {
         for node in (0..cells).filter(|cell| used(*cell)).flat_map(|cell| corners(nx, cell)) {
             around[node] += 1.0;
         }
-        // Both planes, by node and component
-        let mut fixed = [vec![[false; 3]; around.len()], vec![[false; 3]; around.len()]];
-        let mut springs = [vec![[0.0; 3]; around.len()], vec![[0.0; 3]; around.len()]];
-        let at = |place: u32| {
-            let [i, j, k] = layout.position(place as usize);
-            (k, i + nx * j)
-        };
-        for c in 0..3 {
-            for place in &held.fixed[c] {
-                let (k, node) = at(*place);
-                fixed[k][node][c] = true;
-            }
-            for (place, stiffness) in &held.springs[c] {
-                let (k, node) = at(*place);
-                springs[k][node][c] = *stiffness;
-            }
-        }
+        let (fixed, springs) = on_planes(&layout, held);
         let same = |(a, b): (&f64, &f64)| (a - b).abs() <= SAME * (a + b);
         let [low, high] = springs.each_ref().map(|springs| springs.as_flattened());
         if fixed[0] != fixed[1] || !low.iter().zip(high).all(same) {
@@ -284,16 +308,20 @@ impl Sheet {
                 }
                 share
             }),
-            fixed: fixed[0].iter().flat_map(|held| &held[..d]).copied().collect(),
-            springs: low
-                .chunks(3)
-                .zip(high.chunks(3))
-                .zip(&around)
-                .flat_map(|((a, b), around)| (0..d).map(move |c| (a[c] + b[c]) / f64::max(*around, 1.0)))
-                .collect(),
+            fixed: fixed_unknowns(&fixed, d),
+            springs: springs_of_cells(&springs, &around, d),
+            around,
             faces,
             solution: field(0.0, layout.len).ok()?,
         })
+    }
+
+    /// For other loads, under which mirror planes hold something else, the same on both planes of nodes. Takes effect with the
+    /// next [`Sheet::update`].
+    pub fn hold(&mut self, held: &Held<f64>) {
+        let (fixed, springs) = on_planes(&self.plane.layout, held);
+        self.fixed = fixed_unknowns(&fixed, self.plane.unknowns);
+        self.springs = springs_of_cells(&springs, &self.around, self.plane.unknowns);
     }
 
     /// Returns whether [`Sheet::solve`] can be used: not where the planes differ in density, share or springs.

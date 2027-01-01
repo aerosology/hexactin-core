@@ -7,6 +7,7 @@ use topo_core::job::{CancelWord, Context, JobError};
 use topo_core::opt::Stress;
 use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Material, Parameters};
+use topo_core::symmetry::Turn;
 use topo_geom::place::{Allowed, Effect, FaceCondition, Per, plan, sampling_grid, symmetries};
 use topo_geom::run::{PartInGrid, Stage, Start};
 use topo_geom::{Part, Surface};
@@ -40,16 +41,37 @@ fn force(triangles: Vec<u32>, force: Vec3) -> FaceCondition {
     }
 }
 
-/// The effects under each load on the full part, and the compliances
+/// Displacement and stress at each node of the grid
+type Shown = (Vec<[f32; 3]>, Vec<[f32; 1]>);
+
+/// The full part under each load
+struct Outcome {
+    effects: Vec<Vec<Effect>>,
+    compliances: Vec<f64>,
+    shown: Vec<Shown>,
+    computed: usize,
+}
+
 fn effects(
     part: Part,
     conditions: Vec<FaceCondition>,
     together: Vec<Vec<usize>>,
 ) -> Result<(Vec<Vec<Effect>>, Vec<f64>), JobError> {
+    outcome(part, conditions, together, &[], vec![]).map(|all| (all.effects, all.compliances))
+}
+
+/// On a grid that is `planned` for these symmetries
+fn outcome(
+    part: Part,
+    conditions: Vec<FaceCondition>,
+    together: Vec<Vec<usize>>,
+    planned: &[Turn],
+    chosen: Vec<Turn>,
+) -> Result<Outcome, JobError> {
     with(|cx| {
         let grid = match &part.volume {
             Some(volume) => sampling_grid(&part.surface, volume)?,
-            None => plan(&part.surface, 1.0, &[], false, cx)?.grid,
+            None => plan(&part.surface, 1.0, planned, false, cx)?.grid,
         };
         let part = PartInGrid {
             surface: part.surface,
@@ -58,7 +80,8 @@ fn effects(
             material: STEEL,
             conditions,
             together,
-            chosen: vec![],
+            chosen,
+            mirror_each: true,
             half: [None; 3],
         };
         let parameters = Parameters {
@@ -92,18 +115,24 @@ fn effects(
         };
         let cells = run.job().zones().len();
         let found = run.job_mut().evaluate(cx, vec![1.0; cells], 1.0, Stress::Nothing)?;
-        let mut all = vec![];
+        let (mut all, mut shown) = (vec![], vec![]);
         for load in 0..run.job().loads() {
             let solid = run
                 .job_mut()
                 .solid(cx, 0.4, load)?
                 .expect("a part that carries its load");
             all.push(run.effects(&solid, 0.4, load)?);
+            let mut there = (vec![[0.0; 3]; run.nodes()], vec![[0.0]; run.nodes()]);
+            run.read(solid.displacement.as_chunks().0, load, &mut there.0)?;
+            run.read(solid.stress.as_chunks().0, load, &mut there.1)?;
+            shown.push(there);
         }
-        Ok((
-            all,
-            found.compliances.iter().map(|(compliance, _)| *compliance).collect(),
-        ))
+        Ok(Outcome {
+            effects: all,
+            compliances: found.compliances.iter().map(|(compliance, _)| *compliance).collect(),
+            shown,
+            computed: cells,
+        })
     })
 }
 
@@ -121,36 +150,38 @@ fn same(all: &[Effect], alone: &[Effect], idle: usize) {
     };
     assert_eq!(force, [0.0; 3]);
     let others = all.iter().enumerate().filter(|(n, _)| *n != idle);
-    for ((_, one), other) in others.zip(alone) {
-        match (one, other) {
-            (
-                Effect::Moved {
-                    displacement: a,
-                    force: f,
-                    ..
-                },
-                Effect::Moved {
-                    displacement: b,
-                    force: g,
-                    ..
-                },
-            ) => {
-                near(*a, *b, b.iter().fold(0.0, |most: f64, x| most.max(x.abs())));
-                assert_eq!(f, g);
-            }
-            (
-                Effect::Holds {
-                    force: a, moment: m, ..
-                },
-                Effect::Holds {
-                    force: b, moment: n, ..
-                },
-            ) => {
-                near(*a, *b, 100.0);
-                near(*m, *n, 2000.0);
-            }
-            _ => panic!("{one:?} {other:?}"),
+    others.zip(alone).for_each(|((_, one), other)| alike(one, other));
+}
+
+fn alike(one: &Effect, other: &Effect) {
+    match (one, other) {
+        (
+            Effect::Moved {
+                displacement: a,
+                force: f,
+                ..
+            },
+            Effect::Moved {
+                displacement: b,
+                force: g,
+                ..
+            },
+        ) => {
+            near(*a, *b, b.iter().fold(0.0, |most: f64, x| most.max(x.abs())));
+            assert_eq!(f, g);
         }
+        (
+            Effect::Holds {
+                force: a, moment: m, ..
+            },
+            Effect::Holds {
+                force: b, moment: n, ..
+            },
+        ) => {
+            near(*a, *b, 100.0);
+            near(*m, *n, 2000.0);
+        }
+        _ => panic!("{one:?} {other:?}"),
     }
 }
 
@@ -264,4 +295,99 @@ fn a_symmetry_has_to_hold_for_every_load() {
     assert_eq!(found(&[vec![1, 2], vec![2, 1]]), Allowed::ByAll);
     // One at a time they are no longer images of each other in the same load.
     assert_eq!(found(&[vec![1], vec![2]]), Allowed::ByPart);
+}
+
+const ALONG: Vec3 = [80.0, 0.0, 0.0];
+
+/// Fixed at one end and pulled at the other one, with springs on the sides, and the three loads apart
+fn pulled(surface: &Surface, length: f64) -> (Vec<FaceCondition>, Vec<Vec<usize>>) {
+    let spring = FaceCondition::Spring {
+        triangles: where_all(surface, |p| p[1] < 1e-6 || p[1] > 4.0 - 1e-6),
+        stiffness: [20.0, 50.0, 30.0],
+        per: Per::Total,
+    };
+    let fixed = FaceCondition::Fixed {
+        triangles: on(surface, 0, 0.0),
+        components: [true; 3],
+    };
+    let end = on(surface, 0, length);
+    let mut conditions = vec![fixed, spring];
+    conditions.extend([DOWN, ASIDE, ALONG].map(|pull| force(end.clone(), pull)));
+    (conditions, vec![vec![2], vec![3], vec![4], vec![4, 2]])
+}
+
+#[test]
+fn a_share_shows_the_same_where_each_load_has_a_mirroring_of_its_own() {
+    let size = [12.0, 4.0, 5.0];
+    let beam = || open("", &text(&cuboid([0.0; 3], size, 2))).unwrap();
+    let mesh = || {
+        let at = |p: Vec3| [0, 1, 2].map(|d| p[d] * size[d]);
+        open("", &bricks([12, 4, 4], Cut::Hexahedra, false, at)).unwrap()
+    };
+    let (y, z) = (Turn::mirror(1), Turn::mirror(2));
+    for part in [&beam as &dyn Fn() -> Part, &mesh] {
+        let (conditions, together) = pulled(&part().surface, 12.0);
+        // The last load is reversed and kept at once across z.
+        for (count, chosen) in [(4, vec![y]), (3, vec![z]), (3, vec![y, z])] {
+            let together = together[..count].to_vec();
+            let of = |own: Vec<Turn>| outcome(part(), conditions.clone(), together.clone(), &chosen, own).unwrap();
+            let (whole, share) = (of(vec![]), of(chosen.clone()));
+            assert_eq!(share.computed << chosen.len(), whole.computed);
+            for load in 0..count {
+                close(share.compliances[load], whole.compliances[load], 1e-6);
+                let effects = share.effects[load].iter().zip(&whole.effects[load]);
+                effects.for_each(|(one, other)| alike(one, other));
+                let largest = |values: &[f32]| values.iter().fold(0.0, |most: f32, x| most.max(x.abs()));
+                let far = |a: &[f32], b: &[f32]| largest(&a.iter().zip(b).map(|(a, b)| a - b).collect::<Vec<_>>());
+                let ((u, stress), (v, other)) = (&share.shown[load], &whole.shown[load]);
+                assert!(far(u.as_flattened(), v.as_flattened()) < 1e-5 * largest(v.as_flattened()));
+                assert!(far(stress.as_flattened(), other.as_flattened()) < 1e-4 * largest(other.as_flattened()));
+            }
+        }
+    }
+    // Together with the others, the load that fits no mirroring leaves the whole.
+    let (conditions, together) = pulled(&beam().surface, 12.0);
+    let whole = outcome(beam(), conditions, together, &[z], vec![z]).unwrap();
+    assert_eq!(whole.computed, 12 * 4 * 6);
+}
+
+#[test]
+fn a_mirroring_may_differ_between_the_loads_but_not_within_one() {
+    let surface = open("", &text(&cuboid([0.0; 3], [12.0, 4.0, 5.0], 2))).unwrap().surface;
+    let (held, end) = (pulled(&surface, 12.0).0[..2].to_vec(), on(&surface, 0, 12.0));
+    // Each load with its forces, and a weight
+    let found = |loads: &[&[Vec3]], weight: Vec3| {
+        let (mut all, mut together) = (held.clone(), vec![]);
+        for pulls in loads {
+            together.push((all.len()..all.len() + pulls.len()).collect());
+            all.extend(pulls.iter().map(|pull| force(end.clone(), *pull)));
+        }
+        if weight != [0.0; 3] {
+            all.push(FaceCondition::BodyForce { force: weight });
+        }
+        with(|cx| symmetries(&surface, &all, &together, cx)).unwrap()[..3].to_vec()
+    };
+    use Allowed::{ByAll, ByEach, ByPart, Reversing};
+    let none = [0.0; 3];
+    assert_eq!(found(&[&[DOWN], &[ASIDE], &[ALONG]], none), [ByPart, ByEach, ByEach]);
+    assert_eq!(found(&[&[DOWN], &[ASIDE, ALONG]], none), [ByPart, ByPart, ByEach]);
+    assert_eq!(found(&[&[DOWN], &[DOWN, ALONG]], none), [ByPart, ByAll, ByPart]);
+    assert_eq!(found(&[&[DOWN]], none), [ByPart, ByAll, Reversing]);
+    // It acts with every load, so each of them has to go on as it does.
+    let down = [0.0, 0.0, -1.0];
+    assert_eq!(found(&[&[DOWN], &[ASIDE]], down), [ByPart, ByPart, ByPart]);
+    assert_eq!(found(&[&[DOWN], &[ALONG]], down), [ByPart, ByAll, ByPart]);
+    assert_eq!(found(&[&[DOWN], &[ALONG]], none), [ByPart, ByAll, ByEach]);
+
+    // What a bolt holds differs between a load and its opposite.
+    let plate = open("", &text(&tile(10.0, 4.0, 6.0))).unwrap().surface;
+    let bolt = FaceCondition::Bolt {
+        triangles: where_all(&plate, |p| ((p[0] - 10.0).hypot(p[1] - 10.0) - 4.0).abs() < 0.1),
+        head: Some(12.0),
+        ends: [true; 2],
+    };
+    let end = on(&plate, 0, 20.0);
+    let all = [bolt, force(end.clone(), DOWN), force(end, ASIDE)];
+    let found = with(|cx| symmetries(&plate, &all, &[vec![1], vec![2]], cx)).unwrap();
+    assert_eq!(found[1], ByPart);
 }

@@ -82,7 +82,8 @@ impl Optimization {
             (None, Evaluated::None) => None,
         };
         let no_contacts = self.state.contact.is_empty();
-        if has == Some(number) || (has.is_some() && no_contacts) {
+        let holds_other = self.on.set_load(number);
+        if !holds_other && (has == Some(number) || (has.is_some() && no_contacts)) {
             return Ok(());
         }
         if !no_contacts {

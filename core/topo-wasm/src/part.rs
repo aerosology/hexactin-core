@@ -203,6 +203,7 @@ pub(crate) fn symmetry_numbers(found: [Allowed; 12]) -> Vec<u8> {
         Allowed::ByPart => 1,
         Allowed::ByAll => 2,
         Allowed::Reversing => 3,
+        Allowed::ByEach => 4,
     };
     found.map(number).to_vec()
 }
@@ -236,6 +237,7 @@ impl PartProblem {
             conditions: Vec::new(),
             together: Vec::new(),
             chosen: Vec::new(),
+            mirror_each: false,
             half: [None; 3],
         })))
     }
@@ -290,6 +292,12 @@ impl PartProblem {
         Ok(())
     }
 
+    /// A mirroring may keep some of the loads and reverse others, and still only a share is computed.
+    pub fn mirror_each(&mut self) -> Result<(), Failure> {
+        self.0.as_mut().ok_or_else(taken)?.mirror_each = true;
+        Ok(())
+    }
+
     /// Places only the half with the smaller coordinates along x, y and z for itself, whose forces go on beyond the plane
     /// kept (1) or reversed (2); 0 is the whole.
     pub fn half(&mut self, along: &[u8]) -> Result<(), Failure> {
@@ -306,7 +314,8 @@ impl PartProblem {
     }
 
     /// For each of `topo_geom::place::turns`: 0 if the part does not have this symmetry, 1 if its loads and supports do
-    /// not share it, 2 if they do, 3 if the supports do and the loads are reversed. One step that the job `id` can cancel. The grid does not matter.
+    /// not share it, 2 if they do, 3 if the supports do and the loads are reversed, 4 if
+    /// each load is kept or reversed, but not all alike. One step that the job `id` can cancel. The grid does not matter.
     pub fn symmetries(&self, id: u32) -> Result<Vec<u8>, Failure> {
         let PartInGrid {
             surface,

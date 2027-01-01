@@ -17,7 +17,7 @@ use crate::grid::{Cubes, corners, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, room_for, try_collect, try_vec};
 use crate::mesh::{self, Folded, Free};
 use crate::problem::{Parameters, Problem, Zone};
-use crate::symmetry::{Loads, Symmetry, average};
+use crate::symmetry::{Mirrored, Symmetry, average};
 use crate::vector::{change, dot, lanes, sum};
 use adjoint::{Adjoint, Densities};
 use differentiate::Evaluated;
@@ -218,7 +218,7 @@ impl Optimization {
         parameters: Parameters,
         from: Option<State>,
     ) -> Result<Self, JobError> {
-        Self::on_cubes(grid, None, problem, parameters, from, [None; 3])
+        Self::on_cubes(grid, None, problem, parameters, from, &[[None; 3]])
     }
 
     /// [`Optimization::on_grid`] for a free mesh. Nodes without a cell have no equation and the density 0; a support on
@@ -260,12 +260,12 @@ impl Optimization {
         })?;
         problem.check(mesh.kinds.len(), used.len())?;
         parameters.check()?;
-        let (mut share, mut planes) = (mesh, &[][..]);
+        let (mut share, mut planes) = (mesh, vec![]);
         if let Some(folded) = folded {
             folded.reduce(&mut problem)?;
-            (share, planes) = (&folded.mesh, &folded.planes);
+            (share, planes) = (&folded.mesh, folded.planes()?);
         }
-        let on = Box::new(Free::new(share, &problem, &parameters, planes)?);
+        let on = Box::new(Free::new(share, &problem, &parameters, &planes)?);
         let solid = on.volume_of(|cell| problem.zones[cell] == Zone::Solid);
         check_solid_share(solid, &parameters)?;
         check_saved(
@@ -300,7 +300,7 @@ impl Optimization {
         parameters: Parameters,
         from: Option<State>,
     ) -> Result<Self, JobError> {
-        Self::on_cubes(grid, Some(inside), problem, parameters, from, [None; 3])
+        Self::on_cubes(grid, Some(inside), problem, parameters, from, &[[None; 3]])
     }
 
     /// Keeps the design symmetric, and computes only the half, quarter or eighth of the grid that [`Symmetry`] names.
@@ -324,20 +324,20 @@ impl Optimization {
         }
         let half = symmetry.reduce(grid, &mut inside, &mut problem)?;
         let inside = cut.then_some(&inside[..]);
-        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, symmetry.mirrored())?;
+        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, &symmetry.mirrored())?;
         job.orbits = symmetry.orbits(grid)?;
         job.copies = symmetry.copies() as f64;
         Ok(job)
     }
 
-    /// The grid goes on beyond its end along the axes that are `mirrored`.
+    /// The grid goes on beyond its end along the axes that are `mirrored`, for each load or once for all.
     fn on_cubes(
         grid: &Grid,
         inside: Option<&[[f32; 8]]>,
         mut problem: Problem,
         parameters: Parameters,
         from: Option<State>,
-        mirrored: [Option<Loads>; 3],
+        mirrored: &[Mirrored],
     ) -> Result<Self, JobError> {
         grid.check()?;
         problem.check(grid.cell_count(), grid.node_count())?;
@@ -592,6 +592,7 @@ impl Optimization {
 
     fn carry(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Carried>, JobError> {
         self.placed = None;
+        self.on.set_load(number);
         if self.evaluated != Evaluated::None {
             self.evaluated = Evaluated::Design { load: None };
         }
@@ -827,7 +828,8 @@ impl Optimization {
             let (size, loads) = (3 * nodes, self.loads());
             for n in 0..loads {
                 // What holds the part against one load may let it go under another, which is another matrix.
-                if n == 0 || !self.state.contact.is_empty() {
+                let holds_other = self.on.set_load(n);
+                if n == 0 || holds_other || !self.state.contact.is_empty() {
                     self.on.set_contact(contact_of(&self.state.contact, loads, n));
                     self.on.set_density(cx, &self.physical)?;
                 }

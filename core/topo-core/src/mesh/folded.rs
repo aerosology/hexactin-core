@@ -2,9 +2,9 @@
 
 use super::sorted::{NONE, used};
 use crate::discretization::Mesh;
-use crate::job::{Context, JobError, room_for, try_vec};
+use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::problem::{Contact, FaceSpring, Problem, Zone};
-use crate::symmetry::{Image, Images, Turn};
+use crate::symmetry::{Image, Images, Turn, of_load};
 
 /// Two nodes closer than this share of the diagonal are the same: files may have been written with few digits.
 const SAME: f64 = 1e-4;
@@ -20,14 +20,23 @@ pub struct Folded {
     copies: usize,
     /// For each node of the whole the computed one, and which of `images` lays that onto it. [`NONE`] without a cell.
     nodes: Vec<(u32, u8)>,
-    images: Vec<Image>,
+    /// For each load, or once for all of them
+    images: Vec<Vec<Image>>,
     /// For each cell of the whole the computed one, and which of `images` lays that onto it.
     cells: Vec<(u32, u8)>,
     /// The number in the whole of each computed cell.
     kept: Vec<u32>,
     /// For each computed cell the first one that must have the same density; empty if no two of them must.
     pub orbits: Vec<u32>,
-    pub planes: Vec<Images>,
+    planes: Vec<OnPlane>,
+}
+
+/// A node on one or several planes that the computed share ends at
+#[derive(Clone)]
+struct OnPlane {
+    node: u32,
+    /// Those of the images that leave it where it is
+    images: Vec<u8>,
 }
 
 /// What a turn makes of the numbers of the nodes and cells.
@@ -204,7 +213,16 @@ impl Folded {
     /// The design is to look the same after all `chosen` turns, which the mesh has to fall onto itself after. Of the
     /// mirrorings whose [`Loads`](crate::symmetry::Loads) are given, one share is computed.
     pub fn new(mesh: &Mesh, chosen: &[Image], cx: &Context<'_>) -> Result<Self, JobError> {
+        Self::by_load(mesh, &[chosen.to_vec()], cx)
+    }
+
+    /// [`Folded::new`] where the same turns make something else of each of several loads: `all` has an entry for each load,
+    /// or one for all of them, with the same turns in the same order. Where the loads of one are given, all have to be.
+    pub fn by_load(mesh: &Mesh, all: &[Vec<Image>], cx: &Context<'_>) -> Result<Self, JobError> {
         let bad = |why: &str| Err(JobError::BadInput(why.into()));
+        let Some(chosen) = all.first() else {
+            return bad("a mesh is folded for one load at least");
+        };
         let places = Places::new(mesh)?;
         let mut moved = vec![];
         for image in chosen {
@@ -221,6 +239,10 @@ impl Folded {
             .map(|(image, moved)| (*image, moved))
             .collect();
         let images = Image::all(&folding.iter().map(|f| f.0).collect::<Vec<_>>());
+        // In the same order for every load, as only the turns decide on it
+        let is_folding = |image: &&Image| folding.iter().any(|(own, _)| own.turn == image.turn);
+        let under = |own: &Vec<Image>| Image::all(&own.iter().filter(is_folding).copied().collect::<Vec<_>>());
+        let by_load: Vec<Vec<Image>> = all.iter().map(under).collect();
         let normals: Vec<[f64; 3]> = images.iter().filter_map(|i| normal(i.turn)).collect();
 
         let mut cells = try_vec((NONE, 0), mesh.kinds.len())?;
@@ -290,15 +312,18 @@ impl Folded {
         let mut planes = vec![];
         for (node, p) in own.points.iter().enumerate() {
             let p: [f64; 3] = std::array::from_fn(|d| p[d] - places.middle[d]);
-            let on = |image: &&Image| {
+            let on = |image: &Image| {
                 let there = image.turn.vector(p);
                 let off: [f64; 3] = std::array::from_fn(|d| there[d] - p[d]);
                 // Mirrored, it is twice as far away as the plane.
                 dot(off, off).sqrt() < 2.0 * places.near
             };
-            let all: Vec<Image> = images.iter().filter(on).copied().collect();
+            let all: Vec<u8> = (0..images.len() as u8).filter(|i| on(&images[*i as usize])).collect();
             if all.len() > 1 {
-                planes.push(Images { node: node as u32, all });
+                planes.push(OnPlane {
+                    node: node as u32,
+                    images: all,
+                });
             }
         }
         let mut orbits: Vec<u32> = (0..kept.len() as u32).collect();
@@ -317,7 +342,7 @@ impl Folded {
             mesh: own,
             copies: images.len(),
             nodes,
-            images,
+            images: by_load,
             cells,
             kept,
             orbits,
@@ -327,6 +352,23 @@ impl Folded {
 
     pub fn copies(&self) -> usize {
         self.copies
+    }
+
+    /// The nodes on the planes, for each load or once for all of them
+    pub(crate) fn planes(&self) -> Result<Vec<Vec<Images>>, JobError> {
+        let under = |images: &Vec<Image>| {
+            let of = |plane: &OnPlane| Images {
+                node: plane.node,
+                all: plane.images.iter().map(|i| images[*i as usize]).collect(),
+            };
+            try_collect(self.planes.iter().map(of))
+        };
+        self.images.iter().map(under).collect()
+    }
+
+    /// What it makes of a place or of values that do not depend on a load
+    fn turn(&self, image: u8) -> Turn {
+        self.images[0][image as usize].turn
     }
 
     /// A zone counts for all its images, solid before void.
@@ -344,15 +386,16 @@ impl Folded {
         let mut joined = try_vec([false; 3], self.mesh.points.len())?;
         let fixed = fixed.as_chunks_mut::<3>().0;
         for (held, (node, image)) in fixed.iter().zip(&self.nodes).filter(|(_, n)| n.0 != NONE) {
-            let back = self.images[*image as usize].turn.back();
+            let back = self.turn(*image).back();
             joined[*node as usize] = either(joined[*node as usize], back.along_axes(*held));
         }
-        for Images { node, all } in &self.planes {
+        for OnPlane { node, images } in &self.planes {
             let own = joined[*node as usize];
-            joined[*node as usize] = all.iter().fold(own, |sum, i| either(sum, i.turn.along_axes(own)));
+            let all = images.iter().map(|i| self.turn(*i).along_axes(own));
+            joined[*node as usize] = all.fold(own, either);
         }
         for (held, (node, image)) in fixed.iter_mut().zip(&self.nodes).filter(|(_, n)| n.0 != NONE) {
-            *held = self.images[*image as usize].turn.along_axes(joined[*node as usize]);
+            *held = self.turn(*image).along_axes(joined[*node as usize]);
         }
         Ok(())
     }
@@ -384,11 +427,11 @@ impl Folded {
 
         let nodes = self.mesh.points.len();
         // Laid back onto the computed share. A node on a plane has fewer images, so its share is smaller.
-        let mean = |values: &[f64], back: &dyn Fn(Image, [f64; 3]) -> [f64; 3]| -> Result<Vec<f64>, JobError> {
+        let mean = |values: &[f64], back: &dyn Fn(u8, [f64; 3]) -> [f64; 3]| -> Result<Vec<f64>, JobError> {
             let mut sums = try_vec([0.0; 3], if values.is_empty() { 0 } else { nodes })?;
             for (value, (node, image)) in values.as_chunks::<3>().0.iter().zip(&self.nodes) {
                 if *node != NONE {
-                    let value = back(self.images[*image as usize].back(), *value);
+                    let value = back(*image, *value);
                     let sum: &mut [f64; 3] = &mut sums[*node as usize];
                     (0..3).for_each(|c| sum[c] += value[c] / self.copies as f64);
                 }
@@ -396,18 +439,24 @@ impl Folded {
             Ok(sums.into_flattened())
         };
         let mut all = room_for(problem.load.len())?;
-        for load in problem.load.chunks_exact(3 * self.nodes.len()) {
-            all.extend(mean(load, &|image, f| image.vector(f))?);
+        let back = |load: usize| {
+            let images = of_load(&self.images, load);
+            move |image: u8, f| images[image as usize].back().vector(f)
+        };
+        for (n, load) in problem.load.chunks_exact(3 * self.nodes.len()).enumerate() {
+            all.extend(mean(load, &back(n))?);
         }
         problem.load = all;
-        problem.output = mean(&problem.output, &|image, f| image.vector(f))?;
-        let turned = self.images.iter().map(|image| image.vector(problem.body_force));
+        problem.output = mean(&problem.output, &back(0))?;
+        // It acts with every load, so all of them go on as it does.
+        let images = &self.images[0];
+        let turned = images.iter().map(|image| image.vector(problem.body_force));
         let sum = turned.fold([0.0; 3], |sum, f| std::array::from_fn(|c| sum[c] + f[c]));
-        problem.body_force = sum.map(|f| f / self.images.len() as f64);
-        problem.springs = mean(&problem.springs, &|image, k| image.turn.along_axes(k))?;
+        problem.body_force = sum.map(|f| f / images.len() as f64);
+        problem.springs = mean(&problem.springs, &|image, k| self.turn(image).back().along_axes(k))?;
         let mut fixed = try_vec([false; 3], nodes)?;
         for (own, (node, image)) in problem.fixed.as_chunks::<3>().0.iter().zip(&self.nodes) {
-            if *node != NONE && self.images[*image as usize].turn == Turn::SAME {
+            if *node != NONE && self.turn(*image) == Turn::SAME {
                 fixed[*node as usize] = *own;
             }
         }
@@ -446,14 +495,8 @@ impl Folded {
     /// The cells of the whole that are not computed, each with the one whose image it is and how that is turned.
     pub fn beyond(&self) -> impl Iterator<Item = (usize, usize, Turn)> {
         let all = self.cells.iter().enumerate();
-        all.map(|(cell, (own, image))| {
-            (
-                cell,
-                self.kept[*own as usize] as usize,
-                self.images[*image as usize].turn,
-            )
-        })
-        .filter(|(cell, own, _)| cell != own)
+        all.map(|(cell, (own, image))| (cell, self.kept[*own as usize] as usize, self.turn(*image)))
+            .filter(|(cell, own, _)| cell != own)
     }
 
     /// The computed node that stands for this one of the whole.
@@ -465,36 +508,38 @@ impl Folded {
         density[self.nodes[node].0 as usize]
     }
 
-    /// At a node of the whole mesh that belongs to a cell
-    pub fn displacement_at(&self, u: &[[f64; 3]], node: usize) -> [f64; 3] {
+    /// At a node of the whole mesh that belongs to a cell, under a load
+    pub fn displacement_at(&self, u: &[[f64; 3]], node: usize, load: usize) -> [f64; 3] {
         let (own, image) = self.nodes[node];
-        self.images[image as usize].vector(u[own as usize])
+        of_load(&self.images, load)[image as usize].vector(u[own as usize])
     }
 
     /// What all cells around a node of the whole mesh answer, from what the computed ones do. On a plane those behind it
     /// add theirs.
-    pub fn answer_at(&self, answer: &[[f64; 3]], node: usize) -> [f64; 3] {
+    pub fn answer_at(&self, answer: &[[f64; 3]], node: usize, load: usize) -> [f64; 3] {
+        let images = of_load(&self.images, load);
         let (own, image) = self.nodes[node];
         let force = answer[own as usize];
         let all = match self.planes.binary_search_by_key(&own, |plane| plane.node) {
-            Ok(at) => self.planes[at].all.iter().fold([0.0; 3], |sum, image| {
-                let there = image.vector(force);
+            Ok(at) => self.planes[at].images.iter().fold([0.0; 3], |sum, image| {
+                let there = images[*image as usize].vector(force);
                 std::array::from_fn(|c| sum[c] + there[c])
             }),
             Err(_) => force,
         };
-        self.images[image as usize].vector(all)
+        images[image as usize].vector(all)
     }
 
-    /// From the computed nodes to all nodes of the whole mesh: one value each, or the three of a displacement. 0 for
-    /// nodes without a cell.
-    pub fn unfold<const N: usize>(&self, values: &[[f64; N]]) -> Result<Vec<[f64; N]>, JobError> {
+    /// From the computed nodes to all nodes of the whole mesh: one value each, or the three of a displacement under a load.
+    /// 0 for nodes without a cell.
+    pub fn unfold<const N: usize>(&self, values: &[[f64; N]], load: usize) -> Result<Vec<[f64; N]>, JobError> {
+        let images = of_load(&self.images, load);
         let mut all = try_vec([0.0; N], self.nodes.len())?;
         for (to, (node, image)) in all.iter_mut().zip(&self.nodes).filter(|(_, n)| n.0 != NONE) {
             let value = values[*node as usize];
             *to = match value.as_slice() {
                 [x, y, z] => {
-                    let there = self.images[*image as usize].vector([*x, *y, *z]);
+                    let there = images[*image as usize].vector([*x, *y, *z]);
                     std::array::from_fn(|c| there[c])
                 }
                 _ => value,

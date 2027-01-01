@@ -187,6 +187,13 @@ pub trait Discretization {
     /// uᵀ K u if all of the material were the [`VOID`] around a solid part.
     fn void_energy(&self, cx: &Context<'_>, u: &[f64]) -> Result<f64, JobError>;
 
+    /// Under which of the loads the part moves from the next `set_density` or `set_solid` on, the first one until then: where
+    /// only a share of it is computed, what its mirror planes hold depends on that. Returns whether they hold something
+    /// else now.
+    fn set_load(&mut self, _number: usize) -> bool {
+        false
+    }
+
     /// Which of the [contacts](crate::problem::Problem::contacts) hold from the next `set_density` on; all of them
     /// until then. The others keep the share [`LOOSE`] of their stiffness.
     fn set_contact(&mut self, _holds: &[bool]) {}

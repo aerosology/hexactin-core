@@ -33,6 +33,8 @@ pub struct PartInGrid {
     /// Several loads, each of the forces with these numbers, counted from 0. Empty: one of all forces.
     pub together: Vec<Vec<usize>>,
     pub chosen: Vec<Turn>,
+    /// A mirroring of them may keep some loads and reverse others, and still only a share is computed.
+    pub mirror_each: bool,
     /// Only the half with the smaller coordinates along these axes, for itself: see [`Symmetry::moving`]. Not with a mesh
     /// or a `chosen` symmetry.
     pub half: [Option<Loads>; 3],
@@ -105,16 +107,16 @@ impl View {
         }
     }
 
-    /// One value per node, or the three of a displacement
-    fn read<const N: usize>(&self, values: &[[f64; N]], shown: &mut [[f32; N]]) -> Result<(), JobError> {
+    /// One value per node, or the three of a displacement under this `load`
+    fn read<const N: usize>(&self, values: &[[f64; N]], load: usize, shown: &mut [[f32; N]]) -> Result<(), JobError> {
         match self {
             Self::Nodes => single(values.as_flattened(), shown.as_flattened_mut()),
             Self::Sampled(sampling, None) => sampling.read(values, shown),
-            Self::Sampled(sampling, Some(folded)) => sampling.read(&folded.unfold(values)?, shown),
+            Self::Sampled(sampling, Some(folded)) => sampling.read(&folded.unfold(values, load)?, shown),
             Self::Unfolded(grid, symmetry) => {
                 let mirrored = |value: [f64; N], axis: usize| match value.as_slice() {
                     [x, y, z] => {
-                        let image = symmetry.displacement([*x, *y, *z], axis);
+                        let image = symmetry.displacement([*x, *y, *z], axis, load);
                         std::array::from_fn(|c| image[c])
                     }
                     _ => value,
@@ -125,7 +127,7 @@ impl View {
             }
             Self::Refined { coarse, view } => {
                 let mut there = try_vec([0.0; N], coarse.node_count())?;
-                view.read(values, &mut there)?;
+                view.read(values, load, &mut there)?;
                 refined::nodes(coarse.cells, &there, shown);
             }
         }
@@ -137,6 +139,8 @@ impl View {
 struct Shared<'a> {
     view: &'a View,
     solid: &'a Solid,
+    /// It comes from this one.
+    load: usize,
 }
 
 impl Solved for Shared<'_> {
@@ -152,10 +156,10 @@ impl Solved for Shared<'_> {
     fn displacement(&self, node: usize) -> Vec3 {
         let u = self.solid.displacement.as_chunks::<3>().0;
         match self.view {
-            View::Sampled(_, Some(folded)) => folded.displacement_at(u, node),
+            View::Sampled(_, Some(folded)) => folded.displacement_at(u, node, self.load),
             View::Unfolded(grid, symmetry) => {
                 let (own, beyond) = symmetry.computed_node(grid.cells, node);
-                let mirrored = |u, axis| symmetry.displacement(u, axis);
+                let mirrored = |u, axis| symmetry.displacement(u, axis, self.load);
                 (0..3).filter(|d| beyond[*d]).fold(u[own], mirrored)
             }
             _ => u[node],
@@ -165,7 +169,7 @@ impl Solved for Shared<'_> {
     fn answer(&self, node: usize) -> Vec3 {
         let answer = self.solid.answer.as_chunks::<3>().0;
         match self.view {
-            View::Sampled(_, Some(folded)) => folded.answer_at(answer, node),
+            View::Sampled(_, Some(folded)) => folded.answer_at(answer, node, self.load),
             _ => answer[node],
         }
     }
@@ -249,6 +253,7 @@ impl Stage {
                     conditions,
                     together,
                     chosen,
+                    mirror_each,
                     half,
                 } = part;
                 let is_half = half.iter().any(Option::is_some);
@@ -259,8 +264,8 @@ impl Stage {
                     let folded = if chosen.is_empty() {
                         None
                     } else {
-                        let images = images(&surface, &conditions, &together, &chosen, cx)?;
-                        Some(Folded::new(&volume.mesh, &images, cx)?)
+                        let images = images(&surface, &conditions, &together, &chosen, mirror_each, cx)?;
+                        Some(Folded::by_load(&volume.mesh, &images, cx)?)
                     };
                     let (mut problem, mut acts) =
                         place_on_mesh(&surface, &volume, material, &conditions, folded.as_ref(), false, cx)?;
@@ -295,7 +300,7 @@ impl Stage {
                     }
                     half_alone(&surface, &conditions, &together, half, cx)?
                 } else {
-                    symmetry(&surface, &conditions, &together, &chosen, cx)?
+                    symmetry(&surface, &conditions, &together, &chosen, mirror_each, cx)?
                 };
                 let mut placed =
                     place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?.split(&together)?;
@@ -389,7 +394,14 @@ impl Run {
         let Some(coarse) = coarser(&part.grid, &part.chosen) else {
             return bad("the grid cannot be divided into cubes twice as large: it has to be planned for it");
         };
-        let symmetry = symmetry(&part.surface, &part.conditions, &part.together, &part.chosen, cx)?;
+        let symmetry = symmetry(
+            &part.surface,
+            &part.conditions,
+            &part.together,
+            &part.chosen,
+            part.mirror_each,
+            cx,
+        )?;
         let computed = symmetry.computed(coarse.cells);
         let from = match from {
             Some(state) if state.iterations >= iterations => return Ok(Err(part)),
@@ -527,7 +539,7 @@ impl Run {
             View::Refined { view, .. } => view,
             view => view,
         };
-        let on = Shared { view, solid };
+        let on = Shared { view, solid, load };
         let contact = self.job.contact(load);
         self.acts
             .as_ref()
@@ -573,21 +585,26 @@ impl Run {
     }
 
     /// At all nodes of a free mesh, also where only a share of it is computed, from one value each or the three of a
-    /// displacement at those that are. `None` on a grid.
-    pub fn on_mesh<const N: usize>(&self, computed: &[[f64; N]]) -> Result<Option<Vec<f32>>, JobError> {
+    /// displacement under this `load` at those that are. `None` on a grid.
+    pub fn on_mesh<const N: usize>(&self, computed: &[[f64; N]], load: usize) -> Result<Option<Vec<f32>>, JobError> {
         let View::Sampled(_, folded) = &self.view else {
             return Ok(None);
         };
-        let whole = folded.as_ref().map(|f| f.unfold(computed)).transpose()?;
+        let whole = folded.as_ref().map(|f| f.unfold(computed, load)).transpose()?;
         let all = whole.as_ref().map_or(computed, |w| w).as_flattened();
         let mut values = try_vec(0.0, all.len())?;
         single(all, &mut values);
         Ok(Some(values))
     }
 
-    /// Of the nodes that are computed, one value each or the three of a displacement.
-    pub fn read<const N: usize>(&self, values: &[[f64; N]], shown: &mut [[f32; N]]) -> Result<(), JobError> {
-        self.view.read(values, shown)
+    /// Of the nodes that are computed, one value each or the three of a displacement under this `load`.
+    pub fn read<const N: usize>(
+        &self,
+        values: &[[f64; N]],
+        load: usize,
+        shown: &mut [[f32; N]],
+    ) -> Result<(), JobError> {
+        self.view.read(values, load, shown)
     }
 }
 

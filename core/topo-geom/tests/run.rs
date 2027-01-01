@@ -107,6 +107,7 @@ impl Case {
             conditions,
             together: vec![],
             chosen: self.chosen,
+            mirror_each: false,
             half: [None; 3],
         };
         let start = Start {
@@ -155,7 +156,7 @@ fn state(run: &Run) -> State {
 
 fn density(run: &Run) -> Vec<f32> {
     let mut shown = vec![0.0; run.nodes()];
-    run.read(run.job().physical().as_chunks::<1>().0, shown.as_chunks_mut::<1>().0)
+    run.read(run.job().physical().as_chunks::<1>().0, 0, shown.as_chunks_mut::<1>().0)
         .unwrap();
     shown
 }
@@ -245,7 +246,7 @@ fn the_page_sees_the_whole_fine_grid_at_any_time() {
                 .unwrap()
                 .expect("a part that carries its load");
             let mut moved = vec![[0.0; 3]; run.nodes()];
-            run.read(solid.displacement.as_chunks::<3>().0, &mut moved).unwrap();
+            run.read(solid.displacement.as_chunks::<3>().0, 0, &mut moved).unwrap();
             let down = |i: usize| -f64::from(moved[i + 25 * (2 + rows * 4)][2]);
             assert!(
                 down(0).abs() < 1e-3 * down(24) && down(12) < down(24),
@@ -447,6 +448,7 @@ fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<On
                 conditions,
                 together: vec![],
                 chosen: chosen.to_vec(),
+                mirror_each: false,
                 half: [None; 3],
             },
             Start {
@@ -468,7 +470,7 @@ fn on_a_mesh(threads: usize, unit: f64, size: f64, chosen: &[Turn]) -> Result<On
             };
         };
         let compliances = go(&mut run, cx, 8).iter().map(|i| i.compliance).collect();
-        let own = run.on_mesh(run.job().physical().as_chunks::<1>().0)?.unwrap();
+        let own = run.on_mesh(run.job().physical().as_chunks::<1>().0, 0)?.unwrap();
         assert_eq!(own.len(), nodes);
         Ok((compliances, state(&run).design.len(), density(&run), own))
     })

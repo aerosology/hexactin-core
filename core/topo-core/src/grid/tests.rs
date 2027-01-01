@@ -73,7 +73,7 @@ fn cubes(grid: &Grid, fixed: Vec<bool>, change: impl FnOnce(&mut Parameters)) ->
     };
     let mut parameters = PARAMETERS;
     change(&mut parameters);
-    Cubes::new(grid, None, &problem, &parameters, [None; 3]).unwrap()
+    Cubes::new(grid, None, &problem, &parameters, &[[None; 3]]).unwrap()
 }
 
 fn free(grid: &Grid) -> Cubes {
@@ -571,7 +571,7 @@ impl Layered {
             filter_radius: 1.3 * unit,
             ..PARAMETERS
         };
-        Cubes::new(&self.grid, Some(&self.inside), &self.problem, &parameters, [None; 3]).unwrap()
+        Cubes::new(&self.grid, Some(&self.inside), &self.problem, &parameters, &[[None; 3]]).unwrap()
     }
 
     /// Void in many places, and the same on both planes

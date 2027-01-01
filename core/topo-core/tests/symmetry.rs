@@ -74,7 +74,7 @@ fn outcome(mut job: Optimization, grid: &Grid, symmetry: &Symmetry, threads: usi
         }
         let solid = job.solid(cx, 0.5, 0).unwrap().unwrap();
         rows.push([solid.output.unwrap_or(1.0); 4]);
-        let mirrored = |u, axis| symmetry.displacement(u, axis);
+        let mirrored = |u, axis| symmetry.displacement(u, axis, 0);
         let displacement = symmetry.unfold(grid, solid.displacement.as_chunks::<3>().0, mirrored);
         Outcome {
             rows,
@@ -104,7 +104,7 @@ fn compare(
 ) {
     let chosen: Vec<Turn> = axes.iter().map(|axis| Turn::mirror(*axis)).collect();
     let run = |halved: [bool; 3], chosen: &[Turn], threads| {
-        let symmetry = Symmetry::new(chosen, halved).with_reversed(reversed);
+        let symmetry = Symmetry::new(chosen, halved).with_reversed(vec![reversed]);
         let (inside, problem) = (inside.cloned(), problem.clone());
         let job = Optimization::on_symmetric_grid(grid, inside, problem, &symmetry, parameters, None).unwrap();
         outcome(job, grid, &symmetry, threads)

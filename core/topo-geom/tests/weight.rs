@@ -94,6 +94,7 @@ fn run(
             conditions,
             together: together.clone(),
             chosen: chosen.to_vec(),
+            mirror_each: false,
             half: [None; 3],
         };
         let start = Start {

@@ -14,7 +14,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.1.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.2.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -102,6 +102,11 @@ derivative of the mean count as well. The solutions for `finished` do not count.
 `finished` is `not-carried` if the finished part does not carry the load. This includes a part that is practically not there, where only a support
 or a spring right at the load holds it. The value is 0 if the part carries the load, but has material only where the stress does not count. The
 field requires version 1.1.0; an older core ignores it, and the field `stress` is then missing in the result.
+
+**Symmetric parts.** With `symmetry` only a share of the part is computed. If a mirror plane keeps some of the loads and reverses others,
+`find-symmetry` reports it with `each` instead of `loaded`, and the share is only used with the field `mirrorEach`. The design then has fewer cells than
+without it, so a stored design fits only an `analyze-part` with the same value. Both fields require version 1.2.0; an older core ignores
+`mirrorEach` and computes the whole part. See [symmetry](../docs/architecture/symmetry.md#several-loads).
 
 **Goals of its own.** An optimizer whose goal is not the compliance can move the design evaluated last with `displace` and any nodal forces. For the
 displacements $`\mathbf u_i`$ of a goal it derives from them, `differentiate` returns the derivative of

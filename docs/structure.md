@@ -118,7 +118,7 @@ The computations.
 | `accelerator.rs` | `Accelerator`: what a graphics card takes over. |
 | `faces.rs` | Springs over faces and contacts. |
 | `stress.rs` | `Fit`: von Mises stress at the nodes. |
-| `symmetry.rs` | `Symmetry`, `Turn`: symmetric designs, and computing half of a grid. |
+| `symmetry.rs` | `Symmetry`, `Turn`: symmetric designs, and computing half of a grid, each load with its own mirroring. |
 | `job.rs` | `Job`, `Context` with `check_cancelled`, `JobError`, `try_vec`. |
 | `pool.rs` | `Pool`: the threads. |
 | `vector.rs` | `dot`, `sum` and other loops with a fixed order. |
@@ -164,7 +164,7 @@ Parts, their files and conditions.
 | `place/bolt.rs` | `holes` for bolts, and where head and nut push. |
 | `place/bolts.rs` | `bolts`: the springs of heads and walls, and the pockets of heads inside of their holes. |
 | `place/acts.rs` | `Acts`, `Effect`: what each condition does to the finished part. |
-| `place/symmetry.rs` | `symmetries`: which ones a part and its loads have; `turns`; `mirrored_loads`; `half_alone` for one half. |
+| `place/symmetry.rs` | `symmetries`: which ones a part and its loads have, all alike or each load by itself; `turns`; `mirrored_loads`; `half_alone` for one half. |
 | `place/thin.rs` | `thin`: walls with fewer than three cells. |
 | `place/groups.rs` | `Groups`: which cells hang together. |
 | `place/cubes.rs` | `cubes`: the cells of a part as a mesh. |
