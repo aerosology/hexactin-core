@@ -60,7 +60,7 @@ refuses another one with the code `busy`. The page numbers the jobs in ascending
 | Message | Meaning |
 |---|---|
 | `cancel {id}` | Cancels the job, which then ends with `failed` and the code `cancelled`. If the core takes too long, the page can terminate the worker and start a new one. |
-| `stop {id}` | Ends an optimization after the current iteration. It returns `done` with the design reached so far, which `resume` can continue. |
+| `stop {id}` | Ends an optimization after the current iteration. It returns `done` with the design reached so far, which `resume` can continue. `design-struts` returns the best part found so far. |
 | `fatal {message}` | The core cannot continue. It can occur at any time, also instead of `ready`. The page has to start a new worker. |
 
 ## Jobs
@@ -75,6 +75,7 @@ with the code `bad-input`.
 | Optimize | `optimize-part`, `resume`; `optimize` for a problem that is already discretized |
 | Evaluate and save | `recalculate`, `save-result`, `save-mesh` |
 | Examine a finished part | `find-frequencies`, `find-buckling` |
+| Rebuild a result as struts | `read-struts`, `design-struts` |
 | Analyze designs for an optimizer of the page | `analyze-part`, `evaluate`, `deform` |
 | Displacements under given forces | `analyze-part`, then `place-density` for a finished part or `evaluate` for a design, `displace` |
 | Derivatives for an optimizer whose goal uses such displacements | `differentiate` |
@@ -100,6 +101,17 @@ From version 1.5.0 on `optimize-part` takes the fields of [cases.ts](cases.ts):
 
 An older core refuses the two jobs, but ignores `cases` and `vibration` and lets all forces act together, so the page has to check
 `capabilities.version`. A saved state of a run with load cases or a frequency fits only a run with the same fields.
+
+### Struts
+
+From version 1.9.0 on a result can be rebuilt as round struts. Input and results are defined in [struts.ts](struts.ts):
+
+1. `read-struts` takes the density of a result and returns its struts and how well they represent it.
+2. `design-struts` determines diameters and joints, searches for other struts on request, and returns a smooth part with its stress. With `struts` it
+   starts from a layout that the user has changed.
+
+Both keep the optimization of the core, so `resume` is still possible afterwards. To save the part, its surface `around` is passed to `save-result`. The
+method is described in [Rebuilding a result as struts](../docs/architecture/struts.md).
 
 ### Using an optimizer of the page
 

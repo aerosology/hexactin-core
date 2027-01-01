@@ -10,7 +10,7 @@ use topo_core::pool::NativePool;
 use topo_core::problem::{Aim, Material, Zone};
 use topo_geom::Surface;
 use topo_geom::place::{Effect, FaceCondition, Per, Spot};
-use topo_geom::recalculate::{Recalculated, Recalculation};
+use topo_geom::recalculate::{Recalculated, Recalculation, by_load};
 
 type Vec3 = [f64; 3];
 
@@ -531,7 +531,7 @@ fn a_support_on_one_side_only_is_not_mirrored() {
 
 #[test]
 fn two_springs_that_are_images_hold_a_half_each() {
-    let part = surface(&cuboid([0.0; 3], [20.0, 20.0, 6.0], 1));
+    let part = surface(&cuboid([0.0; 3], [20.0, 20.0, 6.0], 4));
     let below = on(&part, 2, 0.0);
     let spot = |y: f64| FaceCondition::Within {
         spot: Spot::Ball {
@@ -541,11 +541,74 @@ fn two_springs_that_are_images_hold_a_half_each() {
         condition: Box::new(hold(below.clone(), [true; 3])),
     };
     let conditions = vec![spot(4.0), spot(16.0), force(on(&part, 0, 20.0), [0.0, 0.0, -50.0])];
-    let made = recalculate(4, &part, &part, conditions, 1.5).unwrap();
-    assert!(is_unfolded(&made, 1, 10.0));
-    let [one, other] = [0, 1].map(|n| holds(&made.values.effects[n]));
-    close(one[2], 25.0, 1e-3);
-    close(other[2], 25.0, 1e-3);
-    assert!(one[1].abs() > 0.1);
-    close(one[1], -other[1], 1e-6);
+    // A place far from both may have left the face that they are on.
+    let mut rough = part.clone();
+    let place = rough.points.iter_mut().find(|p| **p == [15.0, 5.0, 0.0]);
+    place.unwrap()[2] = 0.05;
+    for result in [&part, &rough] {
+        let made = recalculate(4, result, &part, conditions.clone(), 1.5).unwrap();
+        assert!(is_unfolded(&made, 1, 10.0));
+        let [one, other] = [0, 1].map(|n| holds(&made.values.effects[n]));
+        close(one[2], 25.0, 1e-3);
+        close(other[2], 25.0, 1e-3);
+        assert!(one[1].abs() > 0.1);
+        close(one[1], -other[1], 1e-6);
+    }
+}
+
+#[test]
+fn of_several_loads_the_highest_stress_counts_everywhere() {
+    let part = surface(&cuboid([0.0; 3], [10.0, 8.0, 30.0], 2));
+    let top = on(&part, 2, 30.0);
+    let corner = FaceCondition::Within {
+        spot: Spot::Ball {
+            center: [10.0, 8.0, 30.0],
+            radius: 4.0,
+        },
+        condition: Box::new(force(top.clone(), [0.0, 0.0, -60.0])),
+    };
+    let conditions = vec![
+        hold(on(&part, 2, 0.0), [true; 3]),
+        // The strongest comes first, and only the corner has no plane of symmetry.
+        force(top.clone(), [50.0, 0.0, 0.0]),
+        corner,
+        force(top, [0.0, 20.0, 0.0]),
+    ];
+    let (pool, cancel) = (NativePool::new(2).unwrap(), CancelWord::new());
+    let cx = &Context {
+        pool: &pool,
+        cancel: &cancel,
+        id: 1,
+    };
+    let stress = |result: &Surface, conditions: &[FaceCondition], together: &[Vec<usize>]| {
+        let loads = by_load(conditions, together);
+        let job = Recalculation::of_loads(result.clone(), &part, STEEL, loads, 2.0, grid_of(&part), cx)?;
+        let mut job = job.once();
+        let mut before = 0.0;
+        while job.step(cx)? == Status::Running {
+            assert!(job.fraction() >= before && job.fraction() < 1.0);
+            before = job.fraction();
+        }
+        Ok::<_, JobError>(job.take().unwrap().stress)
+    };
+    let all = stress(&part, &conditions, &[vec![1], vec![2], vec![3]]).unwrap();
+    let alone = [1, 2, 3].map(|n| stress(&part, &[conditions[0].clone(), conditions[n].clone()], &[]).unwrap());
+    let mut highest_of = [0; 3];
+    for (n, found) in all.iter().enumerate() {
+        let each = [0, 1, 2].map(|load| alone[load][n]);
+        let highest = (0..3).fold(0, |a, b| if each[b] > each[a] { b } else { a });
+        highest_of[highest] += 1;
+        assert!(
+            (found - each[highest]).abs() < 1e-3 * largest(&all),
+            "{found}: {each:?}"
+        );
+    }
+    assert!(highest_of.iter().all(|count| *count > 0), "{highest_of:?}");
+
+    // Without the upper half the last two loads have nothing to pull at. Conditions keep their own numbers.
+    let half = surface(&cuboid([0.0; 3], [10.0, 8.0, 15.0], 2));
+    let lower = on(&part, 1, 0.0);
+    let with_lower = [conditions, vec![force(lower, [0.0, 1.0, 0.0])]].concat();
+    let refused = stress(&half, &with_lower, &[vec![4], vec![3], vec![1, 2]]).unwrap_err();
+    assert!(refused.to_string().contains("condition 4 "), "{refused}");
 }

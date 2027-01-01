@@ -1,6 +1,7 @@
 //! The job file of an optimization, as `docs/command-line.md` describes it.
 
 use crate::part::Result;
+use crate::struts::StrutsEntry;
 use serde::Deserialize;
 use std::path::Path;
 use topo_geom::place::Per;
@@ -26,6 +27,7 @@ pub struct JobFile {
     pub symmetry: Vec<String>,
     pub continuation: Option<ContinuationEntry>,
     pub parameters: ParametersEntry,
+    pub struts: Option<StrutsEntry>,
 }
 
 #[derive(Deserialize)]

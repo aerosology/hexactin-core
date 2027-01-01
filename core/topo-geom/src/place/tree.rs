@@ -76,7 +76,12 @@ impl Tree {
     }
 
     pub fn nearest(&self, p: Vec3, distance: &dyn Fn(u32) -> f64) -> f64 {
-        let mut least = f64::INFINITY;
+        self.nearest_within(p, f64::INFINITY, distance)
+    }
+
+    /// The same where it is known to be at most `limit` away: then less has to be looked at.
+    pub fn nearest_within(&self, p: Vec3, limit: f64, distance: &dyn Fn(u32) -> f64) -> f64 {
+        let mut least = limit;
         self.nearer(0, 0, self.order.len(), p, distance, &mut least);
         least
     }

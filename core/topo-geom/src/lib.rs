@@ -16,6 +16,7 @@ mod repair;
 pub mod run;
 mod scan;
 mod stl;
+pub mod struts;
 mod surface;
 mod vector;
 mod weld;

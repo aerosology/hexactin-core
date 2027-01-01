@@ -1,6 +1,7 @@
 //! Own parts: the faces of a file, and a job file computed to an STL file. `docs/command-line.md` describes both.
 
 use crate::job_file::{self, AimEntry, BodyEntry, Entry, ParametersEntry, PerEntry, ZoneEntry};
+use crate::struts::StrutsEntry;
 use crate::threads::Look;
 use std::error::Error;
 use std::path::Path;
@@ -222,6 +223,7 @@ pub struct Outcome {
     pub run: Box<Run>,
     /// As from `Optimization::show_kept`
     pub kept: Option<Iteration>,
+    pub struts: Option<StrutsEntry>,
 }
 
 /// What was computed, for an evaluation.
@@ -253,14 +255,19 @@ impl Outcome {
     }
 }
 
-/// With a `look` the pool ends up with the number of threads that computes fastest.
+/// `for_struts`: the job has to say what struts of its result must keep. With a `look` the pool ends up with the number of threads that computes
+/// fastest.
 pub fn optimize(
     path: &Path,
+    for_struts: bool,
     cx: &Context<'_>,
     mut look: Option<Look>,
     mut each: impl FnMut(&Iteration),
 ) -> Result<Outcome> {
     let file = job_file::read(path)?;
+    if for_struts && file.struts.is_none() {
+        return Err("\"struts\", what the struts have to keep, is missing".into());
+    }
     let open = |name: &str| read(&path.parent().unwrap_or(Path::new("")).join(name), cx);
     let part = open(&file.file)?;
     let of_triangle = part.faces(file.angle)?.of_triangle;
@@ -340,6 +347,9 @@ pub fn optimize(
     let mirror_each = file.cases.is_some();
     let cases = file.cases.into_iter().flatten();
     let (weights, together): (Vec<f64>, Vec<_>) = cases.map(|case| (case.weight, case.forces)).unzip();
+    if let Some(entry) = file.struts.as_ref().filter(|_| for_struts) {
+        entry.check(&conditions, &together)?;
+    }
     let part = PartInGrid {
         surface: surface.clone(),
         volume: volume.clone(),
@@ -405,6 +415,7 @@ pub fn optimize(
         },
         run,
         kept,
+        struts: file.struts,
     })
 }
 
@@ -449,7 +460,7 @@ mod tests {
         job["file"] = fixture("geometry/bracket.stl").to_str().unwrap().into();
         let path = std::env::temp_dir().join(format!("topo-{}-{name}.json", std::process::id()));
         std::fs::write(&path, job.to_string()).unwrap();
-        let result = with(2, |cx| optimize(&path, cx, None, |_| ()));
+        let result = with(2, |cx| optimize(&path, false, cx, None, |_| ()));
         std::fs::remove_file(&path).unwrap();
         result.err().map_or(String::new(), |e| e.to_string())
     }
@@ -466,7 +477,7 @@ mod tests {
         let run = |threads| {
             with(threads, |cx| {
                 let mut iterations = vec![];
-                let out = optimize(&fixture("jobs/bracket-symmetric.json"), cx, None, |i| {
+                let out = optimize(&fixture("jobs/bracket-symmetric.json"), false, cx, None, |i| {
                     iterations.push(*i)
                 })
                 .unwrap();
@@ -509,9 +520,11 @@ mod tests {
         std::fs::write(&path, job.to_string()).unwrap();
         let mut rows = vec![];
         with(4, |cx| {
-            let out = optimize(&path, cx, None, |i| rows.push(*i));
+            let out = optimize(&path, false, cx, None, |i| rows.push(*i));
             std::fs::remove_file(&path).unwrap();
-            let Outcome { part, mut run, kept } = out.unwrap();
+            let Outcome {
+                part, mut run, kept, ..
+            } = out.unwrap();
             let kept = kept.unwrap();
             assert!(
                 kept.number == 12 && kept == rows[11] && kept.volume < rows[12].volume,

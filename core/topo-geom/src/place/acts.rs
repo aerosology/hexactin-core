@@ -187,19 +187,7 @@ impl Acts {
         let on = |n: &usize| self.all.get(*n).map(|act| &act.on);
         let is_force = |n: &usize| matches!(on(n), Some(On::Load { .. }));
         let is_weight = |n: &usize| matches!(on(n), Some(On::Weight(_)));
-        for (n, load) in together.iter().enumerate() {
-            if let Some(other) = load.iter().find(|n| !is_force(n) && !is_weight(n)) {
-                return bad(format!(
-                    "load {}: condition {} is no force, or one of zero",
-                    n + 1,
-                    other + 1
-                ));
-            }
-        }
-        let mut forces = (0..self.all.len()).filter(is_force);
-        if let Some(idle) = forces.find(|n| !together.iter().any(|load| load.contains(n))) {
-            return bad(format!("condition {} (force) belongs to no load", idle + 1));
-        }
+        refuse_loads(self.all.len(), |n| is_force(&n), |n| is_weight(&n), together)?;
         let size = problem.load.len();
         let mut all = try_vec(0.0, size * together.len())?;
         for (load, to) in together.iter().zip(all.chunks_exact_mut(size)) {
@@ -462,6 +450,29 @@ impl Acts {
                 .map(|place| place.map_or(Some(true), |place| computed.get(&place).copied())),
         );
         Ok(all)
+    }
+}
+
+/// Refuses loads, each the numbers of the conditions that act together, that leave out a force or name what is none.
+pub(crate) fn refuse_loads(
+    conditions: usize,
+    is_force: impl Fn(usize) -> bool,
+    is_weight: impl Fn(usize) -> bool,
+    together: &[Vec<usize>],
+) -> Result<(), JobError> {
+    for (n, load) in together.iter().enumerate() {
+        if let Some(other) = load.iter().find(|n| !is_force(**n) && !is_weight(**n)) {
+            return bad(format!(
+                "load {}: condition {} is no force, or one of zero",
+                n + 1,
+                other + 1
+            ));
+        }
+    }
+    let mut forces = (0..conditions).filter(|n| is_force(*n));
+    match forces.find(|n| !together.is_empty() && !together.iter().any(|load| load.contains(n))) {
+        Some(idle) => bad(format!("condition {} (force) belongs to no load", idle + 1)),
+        None => Ok(()),
     }
 }
 
