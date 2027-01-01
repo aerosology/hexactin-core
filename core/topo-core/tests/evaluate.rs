@@ -683,10 +683,13 @@ fn a_design_moves_roughly_as_well() {
 fn a_design_moves_the_same_after_its_stress_was_asked_for() {
     let grid = grid([12, 4, 4], 1.0);
     let force = beam(&grid, &[ASIDE]).load;
-    let moved = [Stress::Nothing, Stress::Mean, Stress::MeanAndFinished].map(|stress| {
+    let moved = [(Stress::Nothing, false), (Stress::Mean, false), (Stress::Mean, true)].map(|(stress, finished)| {
         let mut job = start(&grid, beam(&grid, &[DOWN]), PARAMETERS);
         let found = with(4, |cx| job.evaluate(cx, uneven(192, 0.3), 2.0, stress)).unwrap();
         assert_eq!(found.compliances.len(), 1);
+        if finished {
+            with(4, |cx| job.finished_stress(cx)).unwrap();
+        }
         let u = with(4, |cx| job.displace(cx, 0, &force, false)).unwrap().unwrap();
         force.iter().zip(&u).map(|(f, u)| f * u).sum::<f64>()
     });

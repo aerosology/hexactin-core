@@ -35,6 +35,12 @@ fn evaluate(job: &mut Optimization, design: &[f64], beta: f64, stress: Stress) -
     with(4, |cx| job.evaluate(cx, design.to_vec(), beta, stress)).unwrap()
 }
 
+/// With the highest stress of the finished part under each load
+fn finished(job: &mut Optimization, design: &[f64], beta: f64) -> (Evaluation, Vec<Option<f64>>) {
+    let found = evaluate(job, design, beta, Stress::Mean);
+    (found, with(4, |cx| job.finished_stress(cx)).unwrap())
+}
+
 fn close(a: f64, b: f64, by: f64) {
     assert!((a - b).abs() <= by * b.abs(), "{a} {b}");
 }
@@ -99,7 +105,7 @@ fn check_derivative(job: &mut Optimization, beta: f64, by: f64) {
     (0..3).for_each(|_| drop(evaluate(job, &design, beta, Stress::Nothing)));
     let contacts = job.state().contact.clone();
     let at = evaluate(job, &design, beta, Stress::Mean);
-    assert!(at.highest.is_empty() && at.stresses.len() == job.loads());
+    assert_eq!(at.stresses.len(), job.loads());
     let mut moved = |step: f64| {
         let there: Vec<f64> = design.iter().zip(&direction).map(|(x, d)| x + step * d).collect();
         evaluate(job, &there, beta, Stress::Mean).stresses
@@ -185,14 +191,14 @@ fn each_load_has_its_own_contacts() {
     // Once more, as each evaluation sets the contacts for the next.
     let settled = |job: &mut Optimization| {
         evaluate(job, &design, 4.0, Stress::Nothing);
-        evaluate(job, &design, 4.0, Stress::MeanAndFinished)
+        finished(job, &design, 4.0)
     };
-    let all = settled(&mut new(&loads));
+    let (all, all_highest) = settled(&mut new(&loads));
     for (n, load) in loads.iter().enumerate() {
-        let alone = settled(&mut new(&[*load]));
+        let (alone, alone_highest) = settled(&mut new(&[*load]));
         close(all.stresses[n].0, alone.stresses[0].0, 1e-6);
         // The finished part is held by what is solid around any load, here the same nodes.
-        close(all.highest[n].unwrap(), alone.highest[0].unwrap(), 1e-6);
+        close(all_highest[n].unwrap(), alone_highest[0].unwrap(), 1e-6);
     }
 }
 
@@ -248,27 +254,29 @@ fn threads_do_not_matter_and_the_stress_changes_nothing_else() {
     let grid = grid([10, 4, 4], 1.0);
     let problem = beam(&grid, &[DOWN, ASIDE], 1.5);
     let designs: Vec<Vec<f64>> = [0.5, 0.52, 0.54].map(|least| uneven(160, least)).to_vec();
-    let series = |threads: usize, on_mesh: bool, stress: [Stress; 3]| {
+    // The stress, and that of the finished part
+    let series = |threads: usize, on_mesh: bool, wanted: [(Stress, bool); 3]| {
         let mut job = if on_mesh {
             Optimization::on_mesh(&skewed(&grid), problem.clone(), PARAMETERS, None).unwrap()
         } else {
             start(&grid, problem.clone(), PARAMETERS)
         };
-        let found = designs.iter().zip(stress);
         with(threads, |cx| {
-            let found = found.map(|(x, stress)| job.evaluate(cx, x.clone(), 4.0, stress).unwrap());
+            let found = designs.iter().zip(wanted).map(|(x, (stress, finished))| {
+                let found = job.evaluate(cx, x.clone(), 4.0, stress).unwrap();
+                (found, finished.then(|| job.finished_stress(cx).unwrap()))
+            });
             found.collect::<Vec<_>>()
         })
     };
-    use Stress::{Mean, MeanAndFinished, Nothing};
+    let (nothing, mean, all) = ((Stress::Nothing, false), (Stress::Mean, false), (Stress::Mean, true));
     for on_mesh in [false, true] {
-        let one = series(1, on_mesh, [MeanAndFinished; 3]);
-        let four = series(4, on_mesh, [MeanAndFinished; 3]);
-        for (one, four) in one.iter().zip(&four) {
-            assert_eq!((&one.stresses, &one.highest), (&four.stresses, &four.highest));
+        let one = series(1, on_mesh, [all; 3]);
+        for ((one, highest), (four, same)) in one.iter().zip(&series(4, on_mesh, [all; 3])) {
+            assert_eq!((&one.stresses, highest), (&four.stresses, same));
         }
-        for stress in [[Nothing; 3], [Mean, MeanAndFinished, Nothing]] {
-            for (with, without) in one.iter().zip(series(3, on_mesh, stress)) {
+        for wanted in [[nothing; 3], [mean, all, nothing]] {
+            for ((with, _), (without, _)) in one.iter().zip(series(3, on_mesh, wanted)) {
                 assert_eq!(with.compliances, without.compliances);
                 assert_eq!(
                     (with.volume, &with.volume_change),
@@ -292,7 +300,7 @@ fn half_of_a_part_has_the_stress_of_the_whole() {
         let reversed = [false, loads == Loads::Reversed, false];
         let symmetry = Symmetry::new(&[mirror], [false, true, false]).with_reversed(reversed);
         let half = Optimization::on_symmetric_grid(&grid, None, problem.clone(), &symmetry, PARAMETERS, None);
-        let of = |job: &mut Optimization, design: &[f64]| evaluate(job, design, 4.0, Stress::MeanAndFinished);
+        let of = |job: &mut Optimization, design: &[f64]| finished(job, design, 4.0);
         let whole = of(&mut start(&grid, problem, PARAMETERS), &all);
         let half = of(&mut half.unwrap(), &values);
         compare(&whole, &half, 120, |cell| on(place(grid.cells, cell)));
@@ -300,7 +308,12 @@ fn half_of_a_part_has_the_stress_of_the_whole() {
 }
 
 /// `own` names the computed cell for each cell of the whole.
-fn compare(whole: &Evaluation, part: &Evaluation, computed: usize, own: impl Fn(usize) -> usize) {
+fn compare(
+    (whole, highest): &(Evaluation, Vec<Option<f64>>),
+    (part, part_highest): &(Evaluation, Vec<Option<f64>>),
+    computed: usize,
+    own: impl Fn(usize) -> usize,
+) {
     assert_eq!(whole.stresses.len(), part.stresses.len());
     for ((a, whole), (b, part)) in whole.stresses.iter().zip(&part.stresses) {
         close(*b, *a, 1e-6);
@@ -310,7 +323,7 @@ fn compare(whole: &Evaluation, part: &Evaluation, computed: usize, own: impl Fn(
         let largest = sums.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
         assert!(sums.iter().zip(part).all(|(a, b)| (a - b).abs() < 1e-5 * largest));
     }
-    for (a, b) in whole.highest.iter().zip(&part.highest) {
+    for (a, b) in highest.iter().zip(part_highest) {
         close(b.unwrap(), a.unwrap(), 1e-6);
     }
 }
@@ -335,9 +348,9 @@ fn half_of_a_mesh_has_the_stress_of_the_whole() {
     let values = uneven(80, 0.3);
     let all: Vec<f64> = (0..160).map(|cell| values[folded.computed_cell(cell).0]).collect();
     let whole = Optimization::on_mesh(&mesh, problem.clone(), PARAMETERS, None);
-    let whole = evaluate(&mut whole.unwrap(), &all, 4.0, Stress::MeanAndFinished);
+    let whole = finished(&mut whole.unwrap(), &all, 4.0);
     let half = Optimization::on_folded_mesh(&mesh, &folded, problem, PARAMETERS, None);
-    let half = evaluate(&mut half.unwrap(), &values, 4.0, Stress::MeanAndFinished);
+    let half = finished(&mut half.unwrap(), &values, 4.0);
     compare(&whole, &half, 80, |cell| folded.computed_cell(cell).0);
 }
 
@@ -353,9 +366,9 @@ fn units_only_scale_the_stress() {
             ..SOLID
         };
         let mut job = start(&grid, problem, parameters);
-        evaluate(&mut job, &uneven(160, 0.5), 4.0, Stress::MeanAndFinished)
+        finished(&mut job, &uneven(160, 0.5), 4.0)
     };
-    let one = of(1.0, 1.0, 1.0);
+    let (one, one_highest) = of(1.0, 1.0, 1.0);
     for (unit, force, young) in [
         (1e-3, 1.0, 1.0),
         (1.0, 1e-6, 1.0),
@@ -363,7 +376,7 @@ fn units_only_scale_the_stress() {
         (1.0, 1.0, 1e-6),
         (1e3, 1e6, 1e6),
     ] {
-        let scaled = of(unit, force, young);
+        let (scaled, highest) = of(unit, force, young);
         let stress = force / (unit * unit);
         for n in 0..2 {
             let ((a, one_change), (b, change)) = (&one.stresses[n], &scaled.stresses[n]);
@@ -371,7 +384,7 @@ fn units_only_scale_the_stress() {
             let largest = one_change.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
             let off = |(x, y): (&f64, &f64)| (x - y / stress).abs();
             assert!(one_change.iter().zip(change).map(off).all(|off| off < 1e-5 * largest));
-            close(scaled.highest[n].unwrap(), stress * one.highest[n].unwrap(), 1e-7);
+            close(highest[n].unwrap(), stress * one_highest[n].unwrap(), 1e-7);
         }
     }
 }
@@ -382,8 +395,8 @@ fn smaller_cells_change_little() {
     let of = |n: usize| {
         let grid = grid([12 * n, 4 * n, 4 * n], 1.0 / n as f64);
         let mut job = start(&grid, beam(&grid, &[DOWN], 2.1), PARAMETERS);
-        let found = evaluate(&mut job, &vec![1.0; 192 * n * n * n], 1.0, Stress::MeanAndFinished);
-        [found.stresses[0].0, found.highest[0].unwrap()]
+        let (found, highest) = finished(&mut job, &vec![1.0; 192 * n * n * n], 1.0);
+        [found.stresses[0].0, highest[0].unwrap()]
     };
     let [coarse, fine, finest] = [1, 2, 4].map(of);
     for i in 0..2 {
@@ -426,11 +439,11 @@ fn the_finished_stress_is_that_of_a_run_with_a_limit() {
             let Some(iteration) = run.last().filter(|i| i.number > before) else {
                 continue;
             };
-            let found = evaluate(&mut outside, &design, iteration.beta, Stress::MeanAndFinished);
+            let (found, highest) = finished(&mut outside, &design, iteration.beta);
             assert_eq!(found.compliances[0].0, iteration.compliance);
             assert_eq!(outside.state().contact, run.state().contact);
             if iteration.beta >= 8.0 {
-                assert_eq!(found.highest[0], iteration.stress);
+                assert_eq!(highest[0], iteration.stress);
                 compared += 1;
             }
         }
@@ -444,10 +457,89 @@ fn a_part_that_falls_apart_has_no_highest_stress() {
     let gap: Vec<f64> = (0..192)
         .map(|cell| if (4..8).contains(&(cell % 12)) { 0.0 } else { 1.0 })
         .collect();
-    let apart = evaluate(&mut job, &gap, 16.0, Stress::MeanAndFinished);
-    assert!(apart.highest[0].is_none() && apart.stresses[0].0 > 0.0);
-    let whole = evaluate(&mut job, &[1.0; 192], 16.0, Stress::MeanAndFinished);
-    assert!(whole.highest[0].unwrap() > 0.0);
+    let (apart, highest) = finished(&mut job, &gap, 16.0);
+    assert!(highest[0].is_none() && apart.stresses[0].0 > 0.0);
+    assert!(finished(&mut job, &[1.0; 192], 16.0).1[0].unwrap() > 0.0);
+}
+
+/// Solid is then only what every load has to act on.
+#[test]
+fn a_part_that_is_not_there_has_no_highest_stress() {
+    let grid = grid([12, 4, 4], 1.0);
+    let heavy = Problem {
+        body_force: [0.0, 0.0, -1.0],
+        ..beam(&grid, &[[0.0; 3]], 1.5)
+    };
+    for problem in [beam(&grid, &[DOWN, ALONG], 1.5), heavy] {
+        for on_mesh in [false, true] {
+            let mut job = if on_mesh {
+                Optimization::on_mesh(&skewed(&grid), problem.clone(), PARAMETERS, None).unwrap()
+            } else {
+                start(&grid, problem.clone(), PARAMETERS)
+            };
+            for beta in [1.0, 64.0] {
+                let highest = finished(&mut job, &[0.0; 192], beta).1;
+                assert!(highest.iter().all(Option::is_none), "{on_mesh} {beta} {highest:?}");
+                let highest = finished(&mut job, &[1.0; 192], beta).1;
+                assert!(highest.iter().all(|stress| stress.unwrap() > 0.0));
+            }
+        }
+    }
+}
+
+/// Springs hold both ends. At x = 0 a solid zone stands beside them, at the other end nothing. A third load on the whole upper side makes
+/// that solid, which joins the two.
+#[test]
+fn a_load_that_springs_alone_hold_is_not_carried_by_the_part() {
+    for (unit, n, joined) in [
+        (1.0, 1, false),
+        (1e-3, 1, false),
+        (1.0, 2, false),
+        (1.0, 1, true),
+        (1.0, 2, true),
+    ] {
+        let grid = grid([12 * n, 4 * n, 4 * n], unit / n as f64);
+        let loads = if joined { 3 } else { 2 };
+        let mut problem = beam(&grid, &vec![DOWN; loads], 2.1 * unit);
+        problem.fixed.fill(false);
+        let count = grid.cells.map(|n| n + 1);
+        let size = 3 * grid.node_count();
+        problem.springs = vec![0.0; size];
+        problem.load[size..].fill(0.0);
+        for node in 0..grid.node_count() {
+            let [x, _, z] = place(count, node);
+            if x == 0 || x == grid.cells[0] {
+                problem.springs[3 * node..][..3].fill(10.0 * unit / (n * n) as f64);
+            }
+            if x == 0 {
+                problem.load[size + 3 * node + 2] = -1.0;
+            }
+            if joined && z == grid.cells[2] {
+                problem.load[2 * size + 3 * node + 2] = -1.0;
+            }
+        }
+        for (cell, zone) in problem.zones.iter_mut().enumerate() {
+            *zone = if place(grid.cells, cell)[0] < 2 * n {
+                Zone::Solid
+            } else {
+                Zone::Free
+            };
+        }
+        let parameters = Parameters {
+            filter_radius: 0.3 * unit,
+            ..SOLID
+        };
+        let mut job = start(&grid, problem, parameters);
+        let highest = finished(&mut job, &vec![0.0; grid.cell_count()], 64.0).1;
+        // The zone carries its load, with its own stress where it does not count.
+        assert!(
+            highest[0].is_none() && highest[1].is_some(),
+            "{unit} {n} {joined} {highest:?}"
+        );
+        if !joined {
+            assert_eq!(highest[1], Some(0.0));
+        }
+    }
 }
 
 #[test]
@@ -474,4 +566,8 @@ fn what_has_no_stress_to_evaluate_is_refused() {
     let all_near = beam(&grid, &[DOWN], 4.0);
     assert_eq!(refusal(all_near.clone(), PARAMETERS, Stress::Nothing), "");
     assert!(refusal(all_near, PARAMETERS, Stress::Mean).contains("no place is left"));
+    let mut job = start(&grid, beam(&grid, &[DOWN], 1.5), PARAMETERS);
+    evaluate(&mut job, &[1.0; 24], 1.0, Stress::Nothing);
+    let refused = with(1, |cx| job.finished_stress(cx)).unwrap_err().to_string();
+    assert!(refused.contains("no design was evaluated"));
 }

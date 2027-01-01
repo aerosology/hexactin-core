@@ -132,6 +132,7 @@ A page can use its own optimizer and let the core analyze each design, see the [
 | Function | Purpose |
 |---|---|
 | `evaluate` | Compliance of each load, volume and their derivatives for a given design, on request also the stress. Filter, projection, zones and symmetry are those of a normal optimization. |
+| `finished_stress` | Highest stress of the solid part under each load, for the design evaluated last with its stress |
 | `place_density` | Replaces the design by a solid part given by a density and a threshold |
 | `solid` | Stress, displacement and reactions of the solid part derived from the design. The state of a run is not changed: a run that goes on afterwards is bit for bit the same. |
 | `load` | Nodal forces of the conditions |
@@ -151,13 +152,21 @@ if both series start from the full part.
   the bolts under it, and has its own start vector for each load. The solid part requires another solution for each load. It is analyzed after
   all loads, because it replaces the matrix.
 - **No influence on the rest.** Compliance, volume and their derivatives are bit for bit the same with and without the stress, also in the
-  evaluations that follow. All additional arrays are created with the first request.
+  evaluations that follow. All additional arrays are created with the first request. A `deform` after an evaluation with `finished` may differ
+  within the tolerance of the solver, which then goes on with the eigenvalue estimates it already has for the solid part.
 - **Where the stress counts.** `Problem::spared` must be known before the part is discretized. `Start::for_evaluation` therefore requests it for every
   `analyze-part`. The places near the faces of all loads are excluded for each load, as the solid part has material there under every load.
 - **Symmetry.** The mean is an average over the volume, so a computed share has the same value as the whole. Its derivative is therefore not
   multiplied by the number of copies, in contrast to that of the compliance.
 - **Solid part without support.** If the solid part does not carry a load, or the solver does not converge on it, there is no highest stress
   (`not-carried`). The mean of the design still exists.
+- **Loads held without a part.** Nodes with a load count as solid, so a spring or a support right there can hold them without any material of the
+  design. `has_material` therefore requires material of the design in every body the load acts on. If the stress does not count at any of this
+  material, it must also reach the nodes where the load acts. Only then is the highest stress 0. A run with `maxStress` does not
+  check this.
+- **Choice of the number of threads.** The module measures the time of an evaluation without `finished_stress`, whose duration says little
+  about the other solutions. With a graphics card, the part of the processor takes 1.3 to 1.4 times as long with the mean as without it (15,360 and
+  73,440 cells, Chromium), which `BESIDES_WITH_STRESS` in `module/src/jobs.ts` takes into account.
 
 Time of an evaluation with one load, for the designs of an optimization of the bracket (4 threads, command line):
 

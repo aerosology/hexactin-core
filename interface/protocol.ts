@@ -459,7 +459,10 @@ export interface EvaluatedStress {
    */
   readonly mean: number;
   readonly meanDerivative: Float64Array;
-  /** The highest in the finished part; `not-carried` if that does not carry the load. Left out unless asked for. */
+  /**
+   * The highest in the finished part, `not-carried` if that does not carry the load, also if only a support or a spring right at the load
+   * holds it. 0 if the part carries the load, but has material only where the stress does not count. Left out unless asked for.
+   */
   readonly finished?: number | 'not-carried';
 }
 
