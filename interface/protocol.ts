@@ -405,7 +405,8 @@ export interface OptimizePartSpec extends CasesOfPart {
   readonly conditions: readonly FaceCondition[];
   /**
    * Mirror planes that loads and supports share halve what is computed: in a grid those normal to an axis, in a `mesh` all that
-   * `find-symmetry` calls `divided`.
+   * `find-symmetry` calls `divided`. From version 1.5.0 on also with an `aim`, across planes normal to an axis; a `from` of the whole part,
+   * as older versions saved it then, goes on.
    */
   readonly symmetry?: readonly Symmetry[];
   /** Needs a grid planned for it. Changes the result a little; the compliance jumps where the cells change. */
@@ -894,7 +895,10 @@ export interface FoundSymmetry {
 
 export interface FindSymmetryResult {
   readonly kind: 'find-symmetry';
-  /** Of the shape; `loaded`: the supports have it as well, and the loads have it or are reversed by it. Zones do not count. */
+  /**
+   * Of the shape; `loaded`: the supports have it as well, and the loads have it or are reversed by it. Zones do not count. From version 1.5.0 on
+   * also with an `aim`, where only `optimize-part` and `half` use it: `analyze-part` with `symmetry` still computes the whole then.
+   */
   readonly found: readonly FoundSymmetry[];
 }
 

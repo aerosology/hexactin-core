@@ -109,6 +109,11 @@ happens with a safety of 1.2: the struts are about one cell thick, and the recal
 Several uncertain forces vary independently of each other, so all combinations of their twelve quadrature directions are evaluated, at most
 $`12^4`$. The analysis of the solid part at the end of a run uses the nominal directions.
 
+On a [reduced model](../architecture/symmetry.md#loads-of-uncertain-direction) `set_load` distinguishes four loads: 0 is the nominal load, which the
+fixed loads and the body force follow, 1 to 3 are forces along x, y and z. `Directions::solve` takes the equations with the same conditions on the
+planes together, so the matrix is set up at most twice per iteration for one plane and three times for two. The slopes need no exception for pairs of
+loads with different conditions, because the quadrature directions are mapped onto each other by the reflection.
+
 ## Body forces
 
 The method is described under [Body forces](../architecture/optimization.md#body-forces). The body force (`Problem::body_force`, `opt/weight.rs`)

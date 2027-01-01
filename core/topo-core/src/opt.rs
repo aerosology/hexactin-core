@@ -276,7 +276,7 @@ impl Optimization {
         let (mut share, mut planes) = (mesh, vec![]);
         if let Some(folded) = folded {
             folded.reduce(&mut problem)?;
-            (share, planes) = (&folded.mesh, folded.planes()?);
+            (share, planes) = (&folded.mesh, folded.planes(!problem.turning.is_empty())?);
         }
         let on = Box::new(Free::new(share, &problem, &parameters, &planes)?);
         let solid = on.volume_of(|cell| problem.zones[cell] == Zone::Solid);
@@ -292,6 +292,9 @@ impl Optimization {
         if let Some(folded) = folded {
             job.orbits = folded.orbits.clone();
             job.copies = folded.copies() as f64;
+            if let (Some(directions), Ok(by_load)) = (&mut job.directions, <&[_; 4]>::try_from(&planes[..])) {
+                directions.on_share(by_load);
+            }
         }
         Ok(job)
     }
@@ -337,7 +340,11 @@ impl Optimization {
         }
         let half = symmetry.reduce(grid, &mut inside, &mut problem)?;
         let inside = cut.then_some(&inside[..]);
-        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, &symmetry.mirrored())?;
+        let mirrored = symmetry.mirrored(!problem.turning.is_empty());
+        let mut job = Self::on_cubes(&half, inside, problem, parameters, from, &mirrored)?;
+        if let (Some(directions), Ok(by_load)) = (&mut job.directions, <&[_; 4]>::try_from(&mirrored[..])) {
+            directions.on_share(by_load);
+        }
         job.orbits = symmetry.orbits(grid)?;
         job.copies = symmetry.copies() as f64;
         Ok(job)
@@ -846,13 +853,11 @@ impl Optimization {
         let mut solver_iterations = 0;
         let mut next = room_for(self.state.contact.len())?;
         if let Some(directions) = &mut self.directions {
-            self.on.set_density(cx, &self.physical)?;
             let mut change = try_vec(0.0, nodes)?;
             if let Some(weight) = &self.weight {
                 directions.set_weight(weight.acting(0));
             }
-            let (loads, displacements) = directions.equations();
-            solver_iterations = self.on.solve(cx, TOLERANCE, loads, displacements)?;
+            solver_iterations = directions.solve(cx, &mut *self.on, TOLERANCE, &self.physical)?;
             let weight = self.weight.as_ref().map(|weight| (weight, &self.physical[..]));
             compliances.push((directions.goal(cx, &*self.on, weight, &mut change)?, change));
         } else {

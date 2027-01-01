@@ -71,8 +71,26 @@ horizontal center plane. A [body force](optimization.md#body-forces) is reflecte
 vertical planes and antisymmetric with respect to horizontal ones. Bolts exclude this case, since unilateral contact is not invariant under load
 reversal.
 
-Loads of [uncertain direction](optimization.md#loads-of-uncertain-direction) do not permit a reduced model, as most of their directions are not
-symmetric.
+### Loads of uncertain direction
+
+Most directions of a [load of uncertain direction](optimization.md#loads-of-uncertain-direction) are neither symmetric nor antisymmetric. But the
+analysis solves for one force along each axis, and a reflection at a plane normal to an axis reverses the force along this axis and keeps the other
+two. Each of these solutions therefore has its own condition on the plane, and the reduced model is used from version 1.5.0 on. The work of a
+symmetric load on an antisymmetric displacement is zero on the whole part and is left out.
+
+The condition is that the nominal direction, the fixed loads and the supports are symmetric or antisymmetric as above, and that each uncertain force
+acts on faces that the reflection maps onto themselves. Two uncertain forces that are images of each other vary independently, so they do not permit a
+reduced model. Diagonal reflections lead to averaged sensitivities, because they exchange the axes.
+
+Bracket in a grid of 60,800 cells with one force of any direction, one plane, 60 iterations, 2 threads on the command line:
+
+| | Whole part | Half |
+|---|--:|--:|
+| Computing time | 47 s | 28 s |
+| Highest memory use | 79 MB | 47 MB |
+
+The compliances of both differ by $`2 \cdot 10^{-6}`$ at most. An optimizer of the page still receives the whole part from `analyze-part`, since its
+designs have as many values as the whole part has cells. A design of the whole part that an earlier version saved is continued on the reduced model.
 
 ### Several loads
 

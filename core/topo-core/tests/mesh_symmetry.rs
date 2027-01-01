@@ -6,7 +6,7 @@ use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::mesh::{Folded, Match, turns_of};
 use topo_core::opt::{Optimization, Stress};
 use topo_core::pool::NativePool;
-use topo_core::problem::{Contact, FaceSpring, Material, PAIRS, Parameters, Problem, Zone};
+use topo_core::problem::{Aim, Contact, FaceSpring, Material, PAIRS, Parameters, Problem, Turning, Zone};
 use topo_core::symmetry::{Image, Loads, Turn};
 
 const PARAMETERS: Parameters = Parameters {
@@ -236,6 +236,82 @@ fn a_share_with_weight_agrees_with_the_whole() {
     let mut twisted = problem(&mesh, 1.0, twist);
     twisted.body_force = vec![[0.04, -0.04, 0.0]];
     compare(&mesh, &twisted, PARAMETERS, &[image(diagonal(), Loads::Reversed)], 2);
+}
+
+/// Each force as if it acted along an axis is kept or reversed for itself, beside fixed forces and a weight.
+#[test]
+fn a_share_with_uncertain_directions_agrees_with_the_whole() {
+    let [x, z] = [0, 2].map(Turn::mirror);
+    for size in [1.0, 1e-3] {
+        let mesh = ring(size);
+        // On the outer side, where the inner one is held above and below
+        let mut pulled = problem(&mesh, size, |_| [0.0, 0.01, 0.0]);
+        let spread = |from: f64| -> Vec<f64> {
+            let pulls = problem(&mesh, size, |[_, y, _]| [if y > from { 0.02 } else { 0.0 }, 0.0, 0.0]).load;
+            pulls.as_chunks::<3>().0.iter().map(|f| f[0]).collect()
+        };
+        let turning = |from, force, aim| Turning {
+            spread: spread(from),
+            force,
+            aim,
+        };
+        pulled.turning = vec![
+            turning(3.0, [0.0, 2.0, 0.0], Aim::Any),
+            turning(-9.0, [0.0, -1.0, 0.0], Aim::Around { normal: 0, angle: 40.0 }),
+        ];
+        let parameters = Parameters {
+            conservatism: Some(0.7),
+            filter_radius: PARAMETERS.filter_radius * size,
+            ..PARAMETERS
+        };
+        let kept = [image(x, Loads::Kept), image(z, Loads::Kept)];
+        compare(&mesh, &pulled, parameters, &kept[..1], 2);
+        compare(&mesh, &pulled, parameters, &kept, 4);
+        pulled.body_force = vec![[0.0, 0.03 / size.powi(3), 0.0]];
+        compare(&mesh, &pulled, parameters, &kept, 4);
+
+        pulled.body_force = vec![];
+        pulled.load.fill(0.0);
+        for turning in &mut pulled.turning {
+            turning.force = [0.0, 0.0, 2.0];
+        }
+        compare(&mesh, &pulled, parameters, &[kept[0], image(z, Loads::Reversed)], 4);
+    }
+}
+
+#[test]
+fn a_plane_between_two_axes_takes_no_share_with_uncertain_directions() {
+    let mesh = ring(1.0);
+    let mut turning = problem(&mesh, 1.0, |_| [0.0; 3]);
+    turning.turning = vec![Turning {
+        spread: vec![1.0; mesh.points.len()],
+        force: [0.0, 0.0, 1.0],
+        aim: Aim::Any,
+    }];
+    for (held, node) in turning
+        .fixed
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(&mut turning.turning[0].spread)
+    {
+        *node = if held[0] { 0.0 } else { *node };
+    }
+    let parameters = Parameters {
+        conservatism: Some(1.0),
+        ..PARAMETERS
+    };
+    let start = |loads| {
+        let chosen = Image {
+            turn: diagonal(),
+            loads,
+        };
+        let folded = with(1, |cx| Folded::new(&mesh, &[chosen], cx)).unwrap();
+        Optimization::on_folded_mesh(&mesh, &folded, turning.clone(), parameters, None).err()
+    };
+    let refused = start(Some(Loads::Kept)).unwrap().to_string();
+    assert!(refused.contains("normal to an axis"), "{refused}");
+    assert_eq!(start(None), None);
 }
 
 /// Springs at nodes and over faces, contacts and zones, also with small units.

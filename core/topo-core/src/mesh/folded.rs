@@ -4,7 +4,7 @@ use super::sorted::{NONE, used};
 use crate::discretization::Mesh;
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::problem::{Contact, FaceSpring, Problem, Zone};
-use crate::symmetry::{Image, Images, Turn, of_load};
+use crate::symmetry::{Image, Images, Loads, Turn, of_load};
 
 /// Two nodes closer than this share of the diagonal are the same: files may have been written with few digits.
 const SAME: f64 = 1e-4;
@@ -354,8 +354,9 @@ impl Folded {
         self.copies
     }
 
-    /// The nodes on the planes, for each load or once for all of them
-    pub(crate) fn planes(&self) -> Result<Vec<Vec<Images>>, JobError> {
+    /// The nodes on the planes, for each load or once for all of them. With `turning` forces of uncertain direction: for the load as entered,
+    /// then for a force along x, y and z.
+    pub(crate) fn planes(&self, turning: bool) -> Result<Vec<Vec<Images>>, JobError> {
         let under = |images: &Vec<Image>| {
             let of = |plane: &OnPlane| Images {
                 node: plane.node,
@@ -363,7 +364,17 @@ impl Folded {
             };
             try_collect(self.planes.iter().map(of))
         };
-        self.images.iter().map(under).collect()
+        let mut all: Vec<Vec<Images>> = self.images.iter().map(under).collect::<Result<_, _>>()?;
+        if turning && self.copies > 1 {
+            for axis in 0..3 {
+                let along = |image: &Image| Image {
+                    loads: Some(Loads::along(axis, image.turn)),
+                    ..*image
+                };
+                all.push(under(&self.images[0].iter().map(along).collect())?);
+            }
+        }
+        Ok(all)
     }
 
     /// What it makes of a place or of values that do not depend on a load
@@ -418,9 +429,9 @@ impl Folded {
 
     /// Of the whole to that of the computed share. What the shares have in common only nearly becomes their mean.
     pub(crate) fn reduce(&self, problem: &mut Problem) -> Result<(), JobError> {
-        if self.copies > 1 && !problem.turning.is_empty() {
+        if !problem.turning.is_empty() && !self.images[0].iter().all(|image| image.turn.keeps_axes()) {
             return Err(JobError::BadInput(
-                "forces of uncertain direction need the whole mesh".into(),
+                "with forces of uncertain direction only planes normal to an axis divide a mesh".into(),
             ));
         }
         problem.zones = self.joined(&problem.zones)?;
@@ -473,7 +484,7 @@ impl Folded {
         for turning in &mut problem.turning {
             let mut spread = try_vec(0.0, nodes)?;
             for (own, (node, _)) in turning.spread.iter().zip(&self.nodes).filter(|(_, n)| n.0 != NONE) {
-                spread[*node as usize] = *own;
+                spread[*node as usize] += own / self.copies as f64;
             }
             turning.spread = spread;
         }
