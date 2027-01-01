@@ -2,13 +2,14 @@ import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
 import {
-  shownFrom, SYMMETRIES, type Block, type DesignState, type EvaluatedStress, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  shownFrom, SYMMETRIES, type Block, type EvaluatedStress, type FaceCondition, type Faces, type FindSymmetryResult, type FreeMesh, type GridSpec, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
   type FitMeshResult, type LengthUnit, type OpenFileResult, type OptimizeParameters, type OptimizePartSpec, type OptimizeResult, type OptimizeSpec, type PartMesh, type Surface, type SurfaceRepair, type Symmetry, type Vec3,
 } from '../../interface/protocol';
 import { upToPockets } from './pockets';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
 import { isStep, loadKernel, readStep } from './step-file';
+import { goOn, lastIteration, stateOf } from './run-state';
 import type { Graphics } from './graphics';
 import { ThreadChoice } from './thread-choice';
 
@@ -160,10 +161,6 @@ function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Ap
   return p;
 }
 
-const goOn = (p: InstanceType<Api['OptimizationParameters']>, { design, iterations, beta, contact, asymptotes, finished }: DesignState): void => {
-  p.go_on_from(design, iterations, beta, contact, asymptotes, finished);
-};
-
 const ON_GRID: readonly string[] = ['fixed', 'load', 'spring', 'output', 'solid', 'void'];
 const ON_PART: readonly string[] = ['fixed', 'force', 'output', 'spring', 'bolt', 'solid', 'void', 'body-force'];
 const BODIES: readonly string[] = ['box', 'cylinder', 'cone', 'surface'];
@@ -293,14 +290,6 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
     p.free();
     problem.free();
   }
-}
-
-function lastIteration(job: OptimizationJob): Iteration | null {
-  const last = job.last();
-  if (!last) return null;
-  const { number, compliance, output, displacement, stress, volume, change, beta, solver_iterations: solverIterations } = last;
-  last.free();
-  return { number, compliance, ...(output !== undefined && { output }), ...(displacement !== undefined && { displacement }), ...(stress !== undefined && { stress }), volume, change, beta, solverIterations };
 }
 
 /** Left out when memory runs out: the design must not be lost for it. */
@@ -727,7 +716,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
           iterations: takeFresh(),
           density,
           ...meshDensityOf(job),
-          state: { design: job.design(), iterations: job.iterations(), beta: job.beta(), contact: job.contact(), asymptotes: job.asymptotes(), finished: job.finished() },
+          state: stateOf(job),
           deformation: deformationOf(job, shownFrom(density)),
         };
       },

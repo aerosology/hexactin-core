@@ -52,6 +52,7 @@ The core for the browser.
 | `host.ts` | `serveEngine` connects the engine to its worker. |
 | `engine.ts` | `createEngine`: one job at a time, in steps. |
 | `jobs.ts` | `createJobs`: one case per kind of job, from message to WebAssembly and back. |
+| `run-state.ts` | What a run reports and goes on from: `lastIteration`, `stateOf`, `goOn`. |
 | `core-load.ts` | `loadThreaded`, `loadSingle`, `defaultThreads`. |
 | `pool-worker.ts` | A thread of the pool. |
 | `thread-choice.ts` | `ThreadChoice` looks for the fastest number of threads during a run. |
