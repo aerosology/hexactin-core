@@ -120,8 +120,11 @@ const MOST_TURNING: usize = 4;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
     pub material: Material,
-    /// Three per node. Several loads, one after another, are each solved for themselves; an optimization takes one.
+    /// Three per node. Several loads, one after another, are each solved for themselves.
     pub load: Vec<f64>,
+    /// One above 0 for each load: an optimization then makes the weighted mean of their compliances small. Only the ratios count. Needed
+    /// for several loads, unless they are only [evaluated](crate::opt::Optimization::evaluate).
+    pub weights: Vec<f64>,
     /// Forces beside `load`. With one the goal is the mean compliance over their directions and how much it varies, see
     /// [`Parameters::conservatism`].
     pub turning: Vec<Turning>,
@@ -160,6 +163,7 @@ impl Problem {
         Ok(Self {
             material,
             load: try_vec(0.0, 3 * nodes)?,
+            weights: vec![],
             turning: vec![],
             body_force: vec![],
             weightless: vec![],
@@ -246,6 +250,12 @@ impl Problem {
         }
         require(loads == 1 || self.output.is_empty(), || {
             "a mechanism can have one load only".into()
+        })?;
+        require(self.weights.is_empty() || self.weights.len() == loads, || {
+            format!("{} weights for {loads} loads", self.weights.len())
+        })?;
+        require(self.weights.iter().all(|w| w.is_finite() && *w > 0.0), || {
+            "the weight of a load must be above 0".into()
         })?;
         self.check_turning(nodes)?;
         let of_load = |n: usize, what: &str| match loads {

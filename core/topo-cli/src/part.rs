@@ -28,6 +28,8 @@ struct JobFile {
     cell_size: Option<f64>,
     material: MaterialEntry,
     conditions: Vec<Entry>,
+    /// Without it all forces act together.
+    cases: Option<Vec<CaseEntry>>,
     #[serde(default)]
     symmetry: Vec<String>,
     continuation: Option<ContinuationEntry>,
@@ -39,6 +41,14 @@ struct JobFile {
 struct MaterialEntry {
     young: f64,
     poisson: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseEntry {
+    weight: f64,
+    /// Their numbers among the conditions, from 0
+    forces: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -401,6 +411,8 @@ pub struct Computed {
     pub grid: Grid,
     pub material: Material,
     pub conditions: Vec<FaceCondition>,
+    /// As in [`PartInGrid::together`]
+    pub together: Vec<Vec<usize>>,
     /// At the nodes of the grid
     pub density: Vec<f32>,
     /// The result is solid from this density on.
@@ -420,9 +432,22 @@ impl Outcome {
     }
 }
 
-pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration)) -> Result<Outcome> {
+fn read_job(path: &Path) -> Result<JobFile> {
     let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file: JobFile = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if file.cases.as_ref().is_some_and(Vec::is_empty) {
+        return Err("\"cases\" has no load case".into());
+    }
+    Ok(file)
+}
+
+/// How many load cases a job has; `None` if all its forces act together.
+pub fn cases(path: &Path) -> Result<Option<usize>> {
+    Ok(read_job(path)?.cases.map(|cases| cases.len()))
+}
+
+pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration)) -> Result<Outcome> {
+    let file = read_job(path)?;
     let open = |name: &str| read(&path.parent().unwrap_or(Path::new("")).join(name), cx);
     let part = open(&file.file)?;
     let of_triangle = part.faces(file.angle)?.of_triangle;
@@ -491,15 +516,19 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
         poisson: file.material.poisson,
     };
     let Part { surface, volume, .. } = part;
+    let mirror_each = file.cases.is_some();
+    let cases = file.cases.into_iter().flatten();
+    let (weights, together): (Vec<f64>, Vec<_>) = cases.map(|case| (case.weight, case.forces)).unzip();
     let part = PartInGrid {
         surface: surface.clone(),
         volume: volume.clone(),
         grid,
         material,
         conditions: conditions.clone(),
-        together: vec![],
+        together: together.clone(),
+        weights,
         chosen,
-        mirror_each: false,
+        mirror_each,
         half: [None; 3],
     };
     let mut stage = Stage::Part(part, start);
@@ -537,6 +566,7 @@ pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration))
             grid,
             material,
             conditions,
+            together,
             density,
             level,
         },
@@ -751,6 +781,12 @@ mod tests {
         assert!(typo.contains("moveLimits"), "{typo}");
         let cell = refusal("cell", |job| job["cellSize"] = serde_json::Value::Null);
         assert!(cell.contains("\"cellSize\""), "{cell}");
+        let none = refusal("none", |job| job["cases"] = serde_json::json!([]));
+        assert!(none.contains("no load case"), "{none}");
+        let fixed = refusal("fixed", |job| {
+            job["cases"] = serde_json::json!([{"weight": 1, "forces": [0]}]);
+        });
+        assert!(fixed.contains("load 1: condition 1 is no force"), "{fixed}");
         let symmetry = refusal("symmetry", |job| job["symmetry"] = serde_json::json!(["w"]));
         assert!(symmetry.contains("\"w\""), "{symmetry}");
     }

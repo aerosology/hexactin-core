@@ -142,8 +142,8 @@ pub struct Placed {
 
 impl Placed {
     /// As [`Acts::split`]
-    pub(crate) fn split(mut self, together: &[Vec<usize>]) -> Result<Self, JobError> {
-        self.acts.split(&mut self.problem, together)?;
+    pub(crate) fn split(mut self, together: &[Vec<usize>], weights: &[f64]) -> Result<Self, JobError> {
+        self.acts.split(&mut self.problem, together, weights)?;
         Ok(self)
     }
 }

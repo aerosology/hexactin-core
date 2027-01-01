@@ -80,6 +80,7 @@ fn outcome(
             material: STEEL,
             conditions,
             together,
+            weights: vec![],
             chosen,
             mirror_each: true,
             half: [None; 3],

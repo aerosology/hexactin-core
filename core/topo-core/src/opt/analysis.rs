@@ -8,8 +8,17 @@ use super::{Movement, Optimization, contact_of, weight};
 use crate::job::{Context, JobError, room_for, try_vec};
 use crate::vector::{change, dot, lanes, sum};
 
+/// Which compliances an analysis is for
+#[derive(Clone, Copy, PartialEq)]
+pub enum Asked {
+    /// Their mean by the [weights](crate::problem::Problem::weights): with one derivative for all it takes less time and memory.
+    Mean,
+    /// That of each load. With its mean `stress`, which needs [`Optimization::prepare_stress`] before.
+    Each { stress: bool },
+}
+
 pub struct Analysis {
-    /// Under each load, with its derivative with respect to the design
+    /// As [`Asked`], with the derivative with respect to the design
     pub compliances: Vec<(f64, Vec<f64>)>,
     /// The mean under each load, with the derivative of its logarithm with respect to the design; empty unless asked for
     pub stresses: Vec<(f64, Vec<f64>)>,
@@ -45,8 +54,7 @@ impl Optimization {
         Ok(())
     }
 
-    /// `with_stress` needs [`Optimization::prepare_stress`] before it.
-    pub(super) fn analyze(&mut self, cx: &Context<'_>, beta: f64, with_stress: bool) -> Result<Analysis, JobError> {
+    pub(super) fn analyze(&mut self, cx: &Context<'_>, beta: f64, asked: Asked) -> Result<Analysis, JobError> {
         self.find_physical(cx, beta)?;
         let (cells, nodes) = (self.state.design.len(), self.physical.len());
         // With its derivative with respect to the physical density
@@ -79,16 +87,21 @@ impl Optimization {
                     self.on.set_contact(contact_of(&self.state.contact, loads, n));
                     self.on.set_density(cx, &self.physical)?;
                 }
-                let mut change = try_vec(0.0, nodes)?;
+                let (share, with_stress) = match asked {
+                    Asked::Mean => (self.weights[n], false),
+                    Asked::Each { stress } => (1.0, stress),
+                };
+                let before = compliances.pop_if(|_| asked == Asked::Mean);
+                let (mean, mut change) = before.map_or_else(|| Ok((0.0, try_vec(0.0, nodes)?)), Ok::<_, JobError>)?;
                 let u = &mut self.displacement[size * n..][..size];
                 let weight = self.weight.as_ref().map(|weight| weight.acting(n));
                 let load = weight::with(&self.load[size * n..][..size], weight)?;
                 let iterations = self.on.solve(cx, &load, u)?;
                 solver_iterations = solver_iterations.max(iterations);
                 let u = &*u;
-                let mut compliance = self.on.add_energy(cx, -1.0, u, u, &mut change)?;
+                let mut compliance = self.on.add_energy(cx, -share, u, u, &mut change)?;
                 if let Some(weight) = &self.weight {
-                    weight.add_change(cx.pool, n, 2.0, &self.physical, u, &mut change);
+                    weight.add_change(cx.pool, n, 2.0 * share, &self.physical, u, &mut change);
                 }
                 if !self.springs.is_empty() {
                     compliance += sum(cx.pool, u.len(), |piece| {
@@ -96,7 +109,7 @@ impl Optimization {
                         lanes(u.len(), |i| springs[i] * u[i] * u[i])
                     });
                 }
-                compliances.push((compliance, change));
+                compliances.push((mean + share * compliance, change));
                 if let Some(stressed) = self.stressed.as_mut().filter(|_| with_stress) {
                     let (stress, iterations) =
                         stressed.mean(cx, &mut *self.on, &Densities { load: n, ..densities }, u)?;
@@ -136,6 +149,9 @@ impl Optimization {
 
         // Back through the projection and the filter to the cells
         let mut back = try_vec(0.0, nodes)?;
+        if self.compliance_filtered.len() != compliances.len() * nodes {
+            self.compliance_filtered = try_vec(0.0, compliances.len() * nodes)?;
+        }
         let filtered = self.compliance_filtered.chunks_exact_mut(nodes);
         for ((_, change), filtered) in compliances.iter_mut().zip(filtered) {
             multiply(cx, change, &self.slope, &mut back);

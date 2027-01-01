@@ -167,8 +167,14 @@ impl Acts {
 
     /// Makes several loads of the forces of `problem`, each of those that act `together`, by the numbers of their
     /// conditions from 0. A force may be in several. A body force in none acts with every load. Without any load all forces act
-    /// together, as they do before this.
-    pub(crate) fn split(&mut self, problem: &mut Problem, together: &[Vec<usize>]) -> Result<(), JobError> {
+    /// together, as they do before this. The `weights` are those of [`Problem`].
+    pub(crate) fn split(
+        &mut self,
+        problem: &mut Problem,
+        together: &[Vec<usize>],
+        weights: &[f64],
+    ) -> Result<(), JobError> {
+        problem.weights = weights.to_vec();
         if together.is_empty() {
             return Ok(());
         }

@@ -78,6 +78,7 @@ impl Beam {
                 },
                 conditions,
                 together: vec![],
+                weights: vec![],
                 chosen: self.chosen.clone(),
                 mirror_each: false,
                 half,

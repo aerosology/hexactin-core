@@ -32,6 +32,8 @@ pub struct PartInGrid {
     pub conditions: Vec<FaceCondition>,
     /// Several loads, each of the forces with these numbers, counted from 0. Empty: one of all forces.
     pub together: Vec<Vec<usize>>,
+    /// As [`Problem::weights`]
+    pub weights: Vec<f64>,
     pub chosen: Vec<Turn>,
     /// A mirroring of them may keep some loads and reverse others, and still only a share is computed.
     pub mirror_each: bool,
@@ -252,6 +254,7 @@ impl Stage {
                     material,
                     conditions,
                     together,
+                    weights,
                     chosen,
                     mirror_each,
                     half,
@@ -269,7 +272,7 @@ impl Stage {
                     };
                     let (mut problem, mut acts) =
                         place_on_mesh(&surface, &volume, material, &conditions, folded.as_ref(), false, cx)?;
-                    acts.split(&mut problem, &together)?;
+                    acts.split(&mut problem, &together, &weights)?;
                     spare(
                         &mut problem,
                         &surface,
@@ -303,7 +306,7 @@ impl Stage {
                     symmetry(&surface, &conditions, &together, &chosen, mirror_each, cx)?
                 };
                 let mut placed =
-                    place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?.split(&together)?;
+                    place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?.split(&together, &weights)?;
                 spare(
                     &mut placed.problem,
                     &surface,
@@ -420,7 +423,7 @@ impl Run {
             cx,
         )
         .and_then(|placed| {
-            let mut placed = placed.split(&part.together)?;
+            let mut placed = placed.split(&part.together, &part.weights)?;
             spare(
                 &mut placed.problem,
                 &part.surface,
@@ -495,7 +498,7 @@ impl Run {
             Some(symmetry),
             cx,
         )?
-        .split(&part.together)?;
+        .split(&part.together, &part.weights)?;
         let (inside, parameters) = (Some(inside), finer.parameters);
         spare(
             &mut problem,

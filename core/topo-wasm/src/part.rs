@@ -237,6 +237,7 @@ impl PartProblem {
             material: Material { young, poisson },
             conditions: Vec::new(),
             together: Vec::new(),
+            weights: Vec::new(),
             chosen: Vec::new(),
             mirror_each: false,
             half: [None; 3],
@@ -280,9 +281,11 @@ impl PartProblem {
     }
 
     /// Adds a load of the forces with these numbers, counted from 0 in the order they were added. Without any all forces
-    /// are one load.
-    pub fn act_together(&mut self, forces: Vec<usize>) -> Result<(), Failure> {
-        self.0.as_mut().ok_or_else(taken)?.together.push(forces);
+    /// are one load. An optimization needs a `weight` for each.
+    pub fn act_together(&mut self, forces: Vec<usize>, weight: Option<f64>) -> Result<(), Failure> {
+        let part = self.0.as_mut().ok_or_else(taken)?;
+        part.together.push(forces);
+        part.weights.extend(weight);
         Ok(())
     }
 

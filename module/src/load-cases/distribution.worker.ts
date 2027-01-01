@@ -20,7 +20,7 @@ function answer(data: ToWorker): void {
     }
     if (!distribution) throw new Error('there is no design');
     const next = distribution.next(data.found);
-    self.postMessage(next, [next.design.buffer, ...(next.asymptotes ? [next.asymptotes.buffer] : [])]);
+    self.postMessage(next, [next.design.buffer, next.asymptotes.buffer]);
   } catch (e) {
     self.postMessage({ error: e instanceof Error ? e.message : String(e) } satisfies FromWorker);
   }

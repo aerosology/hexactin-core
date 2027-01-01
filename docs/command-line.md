@@ -87,6 +87,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 | `conditions` | Yes | Loads, supports and zones, see [Conditions](#conditions) |
 | `parameters` | Yes | Parameters of the optimization, see [Parameters](#parameters) |
 | `symmetry` | No | Symmetries that the design has to keep, see [Symmetry](#symmetry) |
+| `cases` | No | Groups of forces that do not act at the same time, see [Load cases](#load-cases) |
 | `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. |
 
 **Units.** The program does not assume any units. Force, material and stiffness have to be consistent with the length unit of the file. With
@@ -154,6 +155,32 @@ A body may extend beyond the part, but it has to contain the center of at least 
 Several conditions can thus act on one face. For a `bolt` the line has to run along the hole. If the region ends inside the hole, the head or nut
 is located there, and the space from there to the end of the hole stays empty.
 
+### Load cases
+
+Without `cases` all forces act at the same time. With it they act in groups, one after the other:
+
+```json
+"cases": [
+  { "weight": 1, "forces": [1] },
+  { "weight": 2, "forces": [2, 3] }
+]
+```
+
+| Entry | Meaning |
+|---|---|
+| `forces` | The numbers of the forces of this load case in `conditions`, counted from 0. A force can be in several load cases; one that is in none does not act. |
+| `weight` | Above 0. The optimization minimizes the weighted mean of the compliances; only the ratios of the weights matter. |
+
+Supports, zones and body forces belong to every load case. Twice the force already counts four times as much at equal weight, because the compliance
+is proportional to its square. Load cases are not available for mechanisms, forces of uncertain direction, `maxDisplacement` and `maxStress`.
+
+**Symmetry.** A mirror plane has to keep or to reverse each load case as a whole; a pull across the plane, for example, is reversed by it. The load
+cases need not behave alike. Only the symmetric share of the part is computed.
+
+**Results.** `--evaluate` and `--recalculate` write one file for each load case, `values-1.vtu`, `values-2.vtu` and so on for `values.vtu`.
+
+The method is described in [Load cases](architecture/load-cases.md). This entry requires version 1.6.0.
+
 ### Parameters
 
 The methods behind these parameters are described in [Optimization](architecture/optimization.md).
@@ -216,6 +243,8 @@ center of the faces that they exert on the part. A support that the result does 
 For a recalculation all values belong to the mesh with the smaller cells, and the largest stress is also given for the larger cells. At sharp
 inner corners and at the edges of supports the stress grows with every finer mesh, so the largest value alone can be misleading.
 
+**Load cases.** With [load cases](#load-cases) each has its own file and its own lines in the output.
+
 **File names.** Each result needs a file of its own in an existing folder; the program checks this before the run.
 
 **No values.** If the result does not connect its loads with its supports yet, or if no mesh follows its surface, the program states the reason and
@@ -248,6 +277,8 @@ The method is described in [Body-fitted meshes](architecture/cells.md#body-fitte
 The following functions are only available in the module for the browser:
 
 - Reading and writing of STEP files
+- The worst of several load cases and a limited stress with load cases, a natural frequency as the goal, natural frequencies and buckling of a
+  finished part
 - Rotation of a part in steps of 90° when it is opened
 - Trimming of the STL file exactly at the original surface of the part. The STL file from the command line can extend beyond the part by up to one
   cell where material lies at its boundary. A recalculation uses the trimmed shape.

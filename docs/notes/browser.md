@@ -19,12 +19,13 @@ that explain them.
 
 ## Jobs of many parts
 
-Load cases, natural frequencies and buckling are single jobs for the page but consist of many jobs of the engine. `conductor.ts` stands between the
-page and the relay and tells both kinds apart by their numbers: the page counts from 1, the parts from 2³¹ on. Three rules follow:
+The worst of several load cases, a limited stress in each, natural frequencies and buckling are single jobs for the page but consist of many jobs of
+the engine. `conductor.ts` stands between the page and the relay and tells both kinds apart by their numbers: the page counts from 1, the parts from
+2³¹ on. Three rules follow:
 
 - **Cancellation.** A `cancel` for such a job must not reach the relay, because the variable in shared memory holds one number only, and that of the
   current part has to be there.
-- **Kept runs.** The run with load cases keeps its state in `conducted.ts`, not in the engine. Every job that replaces the optimization in the engine
+- **Kept runs.** Such an optimization keeps its state in `conducted.ts`, not in the engine. Every job that replaces the optimization in the engine
   has to make it forget that state (`REPLACING`), otherwise `resume` would go on with the wrong one.
 - **Arrays.** Results of a run that can go on are copied for the page, since the run still needs them. All others are transferred.
 

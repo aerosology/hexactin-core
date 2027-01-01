@@ -21,6 +21,7 @@ use crate::problem::{Parameters, Problem, Zone};
 use crate::symmetry::{Mirrored, Symmetry, average};
 use crate::vector::dot;
 use adjoint::Adjoint;
+use analysis::Asked;
 use differentiate::Evaluated;
 use directions::Directions;
 pub use evaluate::Evaluation;
@@ -78,7 +79,7 @@ pub struct State {
 pub struct Iteration {
     /// From 1.
     pub number: usize,
-    /// With forces of [uncertain direction](Problem::turning) √(mean² + (conservatism · standard deviation)²).
+    /// With several loads the mean by their [weights](Problem::weights). With forces of [uncertain direction](Problem::turning) √(mean² + (conservatism · standard deviation)²).
     pub compliance: f64,
     /// Movement of the [output](Problem::output) of a mechanism.
     pub output: Option<f64>,
@@ -180,6 +181,8 @@ pub struct Optimization {
     on: Box<dyn Discretization>,
     /// As entered, also where the direction is uncertain. Several stand one after another.
     load: Vec<f64>,
+    /// How much the compliance under each load counts, together 1; empty for several loads that are only evaluated
+    weights: Vec<f64>,
     /// Comes on top of the loads.
     weight: Option<Weight>,
     directions: Option<Directions>,
@@ -209,6 +212,7 @@ pub struct Optimization {
     // Start vectors of the solvers: each is the last solution of its own equation.
     filtered: Vec<f64>,
     displacement: Vec<f64>,
+    /// As many as compliances were asked for; empty before the first analysis
     compliance_filtered: Vec<f64>,
     volume_filtered: Vec<f64>,
 }
@@ -410,6 +414,7 @@ impl Optimization {
         let weight = Weight::new(&problem, parameters.penalty, &*on)?;
         let Problem {
             mut load,
+            mut weights,
             turning,
             springs,
             contacts,
@@ -444,6 +449,11 @@ impl Optimization {
             }
         };
         let loads = load.len() / (3 * on.nodes());
+        if loads == 1 {
+            weights = vec![1.0];
+        }
+        let all: f64 = weights.iter().sum();
+        weights.iter_mut().for_each(|w| *w /= all);
         let pieces = contacts.len() * loads;
         let search = (state.contact.len() != pieces).then_some(Search {
             holds: try_vec(true, pieces)?,
@@ -485,6 +495,7 @@ impl Optimization {
             solid: on.nodes_inside(&|cell| zones[cell] == Zone::Solid)?,
             void: on.nodes_inside(&|cell| zones[cell] == Zone::Void)?,
             load,
+            weights,
             weight,
             directions,
             springs,
@@ -501,7 +512,7 @@ impl Optimization {
             slope: try_vec(0.0, nodes)?,
             filtered: try_vec(0.0, nodes)?,
             displacement,
-            compliance_filtered: try_vec(0.0, loads * nodes)?,
+            compliance_filtered: vec![],
             volume_filtered: try_vec(0.0, nodes)?,
             on,
         })
@@ -901,8 +912,10 @@ impl Job for Optimization {
     /// cannot go on, but [`Optimization::state`] still holds the last finished iteration.
     fn step(&mut self, cx: &Context<'_>) -> Result<Status, JobError> {
         cx.check_cancelled()?;
-        if self.loads() > 1 {
-            return Err(JobError::BadInput("an optimization takes one load only".into()));
+        if self.weights.is_empty() {
+            return Err(JobError::BadInput(
+                "an optimization for several loads needs a weight for each".into(),
+            ));
         }
         if let Some(search) = self.search.take() {
             if search.rounds == 0 {
@@ -939,7 +952,7 @@ impl Job for Optimization {
         if number.is_multiple_of(beta_interval) && beta < beta_max {
             beta *= 2.0;
         }
-        let mut analysis = self.analyze(cx, beta, false)?;
+        let mut analysis = self.analyze(cx, beta, Asked::Mean)?;
         if !self.orbits.is_empty() {
             average(&self.orbits, &mut analysis.compliances[0].1)?;
             average(&self.orbits, &mut analysis.volume_change)?;
@@ -1319,10 +1332,10 @@ mod tests {
         let start = job.state.design.clone();
         let direction: Vec<f64> = (0..start.len()).map(|i| (i * 7919 % 101) as f64 / 101.0).collect();
         let slope = |change: &[f64]| change.iter().zip(&direction).map(|(a, b)| a * b).sum::<f64>();
-        let at = job.analyze(&cx, 4.0, false).unwrap();
+        let at = job.analyze(&cx, 4.0, Asked::Mean).unwrap();
         let mut moved = |step: f64| {
             job.state.design = start.iter().zip(&direction).map(|(x, d)| x + step * d).collect();
-            let result = job.analyze(&cx, 4.0, false).unwrap();
+            let result = job.analyze(&cx, 4.0, Asked::Mean).unwrap();
             (result.compliances[0].0, result.volume, result.movement.map(|m| m.0))
         };
         let (more, less) = (moved(1e-4), moved(-1e-4));

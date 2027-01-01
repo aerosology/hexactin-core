@@ -23,8 +23,10 @@ const OWN = 2 ** 31;
 /** These replace what the core has of a run. */
 const REPLACING: readonly JobKind[] = ['optimize', 'optimize-part', 'analyze-part', 'place-density'];
 
+/** The core finds the mean of load cases by itself. */
 const isConducted = (spec: JobSpec): boolean =>
-  spec.kind === 'find-frequencies' || spec.kind === 'find-buckling' || (spec.kind === 'optimize-part' && (spec.cases !== undefined || spec.vibration !== undefined));
+  spec.kind === 'find-frequencies' || spec.kind === 'find-buckling' ||
+  (spec.kind === 'optimize-part' && (spec.vibration !== undefined || (spec.cases !== undefined && (Boolean(spec.worst) || spec.parameters.maxStress !== undefined))));
 
 export function createConductor(
   toPage: (message: FromEngine, moved?: Transferable[]) => void,

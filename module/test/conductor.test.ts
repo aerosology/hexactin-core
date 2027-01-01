@@ -5,8 +5,9 @@ import { createConductor, type Conducted } from '../src/conductor';
 
 const capabilities: Capabilities = { name: 'core', version: '1', license: '', source: '', build: 'threaded', threads: 2, cores: 4 };
 const FIND = { kind: 'find-frequencies' } as JobSpec;
-const CASES = { kind: 'optimize-part', cases: [] } as unknown as JobSpec;
-const PLAIN = { kind: 'optimize-part' } as JobSpec;
+const CASES = { kind: 'optimize-part', cases: [], worst: true } as unknown as JobSpec;
+/** Also the mean of load cases is one job of the core. */
+const PLAIN = { kind: 'optimize-part', cases: [], parameters: {} } as unknown as JobSpec;
 const RESUME: JobSpec = { kind: 'resume', maxIterations: 9 };
 const RESULT = { kind: 'find-frequencies', vibrations: [] } satisfies JobResult;
 const OWN = 2 ** 31;

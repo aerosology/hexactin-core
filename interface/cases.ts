@@ -26,7 +26,7 @@ export interface Swinging {
   readonly masses: readonly CarriedMass[];
 }
 
-/** What `optimize-part` takes in addition. Without `cases` and `vibration` all forces act together. Neither goes with `continuation`, an `output`, an `aim` or `maxDisplacement`. */
+/** What `optimize-part` takes in addition. Without `cases` and `vibration` all forces act together. Neither goes with an `output`, an `aim` or `maxDisplacement`, and with `continuation` only the mean of `cases` from version 1.6.0 on. */
 export interface CasesOfPart {
   /**
    * The weighted mean of their compliances is to become small, or with `maxStress` the part as light as that allows in every one of them. None only

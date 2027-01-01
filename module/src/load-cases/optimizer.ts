@@ -1,4 +1,4 @@
-/** Optimizes a part for several load cases or for its natural frequency. The solver is asked what each force does to a design; which design comes next is decided here. */
+/** Optimizes a part for the worst of several load cases, within an allowed stress in each, or for its natural frequency. The solver is asked what each force does to a design; which design comes next is decided here. */
 import { EngineError, type Engine, type Finished, type RunOptions } from '../../../interface/client';
 import { shownFrom } from '../../../interface/protocol';
 import type { AnalyzePartSpec, DesignState, Iteration, OptimizePartSpec, OptimizeResult, ResumeSpec } from '../../../interface/protocol';
@@ -147,7 +147,7 @@ export class CasesOptimizer {
 
   private async place(spec: CasesSpec, signal: AbortSignal | undefined): Promise<Kept> {
     this.forget();
-    const { cases, worst = false, from, parameters, vibration, ...part } = spec;
+    const { cases, from, parameters, vibration, ...part } = spec;
     const { penalty, epsilon, filterRadius, bendingModes, volumeFraction, moveLimit } = parameters;
     const { symmetry = [], ...whole } = part;
     const analyzed = { loads: cases.map(({ forces }) => forces), parameters: { penalty, epsilon, filterRadius, ...(bendingModes && { bendingModes }) } };
@@ -164,8 +164,8 @@ export class CasesOptimizer {
     const { result: { zones } } = await this.engine.run(analysis, { signal: either });
     const goal: Goal = {
       // An allowed stress holds in each of them alike.
-      weights: swinging ? [1] : cases.map(({ weight }) => (parameters.maxStress === undefined ? weight : 1)), volumeFraction, moveLimit, weighs: swinging !== undefined || part.conditions.some(({ type }) => type === 'body-force'),
-      aim: most !== null ? 'volume' : parameters.maxStress !== undefined ? 'product' : worst && !swinging ? 'worst' : 'mean', limits: parameters.maxStress !== undefined ? cases.length : most === null ? 0 : 1,
+      weights: swinging ? [1] : cases.map(({ weight }) => (parameters.maxStress === undefined ? weight : 1)), volumeFraction, moveLimit,
+      aim: most !== null ? 'volume' : parameters.maxStress !== undefined ? 'product' : 'worst', limits: parameters.maxStress !== undefined ? cases.length : most === null ? 0 : 1,
     };
     const design = (await ask(worker, { zones, goal, from }, signal)) as Float64Array<ArrayBuffer>;
     this.kept.state = { ...this.kept.state, design };
@@ -201,7 +201,7 @@ export class CasesOptimizer {
       if (number === 1 && solid > volumeFraction && !swinging?.most) {
         throw new EngineError('bad-input', 'the zones that stay solid need more material than allowed');
       }
-      kept.state = { design, iterations: number, beta, ...(asymptotes && { asymptotes }), ...(swinging?.most && { finished: swinging.finished }) };
+      kept.state = { design, iterations: number, beta, asymptotes, ...(swinging?.most && { finished: swinging.finished }) };
       iterations.push({ number, compliance: swings ? own : compliance, volume, change, beta, solverIterations, ...(stress !== undefined && { stress }), ...(swings && { frequency: swings.frequency }), ...(threads !== undefined && { threads }), ...(graphics && { graphics }) });
       // Before, the stress is only estimated, and a design that rests may still have far too much of it or too little.
       const isSettled = change * (moveLimit / step) < tolerance && (maxStress === undefined || (isLookedAt && stress !== undefined));

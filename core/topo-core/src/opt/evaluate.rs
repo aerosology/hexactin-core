@@ -1,6 +1,6 @@
 //! The analysis of designs for an optimizer outside.
 
-use super::{Optimization, Stress, differentiate::Evaluated};
+use super::{Optimization, Stress, analysis::Asked, differentiate::Evaluated};
 use crate::job::{Context, JobError};
 use crate::problem::Zone;
 
@@ -62,7 +62,13 @@ impl Optimization {
             self.find_physical(cx, beta)?;
             self.find_contacts(cx, None)?;
         }
-        let analysis = self.analyze(cx, beta, stress != Stress::Nothing)?;
+        let analysis = self.analyze(
+            cx,
+            beta,
+            Asked::Each {
+                stress: stress != Stress::Nothing,
+            },
+        )?;
         let contact = std::mem::replace(&mut self.state.contact, analysis.contact);
         if let Some(stressed) = &mut self.stressed {
             stressed.contact = contact;

@@ -287,6 +287,7 @@ pub fn start(full: f64, limit: Limit, weighs: bool, parameters: &Parameters) -> 
 
 #[cfg(test)]
 mod tests {
+    use super::super::analysis::Asked;
     use super::*;
     use crate::discretization::{CellKind, Grid, Mesh, number, place};
     use crate::job::CancelWord;
@@ -377,7 +378,7 @@ mod tests {
         let direction: Vec<f64> = (0..96).map(|i| (i * 7919 % 101) as f64 / 101.0).collect();
         let at = |job: &mut Optimization, step: f64| {
             job.state.design = start.iter().zip(&direction).map(|(x, d)| x + step * d).collect();
-            let (found, change) = job.analyze(&cx, 4.0, false).unwrap().largest.unwrap();
+            let (found, change) = job.analyze(&cx, 4.0, Asked::Mean).unwrap().largest.unwrap();
             if job.parameters.max_stress.is_some() {
                 assert!(found.steady < found.value);
                 return (found.steady.ln(), change);
