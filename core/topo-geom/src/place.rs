@@ -6,7 +6,9 @@ mod bolt;
 mod bolts;
 mod clip;
 mod cubes;
+mod enclosed;
 mod groups;
+mod lever;
 mod on_mesh;
 mod sampling;
 mod shape;
@@ -30,6 +32,7 @@ pub use acts::{Acts, Effect};
 pub use bolt::{Hole, holes};
 use bolts::{Seat, Sunk, add_contacts, bolts, check_floor, pockets};
 pub use cubes::cubes;
+use enclosed::Enclosed;
 use groups::Groups;
 pub use on_mesh::place_on_mesh;
 pub use sampling::{Sampling, mesh_size, sampling_grid, sampling_layer};
@@ -37,6 +40,7 @@ use shape::{Layers, Shape};
 pub use spared::Held;
 pub use spot::Spot;
 use spread::{Cell, Spread};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub use symmetry::{Allowed, half_alone, images, symmetries, symmetries_of_box, symmetry, symmetry_of_box, turns};
 pub(crate) use symmetry::{is_mirrored, mirrored_loads};
@@ -46,7 +50,7 @@ use topo_core::pool::Parts;
 use topo_core::problem::{Aim, FaceSpring, Material, PAIRS, Problem, Turning, Zone};
 use topo_core::symmetry::{Symmetry, Turn};
 pub use zone::Body;
-use zone::Reach;
+use zone::{ROUNDING, Reach};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -76,6 +80,13 @@ pub enum FaceCondition {
         per: Per,
         /// Where its direction is uncertain.
         aim: Option<Aim>,
+    },
+    /// The whole force acts at a place that may lie beside the part, as the weight of something heavy does at its center of
+    /// gravity. So the triangles take its moment as well, without becoming any stiffer. Else like `Force`.
+    ForceAt {
+        triangles: Vec<u32>,
+        force: [f64; 3],
+        at: Vec3,
     },
     /// Makes the part a [mechanism](Problem::output): the mean movement of the triangles in this direction, whose
     /// length counts as well, is to become large. Several outputs add up. It needs to be held like a force.
@@ -109,6 +120,8 @@ pub enum FaceCondition {
     },
     /// The cells of the part with their center in the body, wherever it lies. The last zone on a cell counts.
     ZoneIn { body: Body, zone: Zone },
+    /// The same inside of a surface, which must be closed, such as that of another part.
+    ZoneInside { surface: Arc<Surface>, zone: Zone },
     /// A force per volume of solid material on the whole part: its density times an acceleration, its weight above all.
     /// Several add up, and with several loads it acts together with each, unless one of them names it. Refused on a body that is not held along x, y
     /// and z; crumbs as with [`FaceCondition::Force`] weigh nothing.
@@ -342,7 +355,7 @@ pub fn place(
             }
             FaceCondition::BodyForce { force } => acts.weigh(n, &mut problem, *force),
             // They need to know what is held.
-            FaceCondition::Force { .. } | FaceCondition::Output { .. } => {}
+            FaceCondition::Force { .. } | FaceCondition::ForceAt { .. } | FaceCondition::Output { .. } => {}
             FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
             FaceCondition::ZoneIn { body, zone } => {
                 let mut reached = false;
@@ -356,9 +369,19 @@ pub fn place(
                     }
                 }
                 if !reached {
-                    return bad(format!(
-                        "{place} reaches nothing: no center of a cell of the part lies in it"
-                    ));
+                    return bad(reaches_nothing(place));
+                }
+            }
+            FaceCondition::ZoneInside { surface, zone } => {
+                let mut reached = false;
+                Enclosed::new(surface, place, cx)?.cells(grid, cx, &mut |cell| {
+                    if in_part(&inside[cell]) {
+                        problem.zones[cell] = *zone;
+                        reached = true;
+                    }
+                })?;
+                if !reached {
+                    return bad(reaches_nothing(place));
                 }
             }
             FaceCondition::Zone {
@@ -515,6 +538,7 @@ impl FaceCondition {
     fn load(&self, output: bool) -> Option<(&[f64; 3], &Per)> {
         match self {
             Self::Force { force, per, .. } if !output && *force != [0.0; 3] => Some((force, per)),
+            Self::ForceAt { force, .. } if !output && *force != [0.0; 3] => Some((force, &Per::Total)),
             Self::Output { direction, .. } if output => Some((direction, &Per::Total)),
             _ => None,
         }
@@ -556,7 +580,14 @@ fn add_loads(
         }
     }
     let does = |(_, one, load, _): (usize, &Checked<'_>, &[f64; 3], &Per)| {
-        let axes = one.condition.aim().map_or(load.map(|f| f != 0.0), Aim::axes);
+        let mut axes = one.condition.aim().map_or(load.map(|f| f != 0.0), Aim::axes);
+        if let FaceCondition::ForceAt { at, .. } = one.condition {
+            let arm = sub(*at, acts::center(one, shape));
+            // Its moment pushes the faces across the force as well.
+            if length(cross(arm, *load)) > ROUNDING * length(sub(shape.max, shape.min)) * length(*load) {
+                axes = [true; 3];
+            }
+        }
         let in_held_spot = |t: &u32, c: usize| {
             conditions
                 .iter()
@@ -635,17 +666,30 @@ fn add_loads(
                     force: *load,
                     aim,
                 });
-            } else {
+            } else if !matches!(condition, FaceCondition::ForceAt { .. }) {
                 each(&mut |node, weight| {
                     for (c, load) in load.iter().enumerate() {
                         to[3 * node + c] += load * share * weight;
                     }
                 })?;
             }
-            acts.set(n, acts::load(weights, *load));
+            let mut on = acts::load(weights, *load);
+            if let FaceCondition::ForceAt { at, .. } = condition {
+                let place_of = |node| {
+                    let steps = place_of(nodes, node as usize);
+                    [0, 1, 2].map(|d| grid.origin[d] + steps[d] as f64 * grid.size[d])
+                };
+                on = on.acting_at(*at, place_of, place)?;
+                on.add_to(to);
+            }
+            acts.set(n, on);
         }
     }
     Ok(())
+}
+
+fn reaches_nothing(place: &str) -> String {
+    format!("{place} reaches nothing: no center of a cell of the part lies in it")
 }
 
 fn all_void(place: &str) -> String {
@@ -720,6 +764,8 @@ impl<'a> Checked<'a> {
                 FaceCondition::ZoneIn { body, .. } => {
                     Some(("zone", body.is_sound(), "its body needs a place and a size"))
                 }
+                // Its surface is checked where it is used.
+                FaceCondition::ZoneInside { .. } => Some(("zone", true, "")),
                 FaceCondition::BodyForce { force } => {
                     let is_sound = force.iter().all(|f| f.is_finite());
                     Some(("body force", is_sound, "the force is not a number"))
@@ -751,6 +797,12 @@ impl<'a> Checked<'a> {
                     "force",
                     triangles,
                     (!force.iter().all(|f| f.is_finite())).then_some("the force is not a number"),
+                ),
+                FaceCondition::ForceAt { triangles, force, at } => (
+                    "force",
+                    triangles,
+                    (!force.iter().chain(at).all(|x| x.is_finite()))
+                        .then_some("the force or the place it acts at is not a number"),
                 ),
                 FaceCondition::Output { triangles, direction } => (
                     "output",
@@ -784,7 +836,7 @@ impl<'a> Checked<'a> {
                 FaceCondition::Within { .. } => {
                     return bad(format!("condition {}: a spot in a spot", number + 1));
                 }
-                FaceCondition::ZoneIn { .. } | FaceCondition::BodyForce { .. } => {
+                FaceCondition::ZoneIn { .. } | FaceCondition::ZoneInside { .. } | FaceCondition::BodyForce { .. } => {
                     unreachable!("has no faces and is done")
                 }
             };

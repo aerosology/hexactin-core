@@ -16,13 +16,15 @@ vi.mock('manifold-3d/manifold.wasm?url', () => ({ default: `${process.cwd()}/../
 const pathOf = (from: string) => fileURLToPath(new URL(`../../${from}`, import.meta.url));
 const bytesOf = (path: string) => new Uint8Array(readFileSync(path));
 
+/** A body of the same name in the folder of the job */
+interface InFile { readonly type: 'solid' | 'void'; readonly body: { readonly kind: 'file'; readonly file: string } }
 type OnFaces<C> = C extends { readonly triangles: Uint32Array } ? Omit<C, 'triangles'> & { readonly faces: readonly number[] } : C;
 interface Job {
   readonly cellSize: number;
   readonly angle: number;
   readonly material: { readonly young: number; readonly poisson: number };
   readonly symmetry?: readonly Symmetry[];
-  readonly conditions: readonly OnFaces<FaceCondition>[];
+  readonly conditions: readonly (OnFaces<FaceCondition> | InFile)[];
   readonly parameters: OptimizeParameters;
 }
 
@@ -70,20 +72,38 @@ const jobs: readonly (readonly [string, Job])[] = [
       { type: 'solid', faces: [0, 8, 9], depth: 8 },
     ],
   }, 6)],
+  ['with something heavy on two holes and with obstacles', coarse({
+    ...symmetric, conditions: [
+      { type: 'fixed', faces: [0], components: [true, true, true] },
+      { type: 'force', faces: [8, 9], force: [0, 0, -60], per: 'total', at: [70, 25, 85] },
+      { type: 'void', body: { kind: 'cone', from: [30, 25, 0], to: [30, 25, 30], radii: [12, 4] } },
+      { type: 'void', body: { kind: 'file', file: 'obstacle.stl' } },
+    ],
+  }, 5)],
 ];
+
+/** A wedge, symmetric like the bracket */
+function obstacle(): string {
+  const [a, b, c, d, e, f] = ['60 15 15', '90 15 15', '90 15 45', '60 35 15', '90 35 15', '90 35 45'];
+  const triangles = [[a, b, c], [d, f, e], [a, d, e], [a, e, b], [b, e, f], [b, f, c], [a, c, f], [a, f, d]];
+  return `solid\n${triangles.map((t) => `facet normal 0 0 0\nouter loop\n${t.map((p) => `vertex ${p}\n`).join('')}endloop\nendfacet\n`).join('')}endsolid\n`;
+}
 
 describe('a job', () => {
   it.each(jobs)('%s has the same stress and displacement in the browser and on the command line', async (name, job) => {
     const [file, stl, evaluated, recalculated] = ['json', 'stl', 'evaluated.vtu', 'recalculated.vtu'].map((end) => join(folder, `${name}.${end}`)) as [string, string, string, string];
+    writeFileSync(join(folder, 'obstacle.stl'), obstacle());
     writeFileSync(file, JSON.stringify({ ...job, file: pathOf('fixtures/geometry/bracket.stl') }));
     const natively = promisify(execFile)(pathOf('core/target/debug/hexactine'), ['optimize', file, stl, '--evaluate', evaluated, '--recalculate', recalculated, '--threads', '2']);
 
+    // Before the part, which is the one that the engine keeps
+    const { surface: inFile } = await run({ kind: 'open-file', name: 'obstacle.stl', bytes: bytesOf(join(folder, 'obstacle.stl')).buffer, angle: job.angle });
     const bytes = bytesOf(pathOf('fixtures/geometry/bracket.stl')).buffer;
     const { surface, faces: { ofTriangle } } = await run({ kind: 'open-file', name: 'bracket.stl', bytes, angle: job.angle });
     const trianglesOf = (faces: readonly number[]) => Uint32Array.from([...ofTriangle.keys()].filter((t) => faces.includes(ofTriangle[t] ?? NaN)));
     const symmetry = job.symmetry ?? [];
     const { grid } = await run({ kind: 'plan-grid', cellSize: job.cellSize, symmetry });
-    const conditions = job.conditions.map((c) => ('faces' in c ? (({ faces, ...rest }) => ({ ...rest, triangles: trianglesOf(faces) }))(c) : c)) as FaceCondition[];
+    const conditions = job.conditions.map((c) => ('body' in c && c.body.kind === 'file' ? { ...c, body: { kind: 'surface', ...inFile } } : 'faces' in c ? (({ faces, ...rest }) => ({ ...rest, triangles: trianglesOf(faces) }))(c) : c)) as FaceCondition[];
     const { material, parameters } = job;
     const { density, deformation } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters });
     if (typeof deformation !== 'object') throw new Error(deformation);

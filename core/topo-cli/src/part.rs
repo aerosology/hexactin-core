@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use std::error::Error;
 use std::path::Path;
+use std::sync::Arc;
 use topo_core::check::checksum;
 use topo_core::discretization::Grid;
 use topo_core::job::{Context, Job, Status};
@@ -122,6 +123,8 @@ enum Entry {
         force: [f64; 3],
         per: PerEntry,
         aim: Option<AimEntry>,
+        /// Where the whole force acts, which may be beside the part.
+        at: Option<[f64; 3]>,
     },
     Output {
         faces: Vec<u32>,
@@ -166,8 +169,24 @@ enum ZoneEntry {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum BodyEntry {
-    Box { min: [f64; 3], max: [f64; 3] },
-    Cylinder { from: [f64; 3], to: [f64; 3], radius: f64 },
+    Box {
+        min: [f64; 3],
+        max: [f64; 3],
+    },
+    Cylinder {
+        from: [f64; 3],
+        to: [f64; 3],
+        radius: f64,
+    },
+    Cone {
+        from: [f64; 3],
+        to: [f64; 3],
+        radii: [f64; 2],
+    },
+    /// What the surface in a file encloses, in the coordinates of the part. Relative to the job file.
+    File {
+        file: String,
+    },
 }
 
 /// In the order of [`turns`].
@@ -182,7 +201,8 @@ fn read(path: &Path, cx: &Context<'_>) -> Result<Part> {
     open.take().ok_or_else(|| "the file has no part".into())
 }
 
-fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
+/// `open` reads a file beside the job file.
+fn condition(entry: Entry, of_triangle: &[u32], open: &dyn Fn(&str) -> Result<Part>) -> Result<FaceCondition> {
     let on = |faces: Vec<u32>| -> Result<Vec<u32>> {
         if let Some(missing) = faces.iter().find(|f| !of_triangle.contains(f)) {
             return Err(format!("the part has no face {missing} at this angle; `hexactine faces` lists them").into());
@@ -207,11 +227,17 @@ fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
                 within,
             ),
             ZoneEntry::In { body } => {
-                let body = match body {
-                    BodyEntry::Box { min, max } => Body::Box { min, max },
-                    BodyEntry::Cylinder { from, to, radius } => Body::Cylinder { from, to, radius },
+                let of = |body| FaceCondition::ZoneIn { body, zone };
+                let condition = match body {
+                    BodyEntry::Box { min, max } => of(Body::Box { min, max }),
+                    BodyEntry::Cylinder { from, to, radius } => of(Body::Cylinder { from, to, radius }),
+                    BodyEntry::Cone { from, to, radii } => of(Body::Cone { from, to, radii }),
+                    BodyEntry::File { file } => FaceCondition::ZoneInside {
+                        surface: Arc::new(open(&file)?.surface),
+                        zone,
+                    },
                 };
-                (FaceCondition::ZoneIn { body, zone }, None)
+                (condition, None)
             }
         })
     };
@@ -233,6 +259,21 @@ fn condition(entry: Entry, of_triangle: &[u32]) -> Result<FaceCondition> {
             force,
             per,
             aim,
+            at: Some(at),
+        } => {
+            if matches!(per, PerEntry::Area) || aim.is_some() {
+                return Err("a force with `at` needs \"per\": \"total\" and has no `aim`".into());
+            }
+            let triangles = on(faces)?;
+            (FaceCondition::ForceAt { triangles, force, at }, within)
+        }
+        Entry::Force {
+            faces,
+            within,
+            force,
+            per,
+            aim,
+            at: None,
         } => (
             FaceCondition::Force {
                 triangles: on(faces)?,
@@ -382,9 +423,13 @@ impl Outcome {
 pub fn optimize(path: &Path, cx: &Context<'_>, mut each: impl FnMut(&Iteration)) -> Result<Outcome> {
     let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file: JobFile = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let part = read(&path.parent().unwrap_or(Path::new("")).join(&file.file), cx)?;
+    let open = |name: &str| read(&path.parent().unwrap_or(Path::new("")).join(name), cx);
+    let part = open(&file.file)?;
     let of_triangle = part.faces(file.angle)?.of_triangle;
-    let conditions = file.conditions.into_iter().map(|entry| condition(entry, &of_triangle));
+    let conditions = file
+        .conditions
+        .into_iter()
+        .map(|entry| condition(entry, &of_triangle, &open));
     let conditions = conditions.collect::<Result<Vec<_>>>()?;
     let turn = |name: &String| {
         let number = SYMMETRIES.iter().position(|s| s == name);
@@ -626,6 +671,27 @@ mod tests {
                 (351, 84)
             ]
         );
+    }
+
+    #[test]
+    fn a_force_beside_its_faces_is_a_total() {
+        let say = |more: serde_json::Value| {
+            refusal("beside", |job| {
+                let force = &mut job["conditions"][2];
+                force["at"] = serde_json::json!([40, 25, 90]);
+                for (name, value) in more.as_object().unwrap() {
+                    force[name] = value.clone();
+                }
+                job["parameters"]["maxIterations"] = 1.into();
+            })
+        };
+        assert_eq!(say(serde_json::json!({})), "");
+        assert!(say(serde_json::json!({"per": "area"})).contains("a force with `at` needs"));
+        assert!(say(serde_json::json!({"aim": "any"})).contains("has no `aim`"));
+        let missing = refusal("obstacle", |job| {
+            job["conditions"][7] = serde_json::json!({"type": "void", "body": {"kind": "file", "file": "none.stl"}});
+        });
+        assert!(missing.contains("none.stl"), "{missing}");
     }
 
     /// Every entry there is in version 1.0. This text only changes with version 2.0.

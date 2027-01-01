@@ -20,25 +20,33 @@ pub struct Shape {
 impl Shape {
     /// Refuses points that are no numbers, triangles without a point, and a surface that is not closed.
     pub fn new(surface: &Surface, cx: &Context<'_>) -> Result<Self, JobError> {
+        Self::named(surface, "the part", cx)
+    }
+
+    /// `name` is what errors call it.
+    pub fn named(surface: &Surface, name: &str, cx: &Context<'_>) -> Result<Self, JobError> {
         let count = surface.triangles.len();
         if count == 0 {
-            return bad("the part has no triangles");
+            return bad(format!("{name} has no triangles"));
         }
         if count > u32::MAX as usize / 3 {
             return bad("the surface has too many triangles");
         }
         if let Some(p) = surface.points.iter().position(|p| !p.iter().all(|x| usable(*x))) {
-            return bad(format!("point {} of the surface is not a place in space", p + 1));
+            return bad(format!(
+                "point {} of the surface of {name} is not a place in space",
+                p + 1
+            ));
         }
         let points = surface.points.len();
         let lost = |t: &[u32; 3]| t.iter().any(|p| *p as usize >= points);
         if let Some(t) = surface.triangles.iter().position(lost) {
             return bad(format!(
-                "triangle {} of the surface has a corner that does not exist",
+                "triangle {} of the surface of {name} has a corner that does not exist",
                 t + 1
             ));
         }
-        check_closed(surface, cx)?;
+        check_closed(surface, name, cx)?;
 
         let corners = |t: u32| {
             let mut corners = surface.triangles[t as usize].map(|p| surface.points[p as usize]);
@@ -92,7 +100,7 @@ pub fn in_grid(grid: &Grid, corners: [Vec3; 3]) -> [Vec3; 3] {
 }
 
 /// At every edge as many triangles have to run one way as the other. Bodies that touch along an edge pass.
-fn check_closed(surface: &Surface, cx: &Context<'_>) -> Result<(), JobError> {
+fn check_closed(surface: &Surface, name: &str, cx: &Context<'_>) -> Result<(), JobError> {
     let mut sides: Vec<(u64, bool)> = room_for(3 * surface.triangles.len())?;
     for corners in &surface.triangles {
         for c in 0..3 {
@@ -107,9 +115,9 @@ fn check_closed(surface: &Surface, cx: &Context<'_>) -> Result<(), JobError> {
     cx.check_cancelled()?;
     for edge in sides.chunk_by(|a, b| a.0 == b.0) {
         if 2 * edge.iter().filter(|(_, forward)| *forward).count() != edge.len() {
-            return bad(
-                "the surface of the part is not closed, or its triangles do not all face outward: a grid needs to know what is inside",
-            );
+            return bad(format!(
+                "the surface of {name} is not closed, or its triangles do not all face outward: a grid needs to know what is inside"
+            ));
         }
     }
     Ok(())

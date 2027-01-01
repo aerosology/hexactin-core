@@ -1,7 +1,7 @@
 //! What each condition does to the finished part: how far a load moves its faces, and how a support holds the part there.
 
-use super::Checked;
 use super::shape::Shape;
+use super::{Checked, lever};
 use crate::memory::{make_room, push, room_for};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, cross, length, scale, sub};
@@ -56,6 +56,8 @@ pub(super) enum On {
     Load {
         weights: Vec<(u32, f64)>,
         force: [f64; 3],
+        /// Of a force beside the faces what its moment adds for each of the weights, else empty.
+        turning: Vec<Vec3>,
     },
     /// A body force
     Weight([f64; 3]),
@@ -194,13 +196,7 @@ impl Acts {
         let mut all = try_vec(0.0, size * together.len())?;
         for (load, to) in together.iter().zip(all.chunks_exact_mut(size)) {
             for (_, act) in self.all.iter().enumerate().filter(|(n, _)| load.contains(n)) {
-                if let On::Load { weights, force } = &act.on {
-                    for (node, weight) in weights {
-                        for (to, force) in to[3 * *node as usize..].iter_mut().zip(force) {
-                            *to += weight * force;
-                        }
-                    }
-                }
+                act.on.add_to(to);
             }
         }
         problem.load = all;
@@ -367,11 +363,9 @@ impl Acts {
             }
         }
         for (_, act) in self.all.iter().enumerate().filter(|(n, _)| acts(n)) {
-            if let On::Load { weights, force } = &act.on {
-                for (node, weight) in weights {
-                    if let Some((left, _)) = fixed.get_mut(node) {
-                        *left = sub(*left, scale(*force, *weight));
-                    }
+            for (node, force) in act.on.forces() {
+                if let Some((left, _)) = fixed.get_mut(&node) {
+                    *left = sub(*left, force);
                 }
             }
         }
@@ -417,7 +411,7 @@ impl Acts {
             let center = act.center;
             match &act.on {
                 On::Nothing | On::Weight(_) => Effect::None,
-                On::Load { weights, force } => {
+                On::Load { weights, force, .. } => {
                     let mean = weights.iter().fold([0.0; 3], |sum, (node, weight)| {
                         add(sum, scale(on.displacement(*node as usize), *weight))
                     });
@@ -554,7 +548,7 @@ pub(super) fn corners_of(grid: &Grid, cell: usize) -> ([u32; 8], [Vec3; 8], f64)
 }
 
 /// The center of the faces that a condition acts on
-fn center(one: &Checked<'_>, shape: &Shape) -> Vec3 {
+pub(super) fn center(one: &Checked<'_>, shape: &Shape) -> Vec3 {
     let (mut sum, mut all) = ([0.0; 3], 0.0);
     for [a, b, c] in one.corners(shape) {
         let twice = length(cross(sub(b, a), sub(c, a)));
@@ -579,5 +573,46 @@ pub(super) fn load(mut weights: Vec<(u32, f64)>, value: [f64; 3]) -> On {
     On::Load {
         weights,
         force: scale(value, all),
+        turning: vec![],
+    }
+}
+
+impl On {
+    /// Of a load, whose place is beside its faces: with the moment as well. `place_of` gives that of a node, `place` names the
+    /// condition in an error.
+    pub(super) fn acting_at(mut self, at: Vec3, place_of: impl Fn(u32) -> Vec3, place: &str) -> Result<Self, JobError> {
+        if let Self::Load {
+            weights,
+            force,
+            turning,
+        } = &mut self
+        {
+            *turning = lever::turning(weights, place_of, *force, at, place)?;
+        }
+        Ok(self)
+    }
+
+    /// Of a load, by node
+    fn forces(&self) -> impl Iterator<Item = (u32, Vec3)> + '_ {
+        let (weights, force, turning): (&[_], _, &[_]) = match self {
+            Self::Load {
+                weights,
+                force,
+                turning,
+            } => (weights, *force, turning),
+            _ => (&[], [0.0; 3], &[]),
+        };
+        let more = turning.iter().copied().chain(std::iter::repeat([0.0; 3]));
+        let each = move |((node, weight), more): (&(u32, f64), Vec3)| (*node, add(scale(force, *weight), more));
+        weights.iter().zip(more).map(each)
+    }
+
+    /// Adds them to three values per node.
+    pub(super) fn add_to(&self, load: &mut [f64]) {
+        for (node, force) in self.forces() {
+            for (to, force) in load[3 * node as usize..].iter_mut().zip(force) {
+                *to += force;
+            }
+        }
     }
 }

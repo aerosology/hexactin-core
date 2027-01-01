@@ -9,7 +9,7 @@ use super::{
 };
 use crate::Surface;
 use crate::angle::{cos, sin};
-use crate::place::tree::Tree;
+use crate::place::tree::{MARGIN, Tree};
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use std::cell::Cell;
 use topo_core::job::Context;
@@ -275,7 +275,7 @@ pub fn mesh(surface: &Surface, shapes: &Shapes, mirrored: bool, size: f64, cx: &
     let inside = |p: Vec3| {
         let crossed = Cell::new(false);
         let to = add(p, [7.3, 11.9, 400.0]);
-        tree.along(p, to, &|t| {
+        tree.along(p, to, MARGIN, &|t| {
             crossed.set(crossed.get() ^ crosses(p, to, corners(t)));
             false
         });

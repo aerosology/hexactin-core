@@ -39,10 +39,10 @@ A boundary condition stores the triangles it applies to rather than the number o
 | Condition | Mechanical model |
 |---|---|
 | Support | Displacement prescribed as zero, in all or selected components |
-| Force | Surface traction, given as total force or per area |
+| Force | Surface traction, given as total force or per area, or as a force that acts [beside the part](#forces-beside-the-part) |
 | Elastic support | Distributed springs with a given stiffness |
 | Bolt | Loose bolt with clearance: head and nut as [unilateral contact](optimization.md#unilateral-contact) |
-| Solid zone, void zone | Prescribed density of 1 or 0, behind a face or within a box or cylinder |
+| Solid zone, void zone | Prescribed density of 1 or 0, behind a face or within a box, a cylinder, a cone or a closed surface |
 | Body force | Force per volume of solid material on the whole part: mass density times acceleration, see [body forces](optimization.md#body-forces) |
 | Output | Face and direction of the displacement to be maximized, see [compliant mechanisms](optimization.md#compliant-mechanisms) |
 
@@ -66,6 +66,33 @@ K_{ij} = \int_{\Gamma} k\, N_i\, N_j\; \mathrm d\Gamma .
 A rigid support corresponds to $`k \to \infty`$. In series with each of these springs lies a thin layer of the adjacent material with the
 stiffness $`10\, E(\bar\rho) / h`$ per area. It prevents a support from holding void and keeps the system well conditioned. Its error vanishes
 with the cell size $`h`$.
+
+### Forces beside the part
+
+A device mounted on the part pulls at its faces with its weight, but its center of gravity usually lies beside them. Such a force $`\mathbf F`$ with
+the point of application $`\mathbf p`$ also exerts the moment
+
+```math
+\mathbf M = (\mathbf p - \mathbf c) \times \mathbf F , \qquad \mathbf c = \sum_i w_i\, \mathbf x_i ,
+```
+
+where $`\mathbf x_i`$ are the nodes at the faces and $`w_i`$ their shares in a uniform traction, with $`\sum_i w_i = 1`$. Among all nodal forces with
+this resultant and this moment, those with the smallest sum $`\sum_i \lVert \mathbf f_i \rVert^2 / w_i`$ are applied:
+
+```math
+\mathbf f_i = w_i \left( \mathbf F + \boldsymbol\theta \times \mathbf r_i \right) , \qquad
+\mathbf r_i = \mathbf x_i - \mathbf c , \qquad
+\sum_i w_i \left( \lVert \mathbf r_i \rVert^2\, \mathbf I - \mathbf r_i \mathbf r_i^{\mathsf T} \right) \boldsymbol\theta = \mathbf M .
+```
+
+The sum of the forces and their moment are thus exact on every mesh. The device does not stiffen the faces: they can deform freely, and the
+force does its work on the rigid motion that fits the displacements of the faces best. Finite element programs call this a distributing coupling.
+A device that in reality stiffens its mounting faces is therefore represented somewhat too flexibly.
+
+For a cantilever with a force on an arm of its own length, the deflection agrees with beam theory within about 3 % for 4 cells across its height and within
+1 % for 8.
+
+### Plane problems and meshes
 
 In a plane problem in which all faces are held along z except those perpendicular to the plane, the nodes are held along z exactly, which
 corresponds to plane strain.

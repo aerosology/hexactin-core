@@ -171,17 +171,21 @@ fn faces_of(condition: &mut FaceCondition) -> Option<&mut Vec<u32>> {
     match condition {
         FaceCondition::Fixed { triangles, .. }
         | FaceCondition::Force { triangles, .. }
+        | FaceCondition::ForceAt { triangles, .. }
         | FaceCondition::Output { triangles, .. }
         | FaceCondition::Spring { triangles, .. }
         | FaceCondition::Bolt { triangles, .. } => Some(triangles),
-        FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } | FaceCondition::BodyForce { .. } => None,
+        FaceCondition::Zone { .. }
+        | FaceCondition::ZoneIn { .. }
+        | FaceCondition::ZoneInside { .. }
+        | FaceCondition::BodyForce { .. } => None,
         FaceCondition::Within { condition, .. } => faces_of(condition),
     }
 }
 
 fn is_force(condition: &FaceCondition) -> bool {
     match condition {
-        FaceCondition::Force { .. } => true,
+        FaceCondition::Force { .. } | FaceCondition::ForceAt { .. } => true,
         FaceCondition::Within { condition, .. } => is_force(condition),
         _ => false,
     }

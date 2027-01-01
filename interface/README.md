@@ -14,7 +14,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.3.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.4.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -122,6 +122,13 @@ displacements $`\mathbf u_i`$ of a goal it derives from them, `differentiate` re
 with respect to the design at fixed $`\mathbf u_i`$, with the weights $`w_i`$ and the factors $`g_n`$ of the densities at the nodes, both chosen by the page.
 This is the explicit part of an adjoint derivative; projection and filter are included. Both need version 1.1.0 and a grid of cubes without
 `symmetry`.
+
+### Obstacles and forces beside the part
+
+From version 1.4.0 on a zone can be a cone or the interior of a closed surface, and a `force` can act `at` a point beside its faces. The surface of an
+obstacle comes from `open-file`, like that of a part, but that job replaces the part that the core keeps. The page should therefore open an obstacle
+before the part or in a second worker. An older core refuses the new bodies, but ignores `at` and applies the force without its moment, so the page has to check
+`capabilities.version`.
 
 ### Displacements of a finished part
 

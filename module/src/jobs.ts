@@ -165,7 +165,7 @@ const goOn = (p: InstanceType<Api['OptimizationParameters']>, { design, iteratio
 
 const ON_GRID: readonly string[] = ['fixed', 'load', 'spring', 'output', 'solid', 'void'];
 const ON_PART: readonly string[] = ['fixed', 'force', 'output', 'spring', 'bolt', 'solid', 'void', 'body-force'];
-const BODIES: readonly string[] = ['box', 'cylinder'];
+const BODIES: readonly string[] = ['box', 'cylinder', 'cone', 'surface'];
 
 /** A page may be written for a later version. */
 function mustKnow(name: string, known: readonly string[]): void {
@@ -209,8 +209,11 @@ function add(problem: PartProblem, condition: FaceCondition): void {
   if ('body' in condition) {
     const { type, body } = condition;
     mustKnow(body.kind, BODIES);
-    if (body.kind === 'box') problem.zone_in_box(type === 'solid', Float64Array.from(body.min), Float64Array.from(body.max));
-    else problem.zone_in_cylinder(type === 'solid', Float64Array.from(body.from), Float64Array.from(body.to), body.radius);
+    const isSolid = type === 'solid';
+    if (body.kind === 'box') problem.zone_in_box(isSolid, Float64Array.from(body.min), Float64Array.from(body.max));
+    else if (body.kind === 'surface') problem.zone_inside(isSolid, body.points, body.triangles);
+    else if (body.kind === 'cone') problem.zone_in_cone(isSolid, Float64Array.from(body.from), Float64Array.from(body.to), ...body.radii);
+    else problem.zone_in_cylinder(isSolid, Float64Array.from(body.from), Float64Array.from(body.to), body.radius);
     return;
   }
   if (condition.type === 'body-force') {
@@ -220,8 +223,10 @@ function add(problem: PartProblem, condition: FaceCondition): void {
   const { type, triangles } = condition;
   if (type === 'fixed') problem.fix(triangles, ...condition.components);
   else if (type === 'force') {
-    const { force, per, aim } = condition;
-    if (!aim) problem.force(triangles, Float64Array.from(force), per === 'area');
+    const { force, per, aim, at } = condition;
+    if (at && (aim || per === 'area')) throw badInput('a force with a place where it acts is a total and has no uncertain direction');
+    if (at) problem.force_at(triangles, Float64Array.from(force), Float64Array.from(at));
+    else if (!aim) problem.force(triangles, Float64Array.from(force), per === 'area');
     else if (aim === 'any') problem.turning_force(triangles, Float64Array.from(force), per === 'area', undefined, 0);
     else problem.turning_force(triangles, Float64Array.from(force), per === 'area', aim.normal, aim.angle);
   }

@@ -382,7 +382,9 @@ impl<'a> Loads<'a> {
                 ..
             } = one;
             let axes = match condition {
-                FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => continue,
+                FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } | FaceCondition::ZoneInside { .. } => {
+                    continue;
+                }
                 FaceCondition::BodyForce { force } => {
                     let is_named = together.iter().any(|load| load.contains(&n));
                     for (load, sum) in body_forces.iter_mut().enumerate() {
@@ -456,7 +458,11 @@ impl<'a> Loads<'a> {
         }
         let mut pairs = vec![];
         let acts = |one: &&Load<'_>| {
-            load.is_none_or(|load| !matches!(one.condition, FaceCondition::Force { .. }) || one.belongs[load])
+            let is_force = matches!(
+                one.condition,
+                FaceCondition::Force { .. } | FaceCondition::ForceAt { .. }
+            );
+            load.is_none_or(|load| !is_force || one.belongs[load])
         };
         let mut left: Vec<_> = self.on_faces.iter().filter(acts).collect();
         for one in self.on_faces.iter().filter(acts) {
@@ -465,6 +471,7 @@ impl<'a> Loads<'a> {
                 if (load.is_some() || one.belongs == other.belongs)
                     && same_values(&one.condition, &other.condition, turn, kind, &one.axes)
                     && one.spot_falls_onto(other, turn)
+                    && one.place_falls_onto(other, turn)
                     && one.pieces.falls_onto(&other.pieces, turn, cx)?
                 {
                     image = Some(n);
@@ -481,6 +488,19 @@ impl<'a> Loads<'a> {
 }
 
 impl Load<'_> {
+    /// Of a force beside its faces
+    fn place_falls_onto(&self, other: &Self, turn: Turn) -> bool {
+        let (FaceCondition::ForceAt { at, .. }, FaceCondition::ForceAt { at: there, .. }) =
+            (&self.condition, &other.condition)
+        else {
+            return true;
+        };
+        let Shape { min, max, .. } = self.pieces.shape;
+        let middle = scale(add(*min, *max), 0.5);
+        let image = add(turn.vector(sub(*at, middle)), middle);
+        length(sub(image, *there)) <= SAME_SPOT * length(sub(*max, *min))
+    }
+
     fn spot_falls_onto(&self, other: &Self, turn: Turn) -> bool {
         let (Some(one), Some(there)) = (&self.spot, &other.spot) else {
             return self.spot.is_none() && other.spot.is_none();
@@ -513,7 +533,7 @@ impl Load<'_> {
 /// Whether `other` does what the image of `one` would do. `axes` are those of the holes of a bolt.
 fn same_values(one: &FaceCondition, other: &FaceCondition, turn: Turn, kind: Kind, axes: &[usize]) -> bool {
     let vector = |v| kind.of(turn.vector(v));
-    use FaceCondition::{Bolt, Fixed, Force, Output, Spring};
+    use FaceCondition::{Bolt, Fixed, Force, ForceAt, Output, Spring};
     match (one, other) {
         (Fixed { components: a, .. }, Fixed { components: b, .. }) => turn.along_axes(*a) == *b,
         // Most directions are not symmetric, so half of the part is not enough.
@@ -531,7 +551,8 @@ fn same_values(one: &FaceCondition, other: &FaceCondition, turn: Turn, kind: Kin
                 ..
             },
         ) => per == p && close(vector(*a), *b),
-        (Output { direction: a, .. }, Output { direction: b, .. }) => close(vector(*a), *b),
+        (ForceAt { force: a, .. }, ForceAt { force: b, .. })
+        | (Output { direction: a, .. }, Output { direction: b, .. }) => close(vector(*a), *b),
         (
             Spring { stiffness: a, per, .. },
             Spring {

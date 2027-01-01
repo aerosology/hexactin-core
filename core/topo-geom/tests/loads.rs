@@ -466,6 +466,60 @@ fn a_mirroring_may_differ_between_the_loads_but_not_within_one() {
     assert_eq!(found[1], ByPart);
 }
 
+#[test]
+fn a_force_beside_its_faces_belongs_to_its_load_and_has_its_symmetry() {
+    let size = [12.0, 4.0, 5.0];
+    let beam = || open("", &text(&cuboid([0.0; 3], size, 2))).unwrap();
+    let mesh = || {
+        let at = |p: Vec3| [0, 1, 2].map(|d| p[d] * size[d]);
+        open("", &bricks([12, 4, 4], Cut::Hexahedra, false, at)).unwrap()
+    };
+    let y = Turn::mirror(1);
+    for part in [&beam as &dyn Fn() -> Part, &mesh] {
+        let surface = part().surface;
+        let beside = |side: f64, at: Vec3, force: Vec3| FaceCondition::ForceAt {
+            triangles: where_all(&surface, |p| p[1] == side),
+            force,
+            at,
+        };
+        let fixed = FaceCondition::Fixed {
+            triangles: on(&surface, 0, 0.0),
+            components: [true; 3],
+        };
+        let found = |all: &[FaceCondition], together: &[Vec<usize>]| {
+            with(|cx| symmetries(&surface, all, together, cx)).unwrap()[1]
+        };
+        // One on each side, then both pulled aside, where a mirroring reverses them
+        let pair = |force: Vec3| [(0.0, -3.0), (4.0, 7.0)].map(|(side, y)| beside(side, [9.0, y, 8.0], force));
+        let mut all = vec![fixed.clone()];
+        all.extend(pair(DOWN));
+        assert_eq!(found(&all, &[]), Allowed::ByAll);
+        all.extend(pair(ASIDE));
+        let together = vec![vec![1, 2], vec![3, 4]];
+        assert_eq!(found(&all, &together), Allowed::ByEach);
+        let of = |own: Vec<Turn>| outcome(part(), all.clone(), together.clone(), &[y], own).unwrap();
+        let (whole, share) = (of(vec![]), of(vec![y]));
+        assert_eq!(2 * share.computed, whole.computed);
+        for load in 0..2 {
+            close(share.compliances[load], whole.compliances[load], 1e-6);
+            let all = share.effects[load].iter().zip(&whole.effects[load]);
+            all.for_each(|(one, other)| alike(one, other));
+            // As it would be alone
+            let mut own = vec![fixed.clone()];
+            own.extend(pair([DOWN, ASIDE][load]));
+            let (_, alone) = effects(part(), own, vec![]).unwrap();
+            close(alone[0], whole.compliances[load], 1e-6);
+        }
+        // The same faces and forces, but the places are no images of each other.
+        let apart = [
+            fixed.clone(),
+            beside(0.0, [9.0, -3.0, 8.0], DOWN),
+            beside(4.0, [9.0, 7.5, 8.0], DOWN),
+        ];
+        assert_eq!(found(&apart, &[]), Allowed::ByPart);
+    }
+}
+
 /// A body that nothing holds matters only where a load has a body force in the end.
 #[test]
 fn body_forces_that_cancel_each_other_are_none() {

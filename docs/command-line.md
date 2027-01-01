@@ -99,7 +99,7 @@ An unknown name in the job file causes an error message.
 | `type` | Entries in addition to `faces` | Effect |
 |---|---|---|
 | `fixed` | `components`: three values `true` or `false` for x, y, z | Holds the marked components |
-| `force` | `force`: vector; `per`: `"total"` or `"area"`; optional `aim` | Force on the faces, in total or per area |
+| `force` | `force`: vector; `per`: `"total"` or `"area"`; optional `aim` or `at` | Force on the faces, in total or per area |
 | `spring` | `stiffness`: values along x, y, z; `per`: `"total"` or `"area"` | Elastic support |
 | `bolt` | Optional `head`: diameter, without it or with `null` twice the diameter of the hole or the width of its countersink; `ends`: whether a head or nut is at the end with the smaller coordinate and at the other end | Loose bolt in a round hole along x, y or z, whose head and nut transmit only pressure. `faces` are the walls of the hole. |
 | `output` | `direction`: unit vector | Output of a compliant mechanism, to be moved in this direction |
@@ -111,6 +111,16 @@ An unknown name in the job file causes an error message.
 `angle` is two standard deviations: about 95 % of the directions lie within ±15 degrees. See [Loads of uncertain
 direction](architecture/optimization.md#loads-of-uncertain-direction).
 
+**Force beside the part.** `at` is the point where a force acts if it does not lie on the faces, for example the center of gravity of a device that is
+mounted on them. The weight of a device of 1.5 kg on two screw holes is, with millimeters and newtons and gravity along −z:
+
+```json
+{ "type": "force", "faces": [8, 9], "force": [0, 0, -14.7], "per": "total", "at": [50, 25, 90] }
+```
+
+The force acts on all these faces together, including its moment, without stiffening them. It requires `"per": "total"` and cannot be combined with
+`aim`. See [Forces beside the part](architecture/parts.md#forces-beside-the-part). This entry requires version 1.4.0.
+
 **Body forces.** `body-force` acts on the material of the whole part. Its `force` is the density of the material times the acceleration, in the units
 of the file: with millimeters and newtons in N/mm³. For steel with 7.85 g/cm³ under gravity along −z it is `[0, 0, -7.7e-5]`. See [Body
 forces](architecture/optimization.md#body-forces).
@@ -121,7 +131,18 @@ not the region beside their edges. A zone without `faces` is a body in space:
 ```json
 { "type": "void", "body": { "kind": "box", "min": [0, 0, 0], "max": [5, 5, 5] } }
 { "type": "solid", "body": { "kind": "cylinder", "from": [0, 0, 0], "to": [0, 0, 5], "radius": 2 } }
+{ "type": "void", "body": { "kind": "cone", "from": [0, 0, 0], "to": [0, 0, 5], "radii": [2, 0] } }
+{ "type": "void", "body": { "kind": "file", "file": "neighbor.stl" } }
 ```
+
+| `kind` | Body |
+|---|---|
+| `box` | Between two opposite corners, with edges along x, y and z |
+| `cylinder` | Round, between the centers of its two ends |
+| `cone` | The same with the radii at `from` and `to`, one of which may be 0. Requires version 1.4.0. |
+| `file` | The interior of the surface in a file, for example a neighboring part that needs its space. The path is relative to the job file, the coordinates are those of the part, and all formats of `hexactine faces` can be read. The surface has to be closed. Requires version 1.4.0. |
+
+A body may extend beyond the part, but it has to contain the center of at least one cell of the part.
 
 **Part of a face.** The optional entry `within` restricts a condition on faces to a region:
 

@@ -1,9 +1,10 @@
+use super::enclosed::Enclosed;
 use super::groups::sags;
 use super::shape::Shape;
 use super::zone::Reach;
 use super::{
     Acts, Body, Checked, FaceCondition, On, Per, Seat, Sunk, acts, add_contacts, all_void, area, bolts, check_floor,
-    held, pockets,
+    held, pockets, reaches_nothing,
 };
 use crate::memory::{CHUNK, make_room, numbered, push, room_for};
 use crate::mesh::{key, measure, side_of, sides};
@@ -73,7 +74,10 @@ pub fn place_on_mesh(
         } = one;
         cx.check_cancelled()?;
         let mut sides = own.sides(&shape, triangles)?;
-        let is_load = matches!(condition, FaceCondition::Force { .. } | FaceCondition::Output { .. });
+        let is_load = matches!(
+            condition,
+            FaceCondition::Force { .. } | FaceCondition::ForceAt { .. } | FaceCondition::Output { .. }
+        );
         if is_load {
             sides.retain(|s| !is_void(s.cell));
         }
@@ -175,6 +179,14 @@ pub fn place_on_mesh(
                     spread(&mut problem.load, force, share);
                 }
             }
+            FaceCondition::ForceAt { force, at, .. } => {
+                let share = share(&Per::Total);
+                let shares = weights.iter().map(|(node, weight)| (*node, share * weight));
+                let place_of = |node| mesh.points[node as usize];
+                let on = acts::load(shares.collect(), *force).acting_at(*at, place_of, place)?;
+                on.add_to(&mut problem.load);
+                all_acts.set(n, on);
+            }
             FaceCondition::Output { direction, .. } => {
                 if problem.output.is_empty() {
                     problem.output = try_vec(0.0, 3 * nodes)?;
@@ -184,7 +196,7 @@ pub fn place_on_mesh(
             }
             FaceCondition::BodyForce { force } => all_acts.weigh(n, &mut problem, *force),
             // They came first: a force needs to know what is void.
-            FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => {}
+            FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } | FaceCondition::ZoneInside { .. } => {}
             FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
         }
         all_acts.add_new_springs(n, &problem, before, |cell| own.corners(cell))?;
@@ -353,10 +365,13 @@ impl<'a> OwnMesh<'a> {
         match one.condition {
             FaceCondition::ZoneIn { body, zone } => {
                 if !each(*zone, &|cell| body.has(self.center(cell)))? {
-                    return bad(format!(
-                        "{} reaches nothing: no center of a cell of the part lies in it",
-                        one.place
-                    ));
+                    return bad(reaches_nothing(&one.place));
+                }
+            }
+            FaceCondition::ZoneInside { surface, zone } => {
+                let body = Enclosed::new(surface, &one.place, cx)?;
+                if !each(*zone, &|cell| body.has(self.center(cell)))? {
+                    return bad(reaches_nothing(&one.place));
                 }
             }
             FaceCondition::Zone {

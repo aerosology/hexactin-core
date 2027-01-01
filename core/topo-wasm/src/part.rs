@@ -2,6 +2,7 @@
 
 use crate::arrays::{Float64Array, Uint8Array, Uint32Array, float64, uint8, uint32};
 use crate::{Failure, bad, context, grid, triple};
+use std::sync::Arc;
 use topo_core::discretization::{CellKind, Grid, Mesh};
 use topo_core::job::try_vec;
 use topo_core::mesh::{Match, turns_of};
@@ -417,6 +418,15 @@ impl PartProblem {
         })
     }
 
+    /// The whole force acts `at` a place that may lie beside the part.
+    pub fn force_at(&mut self, triangles: &js_sys::Uint32Array, force: &[f64], at: &[f64]) -> Result<(), Failure> {
+        self.add(FaceCondition::ForceAt {
+            triangles: numbers(triangles)?,
+            force: triple(force, "force")?,
+            at: triple(at, "place of a force")?,
+        })
+    }
+
     /// Points in any direction, or turns around the axis `normal` (0 to 2) by ± `angle` degrees.
     pub fn turning_force(
         &mut self,
@@ -503,6 +513,26 @@ impl PartProblem {
         let (from, to) = (triple(from, "end")?, triple(to, "end")?);
         self.zone_in(solid, Body::Cylinder { from, to, radius })
     }
+
+    /// `low` and `high` are the radii at `from` and `to`.
+    pub fn zone_in_cone(&mut self, solid: bool, from: &[f64], to: &[f64], low: f64, high: f64) -> Result<(), Failure> {
+        let (from, to) = (triple(from, "end")?, triple(to, "end")?);
+        let radii = [low, high];
+        self.zone_in(solid, Body::Cone { from, to, radii })
+    }
+
+    /// What a closed surface encloses.
+    pub fn zone_inside(
+        &mut self,
+        solid: bool,
+        points: &js_sys::Float64Array,
+        triangles: &js_sys::Uint32Array,
+    ) -> Result<(), Failure> {
+        self.add(FaceCondition::ZoneInside {
+            surface: Arc::new(surface(points, triangles)?),
+            zone: zone_of(solid),
+        })
+    }
 }
 
 impl PartProblem {
@@ -516,8 +546,10 @@ impl PartProblem {
     }
 
     fn zone_in(&mut self, solid: bool, body: Body) -> Result<(), Failure> {
-        let zone = if solid { Zone::Solid } else { Zone::Void };
-        self.add(FaceCondition::ZoneIn { body, zone })
+        self.add(FaceCondition::ZoneIn {
+            body,
+            zone: zone_of(solid),
+        })
     }
 
     fn limit(&mut self, spot: Spot) -> Result<(), Failure> {
@@ -539,6 +571,10 @@ impl PartProblem {
     pub(crate) fn take(&mut self) -> Result<PartInGrid, Failure> {
         self.0.take().ok_or_else(taken)
     }
+}
+
+fn zone_of(solid: bool) -> Zone {
+    if solid { Zone::Solid } else { Zone::Void }
 }
 
 fn taken() -> Failure {
