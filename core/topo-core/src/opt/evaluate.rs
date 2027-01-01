@@ -67,10 +67,9 @@ impl Optimization {
         if let Some(stressed) = &mut self.stressed {
             stressed.contact = contact;
         }
-        // The solver may have the contacts of another load now.
-        let has_design = self.state.contact.is_empty();
+        // With several loads the solver may have the contacts of another one now.
         self.evaluated = Evaluated::Design {
-            load: has_design.then_some(0),
+            load: self.state.contact.is_empty().then_some(0),
         };
         let compliances = analysis
             .compliances
