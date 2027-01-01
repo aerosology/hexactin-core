@@ -45,13 +45,24 @@ impl Optimization {
         } = analysis;
         let anew = beta != self.state.beta;
         let State { design, asymptotes, .. } = &mut self.state;
+        let scale = |values: &mut [f64], factor: f64| {
+            change(cx.pool, [values], |_, [values]| {
+                values.iter_mut().for_each(|x| *x *= factor);
+            });
+        };
         if (self.worst || self.weight.is_some()) && self.mechanism.is_none() && self.lightest.is_none() {
             // The optimality criteria can treat neither several goals nor more material that makes a part less stiff, as it may if
             // that carries itself. The second limit is none.
             let none = try_vec(0.0, design.len())?;
+            // Of the whole part, as a later version may compute another share of it.
+            let whole = self.copies;
+            compliances.iter_mut().for_each(|(_, change)| scale(change, whole));
             let goals: Vec<Goal> = compliances
                 .iter()
-                .map(|(value, change)| Goal { value: *value, change })
+                .map(|(value, change)| Goal {
+                    value: whole * value,
+                    change,
+                })
                 .collect();
             return asymptotes::Update {
                 goals: &goals,
@@ -65,11 +76,6 @@ impl Optimization {
             .apply(cx.pool, design, asymptotes);
         }
         let (compliance, compliance_change) = &mut compliances[0];
-        let scale = |values: &mut [f64], factor: f64| {
-            change(cx.pool, [values], |_, [values]| {
-                values.iter_mut().for_each(|x| *x *= factor);
-            });
-        };
         if let (Some(lightest), Some((Largest { value, .. }, value_change))) = (&self.lightest, largest) {
             let share = *value / lightest.limit.most();
             scale(value_change, share);

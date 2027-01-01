@@ -67,7 +67,7 @@ pub struct State {
     /// What the update of a [mechanism](Problem::output), with a [limited displacement](Parameters::max_displacement) or
     /// with a [body force](Problem::body_force) or for the [worst](Problem::worst) of several loads keeps, four values per cell: the
     /// design before, the one before that, and the lower and upper asymptotes. Without a limit besides that of the volume also the
-    /// derivatives of the goals at the design before, times the number of cells. Empty otherwise, and before the first iteration.
+    /// derivatives of the goals of the whole part at the design before, times the number of cells. Empty otherwise, and before the first iteration.
     pub asymptotes: Vec<f64>,
     /// With a [limited displacement](Parameters::max_displacement) how many times as far as the design the finished part
     /// moves, with a [limited stress](Parameters::max_stress) how many times the mean stress of the design its highest one

@@ -279,8 +279,13 @@ fn a_share_with_uncertain_directions_agrees_with_the_whole() {
         }
         problem.load = on_end([0.0, 0.0, -0.02]);
         problem.body_force = vec![[0.0, 0.0, -0.01 / size.powi(3)]];
+        // Its update takes longer until the finished part carries the load.
+        let longer = Parameters {
+            max_iterations: 24,
+            ..parameters
+        };
         for axes in [&[1][..], &[2, 1]] {
-            compare(&grid, inside, &problem, parameters, axes, reversed);
+            compare(&grid, inside, &problem, longer, axes, reversed);
         }
         problem.load = on_end([0.03, 0.0, 0.0]);
         problem.body_force = vec![];
