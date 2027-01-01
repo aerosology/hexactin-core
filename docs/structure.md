@@ -140,6 +140,7 @@ The computations.
 | `opt/criteria.rs` | Optimality criteria, the update of stiff parts. |
 | `opt/asymptotes.rs` | Moving asymptotes, the update of mechanisms, of the lightest part and with a body force. |
 | `opt/contact.rs` | Finds which contacts hold. |
+| `opt/kept.rs` | `Kept`: the best design of a run with such a limit. |
 | `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement or stress. |
 | `opt/directions.rs` | `Directions`: forces of uncertain direction, on a share each with what it becomes beyond the planes. |
 | `opt/update.rs` | One update of the design, by the criteria or the asymptotes. |

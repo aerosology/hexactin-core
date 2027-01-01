@@ -54,7 +54,17 @@ These two runs do not settle, because their struts are too thin for cells of 2.5
 itself varies between 0.092 and 0.131 in volume and between 0.075 and 0.119 in displacement, so part of the difference depends on the iteration
 in which the run ends, and $`10^{-10}`$ gives another part again.
 
-$`10^{-6}`$ is recommended for minimum compliance, also with uncertain load directions. Limits on displacement or stress and mechanisms should
+Single runs therefore say nothing about a tolerance. In several runs of each job, whose forces differ by less than one part in a million, $`10^{-6}`$
+gave parts as good as the default:
+
+| Job | Runs | Volume fraction, default | Volume fraction, $`10^{-6}`$ | Solver steps |
+|---|--:|--:|--:|--:|
+| `bracket-light.json`, `betaInterval` 25, 200 iterations, mean of the last 25 | 4 and 4 | 0.1016 ± 0.0027 | 0.0997 ± 0.0040 | −34 % |
+| `bracket-safe.json`, the same | 7 and 7 | 0.330 ± 0.023 | 0.325 ± 0.023 | −40 % |
+| Displacement limit, half of the bracket with 1.5 mm, 160 iterations; it settles, so the last iteration | 2 and 2 | 0.0964 | 0.0964 | −31 % |
+| Stress limit, the same | 2 and 2 | 0.0404 | 0.0405 | −29 % |
+
+$`10^{-6}`$ is recommended for minimum compliance, also with uncertain load directions, and for limits on displacement or stress. Mechanisms should
 keep the default.
 
 ## Minimum volume under a displacement limit
@@ -124,6 +134,26 @@ radius from supports and forces:
 **Limitations.** If the limit allows struts thinner than cell size and filter can represent, a strut can disappear from one iteration to the next,
 also in a correction. The volume then varies by several percent, and the part may not carry the load at the end. In the example "Beam 2D" this
 happens with a safety of 1.2: the struts are about one cell thick, and the recalculated surface has necks with ten times the permitted stress.
+
+## Best design of a run
+
+`Optimization::keep_best` remembers one design: its physical densities at the nodes, the contacts that held in its iteration, and the record of that
+iteration. This takes 8 bytes per node and no analysis, because from $`\beta = 8`$ on each iteration analyzes its solid part anyway. The record
+belongs to the design an iteration starts with, as do the physical densities; the design variables are already those of the next iteration.
+
+Applied to 56 runs of the bracket, among them those of the comparison [above](#accuracy-of-the-solutions), with both tolerances:
+
+| Runs | Last iteration over the limit | Largest excess | Volume fraction, last | Volume fraction, best |
+|---|--:|--:|--:|--:|
+| `bracket-light.json`, 200 iterations | 6 of 13 | 34 % | 0.098 | 0.097 |
+| `bracket-safe.json`, 200 iterations | 4 of 17 | 4 % | 0.321 | 0.288 |
+| The same limits with 1.5 to 3 mm in the symmetric half | 5 of 26 | 42 % | 0.071 | 0.069 |
+
+Every kept design meets the limit. Where a run settles, the best design is as heavy as the last one. In one run with 1.6 mm no design with
+$`\beta = 128`$ met the limit, and one with $`\beta = 64`$ was kept.
+
+A caller that continues a run with a reduced limit, as described under [accuracy of the limit](#minimum-volume-under-a-stress-limit), has to leave
+out the kept design: it would otherwise end with the same design again, as long as that meets the reduced limit as well.
 
 ## Loads of uncertain direction
 

@@ -5,6 +5,7 @@ mod criteria;
 mod differentiate;
 mod directions;
 mod evaluate;
+mod kept;
 mod lightest;
 mod projection;
 mod stress;
@@ -24,6 +25,8 @@ use adjoint::{Adjoint, Densities};
 use differentiate::Evaluated;
 use directions::Directions;
 pub use evaluate::Evaluation;
+use kept::Best;
+pub use kept::Kept;
 use lightest::{Largest, Lightest};
 use projection::project;
 use std::borrow::Cow;
@@ -200,6 +203,8 @@ pub struct Optimization {
     void: Vec<bool>,
     mechanism: Option<Movement>,
     lightest: Option<Lightest>,
+    /// From [`Optimization::keep_best`] on
+    best: Option<Best>,
     /// As in [`Problem::spared`]
     spared: Vec<bool>,
     /// From the first [evaluation](Optimization::evaluate) of the stress on
@@ -501,6 +506,7 @@ impl Optimization {
             zones,
             mechanism,
             lightest,
+            best: None,
             spared,
             stressed: None,
             orbits: vec![],
@@ -542,14 +548,15 @@ impl Optimization {
     }
 
     /// Filtered and projected densities per node, of the design the last iteration started with; empty before the first
-    /// step. A first step at the limit fills them from the design it has.
+    /// step. A first step at the limit fills them from the design it has. After [`Optimization::show_kept`] those of that one.
     pub fn physical(&self) -> &[f64] {
-        &self.physical
+        self.shown().map_or(&self.physical, |kept| &kept.physical)
     }
 
     /// Of the [`State`], for one of the [`Problem::load`]s
     pub fn contact(&self, load: usize) -> &[bool] {
-        contact_of(&self.state.contact, self.loads(), load)
+        let contact = self.shown().map_or(&self.state.contact, |kept| &kept.contact);
+        contact_of(contact, self.loads(), load)
     }
 
     pub fn loads(&self) -> usize {
@@ -630,7 +637,7 @@ impl Optimization {
         if self.evaluated != Evaluated::None {
             self.evaluated = Evaluated::Design { load: None };
         }
-        let mut density = try_collect(self.physical.iter().copied())?;
+        let mut density = try_collect(self.physical().iter().copied())?;
         let size = 3 * density.len();
         let is_loaded = self.loaded_by_any()?;
         for (rho, _) in density
@@ -655,8 +662,8 @@ impl Optimization {
         }
         let own = size * number..size * (number + 1);
         let load = &weight::with(&self.load[own.clone()], self.weight_on(number, weighing.as_deref()))?;
-        self.on
-            .set_contact(contact_of(&self.state.contact, self.loads(), number));
+        let contact = self.contact(number).to_vec();
+        self.on.set_contact(&contact);
         self.on.set_solid(cx, &density, level)?;
         let mut displacement = try_collect(self.displacement[own].iter().copied())?;
         self.on.solve(cx, tolerance, load, &mut displacement)?;
@@ -1069,6 +1076,7 @@ impl Job for Optimization {
         if self.loads() > 1 {
             return Err(JobError::BadInput("an optimization takes one load only".into()));
         }
+        self.hide_kept();
         if let Some(search) = self.search.take() {
             if search.rounds == 0 {
                 self.find_physical(cx, self.state.beta)?;
@@ -1129,10 +1137,10 @@ impl Job for Optimization {
             largest => largest.as_ref().map(|(largest, _)| largest.value),
         };
         let change = self.update(cx, number, &mut analysis, apart)?;
-        self.state.contact = analysis.contact;
+        let contact = std::mem::replace(&mut self.state.contact, analysis.contact);
         self.state.iterations = number;
         self.state.beta = beta;
-        self.last = Some(Iteration {
+        let iteration = Iteration {
             number,
             compliance: self.copies * analysis.compliances[0].0,
             output: analysis.movement.map(|(output, _)| self.copies * output),
@@ -1142,7 +1150,9 @@ impl Job for Optimization {
             change,
             beta,
             solver_iterations: analysis.solver_iterations,
-        });
+        };
+        self.last = Some(iteration);
+        self.consider(iteration, contact)?;
         Ok(if self.converged() || number >= self.parameters.max_iterations {
             Status::Done
         } else {

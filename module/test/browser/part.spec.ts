@@ -139,6 +139,33 @@ test('the bracket as light as possible is the same here and natively', async ({ 
   expect(seen.last?.displacement).toBeGreaterThan(0);
 });
 
+test('the bracket ends with the same best design here and natively, and with the same again from a saved state', async ({ page }) => {
+  test.setTimeout(180_000);
+  const seen = await page.evaluate(async (cellSize) => {
+    const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
+    const opened = (await geometry.run(await topo.bracket('stl'))).result;
+    const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
+    const part = topo.bracketPart(opened, grid, cellSize, 24);
+    const spec = { ...part, parameters: { ...part.parameters, volumeFraction: 1, maxDisplacement: 0.1, betaInterval: 5, keepsBest: true } };
+    const first = (await engine.run(spec)).result;
+    const again = (await engine.run({ ...spec, from: first.state })).result;
+    const same = again.density.every((x, i) => x === first.density[i]) && JSON.stringify([again.kept, again.state.kept?.iteration]) === JSON.stringify([first.kept, first.state.kept?.iteration]);
+    const { displacement } = typeof first.deformation === 'object' ? first.deformation : { displacement: [] };
+    const most = first.density.reduce((far, x, node) => (x < 0.5 ? far : Math.max(far, Math.hypot(...displacement.slice(3 * node, 3 * node + 3)))), 0);
+    return { kept: first.kept, iterations: again.iterations.length, same, most };
+  }, CELL);
+  expect(seen).toMatchObject({ kept: { beta: 16 }, iterations: 0, same: true });
+  // Without the nodes of the loads that lie in the void
+  expect(seen.most).toBeGreaterThan(0.05);
+  expect(seen.most).toBeLessThan((seen.kept?.displacement ?? NaN) + 1e-6);
+  expect(seen.kept?.displacement).toBeLessThan(0.1);
+  const job = JSON.parse(await readFile(path('fixtures/jobs/bracket-light.json'), 'utf8')) as { file: string; parameters: object };
+  const file = join(await mkdtemp(join(tmpdir(), 'hexactine-')), 'best.json');
+  await writeFile(file, JSON.stringify({ ...job, file: join(path('fixtures/jobs'), job.file), parameters: { ...job.parameters, maxIterations: 24, keepsBest: true } }));
+  const { stdout } = await promisify(execFile)('cargo', ['run', '--quiet', '--profile', 'test', '--package', 'topo-cli', '--', 'optimize', file, `${file}.stl`], { cwd: path('core') });
+  expect(stdout).toContain(`the result is iteration ${String(seen.kept?.number)}, the lightest that meets the limit`);
+});
+
 test('the bracket as light as safe is the same here and natively, and says where the stress may be higher', async ({ page }) => {
   test.setTimeout(180_000);
   const seen = await page.evaluate(async (cellSize) => {

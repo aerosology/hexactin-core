@@ -124,6 +124,8 @@ impl Case {
             Start {
                 parameters,
                 from,
+                keeps_best: false,
+                kept: None,
                 coarse: self.coarse,
                 for_evaluation: self.for_evaluation,
             },

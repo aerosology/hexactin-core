@@ -9,7 +9,7 @@ import { upToPockets } from './pockets';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
 import { isStep, loadKernel, readStep } from './step-file';
-import { goOn, lastIteration, stateOf } from './run-state';
+import { goOn, lastIteration, showKept, stateOf } from './run-state';
 import type { Graphics } from './graphics';
 import { ThreadChoice } from './thread-choice';
 
@@ -158,6 +158,7 @@ function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Ap
   p.conservatism = parameters.conservatism;
   p.bending_modes = parameters.bendingModes ?? false;
   p.solver_tolerance = parameters.solverTolerance;
+  p.keeps_best = parameters.keepsBest ?? false;
   return p;
 }
 
@@ -195,7 +196,7 @@ const createOptimization = (api: Api, id: JobId, spec: OptimizeSpec): Optimizati
   const p = parametersOf(api, parameters);
   try {
     if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
-    if (from) goOn(p, from);
+    if (from) goOn(api, p, from);
     return new api.OptimizationJob(id, problem, p);
   } finally {
     p.free();
@@ -283,7 +284,7 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
       p.for_evaluation = !isHalf(spec.half);
     } else {
       p.coarse_iterations = spec.continuation?.coarseIterations;
-      if (spec.from) goOn(p, spec.from);
+      if (spec.from) goOn(api, p, spec.from);
     }
     return api.OptimizationJob.on_part(id, problem, p);
   } finally {
@@ -709,6 +710,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       },
       result(stopped) {
         if (choice) set_threads(choice.threads);
+        const best = showKept(job);
         const density = copy(show());
         return {
           kind: 'optimize',
@@ -716,6 +718,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
           iterations: takeFresh(),
           density,
           ...meshDensityOf(job),
+          ...(best && { kept: best }),
           state: stateOf(job),
           deformation: deformationOf(job, shownFrom(density)),
         };

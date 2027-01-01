@@ -26,7 +26,7 @@ pub struct Values {
 
 /// On the cells of the run.
 pub fn evaluate(out: &mut Outcome, cx: &Context<'_>) -> Result<Values> {
-    let Outcome { part, run } = out;
+    let Outcome { part, run, .. } = out;
     let Some(solid) = run.job_mut().solid(cx, part.level, 0)? else {
         return Err("the result does not carry its loads yet: let it compute longer".into());
     };
