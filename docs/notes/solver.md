@@ -57,7 +57,9 @@ free motion, and with $`10^{-11}`$ parts that nothing holds drifted far away.
 
 From about 750 times the thickness on, double precision reaches its limit as well. The solution for a bar of 4000 × 8 × 2 cells met the tolerance
 although its displacement was 63 % too small. The comparison of the work finds such cases; in ordinary parts both values agree to
-$`10^{-7}`$ or better. It costs a product with the matrix, and is only made where an estimate of the rounding errors requires it.
+$`10^{-7}`$ or better. It does not find them if the same bar is mainly pulled: with a tension 100,000 times as large as the force across it, the
+work is right and the bending is not. The comparison costs a product with the matrix, and is only made where an estimate of the rounding errors
+requires it. The rough solutions of a `displace` job with a tolerance are not compared, as the caller improves them.
 
 The matrices for the graphics card have no sums of the rows; where the card does not converge, the processor takes over. On the processor, whole runs
 take about 1 % longer.

@@ -22,7 +22,8 @@ without convergence the job fails with an error. This occurs above all when the 
 
 In extremely slender parts, even rounding in double precision is no longer small compared to the resistance to bending, and the residual does not
 show it. On grids, where this is possible, the work of the loads is therefore compared with that of the forces in the part. If they differ by more
-than 0.1 %, the job fails with the same error.
+than 0.1 %, the job fails with the same error. One case remains unnoticed: in a part about 1000 times as long as thick that is almost only pulled,
+bending contributes less than 0.1 % to the work, and the displacement across the part can be wrong.
 
 The preconditioners work in single precision, except for the coarse levels of the algebraic multigrid method. This halves their memory traffic.
 They only affect the number of iterations: the residual is computed in double precision, so the accuracy of the solution remains that of the

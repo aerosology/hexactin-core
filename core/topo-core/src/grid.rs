@@ -515,8 +515,9 @@ impl Cubes {
         let Gradients { b, x, r, .. } = &mut self.gradients;
         let with = |forces: &Field<f64>| dots(pool, slices(x), slices(forces));
         let loads = with(b);
-        // Rounding changes the stiffnesses, which are about 1 here, by this much at most. Mostly this is far too little.
-        if 100.0 * f64::EPSILON * with(x) <= WORK * loads {
+        // What rounding can change in the work, where the stiffnesses are about 1 as here: 600 was the most in trials. Mostly it is
+        // far too little.
+        if 1000.0 * f64::EPSILON * with(x) <= WORK * loads {
             return Ok(());
         }
         self.elasticity.apply(pool, &self.layout, &self.density, x, r);
