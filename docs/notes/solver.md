@@ -62,7 +62,7 @@ work is right and the bending is not. The comparison costs a product with the ma
 requires it. The rough solutions of a `displace` job with a tolerance are not compared, as the caller improves them.
 
 The matrices for the graphics card have no sums of the rows; where the card does not converge, the processor takes over. On the processor, whole runs
-take about 1 % longer.
+take about 1 % longer, and 3 % with very little material.
 
 If there are too few levels, and on free meshes, only one step is performed. On a free mesh two steps save a quarter of the iterations but only a
 tenth of the time, because most of the time is spent on assembling the matrices. If the design has come apart and a load acts on void, two steps
