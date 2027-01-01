@@ -2,15 +2,16 @@ import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
 import {
-  shownFrom, SYMMETRIES, type Block, type EvaluatedStress, type FaceCondition, type FindSymmetryResult, type FreeMesh, type GridSpec, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
-  type FitMeshResult, type OptimizeParameters, type OptimizePartSpec, type OptimizeResult, type OptimizeSpec, type Surface, type Symmetry, type Vec3,
+  shownFrom, SYMMETRIES, type EvaluatedStress, type FindSymmetryResult, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  type FitMeshResult, type OptimizeParameters, type OptimizeResult, type OptimizeSpec, type Surface, type Symmetry,
 } from '../../interface/protocol';
-import type { LoadCase } from '../../interface/cases';
 import { fromEarlier } from './load-cases/from-earlier';
 import { describe, facesOf, gridOf, holesOf, meshOf, surfaceOf, type GridPlan, type OpenPart } from './opened-part';
 import { upToPockets } from './pockets';
+import { actTogether, add, badInput, counts, onGrid, onMesh, onPart, whole, withoutWeight } from './problem';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
+import { createStrutDesign, createStrutReading } from './struts';
 import { isStep, loadKernel, readStep } from './step-file';
 import { goOn, lastIteration, showKept, stateOf } from './run-state';
 import type { Graphics } from './graphics';
@@ -31,10 +32,7 @@ export interface RunningJob {
 
 type Api = LoadedCore['api'];
 type OptimizationJob = InstanceType<Api['OptimizationJob']>;
-type GridProblem = InstanceType<Api['GridProblem']>;
 type PartProblem = InstanceType<Api['PartProblem']>;
-
-const badInput = (message: string): Error => issue('bad-input', message);
 
 function copy(view: Float32Array): Float32Array {
   try {
@@ -43,17 +41,6 @@ function copy(view: Float32Array): Float32Array {
     throw issue('out-of-memory', `not enough memory for ${String(view.byteLength)} more bytes`);
   }
 }
-
-const place = (blocks: readonly Block[]): Float64Array => Float64Array.from(blocks.flatMap(({ min, max }) => [...min, ...max]));
-
-/** JavaScript would silently turn -1 into 4294967295 and 2.7 into 2. */
-function whole(values: readonly number[], name: string): Uint32Array {
-  const all = Uint32Array.from(values);
-  if (values.some((v, i) => v !== all[i])) throw badInput(`the ${name} must be whole numbers, not ${values.join(', ')}`);
-  return all;
-}
-
-const counts = (values: Vec3): Uint32Array => whole(values, 'numbers of cells');
 
 function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Api['OptimizationParameters']> {
   const p = new api.OptimizationParameters();
@@ -76,35 +63,6 @@ function parametersOf(api: Api, parameters: OptimizeParameters): InstanceType<Ap
   return p;
 }
 
-const ON_GRID: readonly string[] = ['fixed', 'load', 'spring', 'output', 'solid', 'void'];
-const ON_PART: readonly string[] = ['fixed', 'force', 'output', 'spring', 'bolt', 'solid', 'void', 'body-force'];
-const BODIES: readonly string[] = ['box', 'cylinder', 'cone', 'surface'];
-
-/** A page may be written for a later version. */
-function mustKnow(name: string, known: readonly string[]): void {
-  if (!known.includes(name)) throw badInput(`this version of the core does not know "${name}", only ${known.join(', ')}`);
-}
-
-function onGrid<T>(api: Api, { grid, material, conditions }: Pick<OptimizeSpec, 'grid' | 'material' | 'conditions'>, use: (problem: GridProblem) => T): T {
-  const problem = new api.GridProblem(
-    counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), material.young, material.poisson,
-  );
-  try {
-    for (const condition of conditions) {
-      mustKnow(condition.type, ON_GRID);
-      const at = place(condition.blocks);
-      if (condition.type === 'fixed') problem.fix(at, ...condition.components);
-      else if (condition.type === 'load') problem.load(at, Float64Array.from(condition.traction));
-      else if (condition.type === 'spring') problem.spring(at, Float64Array.from(condition.stiffness));
-      else if (condition.type === 'output') problem.output(at, Float64Array.from(condition.direction));
-      else problem[condition.type](at);
-    }
-    return use(problem);
-  } finally {
-    problem.free();
-  }
-}
-
 const createOptimization = (api: Api, id: JobId, spec: OptimizeSpec): OptimizationJob => onGrid(api, spec, (problem) => {
   const { symmetry, parameters, from } = spec;
   const p = parametersOf(api, parameters);
@@ -117,58 +75,7 @@ const createOptimization = (api: Api, id: JobId, spec: OptimizeSpec): Optimizati
   }
 });
 
-function add(problem: PartProblem, condition: FaceCondition): void {
-  mustKnow(condition.type, ON_PART);
-  if ('body' in condition) {
-    const { type, body } = condition;
-    mustKnow(body.kind, BODIES);
-    const isSolid = type === 'solid';
-    if (body.kind === 'box') problem.zone_in_box(isSolid, Float64Array.from(body.min), Float64Array.from(body.max));
-    else if (body.kind === 'surface') problem.zone_inside(isSolid, body.points, body.triangles);
-    else if (body.kind === 'cone') problem.zone_in_cone(isSolid, Float64Array.from(body.from), Float64Array.from(body.to), ...body.radii);
-    else problem.zone_in_cylinder(isSolid, Float64Array.from(body.from), Float64Array.from(body.to), body.radius);
-    return;
-  }
-  if (condition.type === 'body-force') {
-    problem.body_force(Float64Array.from(condition.force));
-    return;
-  }
-  const { type, triangles } = condition;
-  if (type === 'fixed') problem.fix(triangles, ...condition.components);
-  else if (type === 'force') {
-    const { force, per, aim, at } = condition;
-    if (at && (aim || per === 'area')) throw badInput('a force with a place where it acts is a total and has no uncertain direction');
-    if (at) problem.force_at(triangles, Float64Array.from(force), Float64Array.from(at));
-    else if (!aim) problem.force(triangles, Float64Array.from(force), per === 'area');
-    else if (aim === 'any') problem.turning_force(triangles, Float64Array.from(force), per === 'area', undefined, 0);
-    else problem.turning_force(triangles, Float64Array.from(force), per === 'area', aim.normal, aim.angle);
-  }
-  else if (type === 'output') problem.output(triangles, Float64Array.from(condition.direction));
-  else if (type === 'spring') problem.spring(triangles, Float64Array.from(condition.stiffness), condition.per === 'area');
-  else if (type === 'bolt') problem.bolt(triangles, condition.head ?? undefined, ...condition.ends);
-  else problem[type](triangles, condition.depth, condition.straight ?? false);
-  const { within } = condition;
-  if (within && 'center' in within) problem.within(Float64Array.from(within.center), within.radius);
-  else if (within) problem.between(Float64Array.from(within.from), Float64Array.from(within.to));
-}
-
-/** For what does not depend on the grid. */
-function onPart<T>(api: Api, { surface, conditions, material }: Pick<OptimizePartSpec, 'surface' | 'conditions' | 'material'>, use: (problem: PartProblem) => T, grid: GridSpec = { cells: [1, 1, 1], size: [1, 1, 1], origin: [0, 0, 0] }): T {
-  const problem = new api.PartProblem(surface.points, surface.triangles, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), material.young, material.poisson);
-  try {
-    for (const condition of conditions) add(problem, condition);
-    return use(problem);
-  } finally {
-    problem.free();
-  }
-}
-
 const numbersOf = (symmetry: readonly Symmetry[]): Uint8Array => Uint8Array.from(symmetry, (s) => SYMMETRIES.indexOf(s));
-
-function actTogether(problem: PartProblem, loads: readonly (Pick<LoadCase, 'forces'> & Partial<LoadCase>)[] = []): void {
-  for (const { forces, weight } of loads) problem.act_together(whole(forces, 'numbers of the forces'), weight);
-}
-const withoutWeight = (loads: JobSpec<'analyze-part'>['loads'] = []) => loads.map((forces) => ({ forces }));
 
 /** In the order of the core. */
 const HALVES: readonly (HalfPart[number])[] = [null, 'kept', 'reversed'];
@@ -177,10 +84,6 @@ const isHalf = (half: HalfPart | undefined): boolean => half?.some((like) => lik
 
 /** An analysis does not use them, so they only have to be allowed. */
 const OF_NO_ANALYSIS = { volumeFraction: 1, moveLimit: 1, betaInterval: 1, betaMax: 1, maxIterations: 1, tolerance: 1 };
-
-function onMesh(problem: PartProblem, mesh: FreeMesh): void {
-  problem.on_mesh(mesh.points, mesh.cellSizes, mesh.nodes, mesh.nodeOfPoint, mesh.cellOfTriangle);
-}
 
 function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, material, conditions, symmetry, parameters, ...spec }: JobSpec<'optimize-part'> | JobSpec<'analyze-part'>): OptimizationJob {
   const problem = new api.PartProblem(
@@ -452,7 +355,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     };
   }
 
-  function surfaceAround(id: JobId, { grid, density, level, pockets = [], ofMesh = false }: Pick<JobSpec<'save-result'>, 'grid' | 'density' | 'level' | 'pockets' | 'ofMesh'>): Surface {
+  function surfaceAround(id: JobId, { grid, density, level, pockets = [], ofMesh = false, around: given }: Pick<JobSpec<'save-result'>, 'grid' | 'density' | 'level' | 'pockets' | 'ofMesh' | 'around'>): Surface {
+    if (given) return given;
     const around = new api.IsoSurface(id, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin), pockets.length ? upToPockets(grid, density, pockets, ofMesh) : density, level);
     try {
       return { points: around.points(), triangles: around.triangles() };
@@ -463,7 +367,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
 
   function recalculate(id: JobId, spec: JobSpec<'recalculate'>): Promise<RunningJob> {
     return createRecalculation(spec, () => surfaceAround(id, spec), ({ points, triangles }) =>
-      onPart(api, spec, (problem) => new api.RecalculationJob(id, points, triangles, problem, spec.cellSize, spec.reach), spec.grid));
+      onPart(api, spec, (problem) => new api.RecalculationJob(id, points, triangles, problem, spec.cellSize, spec.reach, false), spec.grid));
   }
 
   /** In the memory of the core. */
@@ -679,6 +583,10 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return saveMesh(id, spec);
       case 'recalculate':
         return recalculate(id, spec);
+      case 'read-struts':
+        return createStrutReading(api, id, spec);
+      case 'design-struts':
+        return createStrutDesign(api, id, spec);
       case 'optimize':
       case 'optimize-part':
         release(); // first, so that there is room for the next one

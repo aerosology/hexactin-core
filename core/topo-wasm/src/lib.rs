@@ -10,6 +10,7 @@ mod memory;
 mod optimize;
 mod part;
 mod recalculate;
+mod struts;
 
 use std::sync::{Mutex, PoisonError};
 use topo_core::check::{Params, SystemCheck};

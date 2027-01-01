@@ -91,16 +91,33 @@ fn cases() -> Vec<Vec<[Edge; 3]>> {
 /// a value per node.
 pub fn iso_surface(grid: &Grid, density: &[f32], level: f64, cx: &Context<'_>) -> Result<Surface, JobError> {
     grid.check()?;
-    let nodes = grid.cells.map(|c| c + 1);
-    if density.len() != nodes.iter().product::<usize>() {
+    if density.len() != grid.node_count() {
         return bad("the density needs one value per node of the grid");
     }
     if !density.iter().all(|x| x.is_finite()) {
         return bad("a density is not a number");
     }
+    let layer = (grid.cells[0] + 1) * (grid.cells[1] + 1);
+    iso_surface_of(grid, level, cx, &mut |k, values| {
+        for (to, from) in values.iter_mut().zip(&density[k * layer..]) {
+            *to = f64::from(*from);
+        }
+    })
+}
+
+/// The same for a density that `fill` gives for one layer of nodes after the other, so that not all of it has to fit in the memory.
+pub(crate) fn iso_surface_of(
+    grid: &Grid,
+    level: f64,
+    cx: &Context<'_>,
+    fill: &mut dyn FnMut(usize, &mut [f64]),
+) -> Result<Surface, JobError> {
+    grid.check()?;
+    let nodes = grid.cells.map(|c| c + 1);
     if !(level.is_finite() && level > 0.0) {
         return bad("the density of the surface must be above zero");
     }
+    let mut own = try_vec(0.0, nodes[0] * nodes[1])?;
     let cases = cases();
     let [nx, ny, nz] = nodes.map(|n| n + 2);
     let layer = nx * ny;
@@ -115,11 +132,9 @@ pub fn iso_surface(grid: &Grid, density: &[f32], level: f64, cx: &Context<'_>) -
         points[1].fill([NONE; 3]);
         values[1].fill(0.0);
         if k < nodes[2] {
-            for j in 0..nodes[1] {
-                let row = &density[nodes[0] * (j + nodes[1] * k)..][..nodes[0]];
-                for (to, from) in values[1][nx * (j + 1) + 1..].iter_mut().zip(row) {
-                    *to = f64::from(*from);
-                }
+            fill(k, &mut own);
+            for (j, row) in own.chunks_exact(nodes[0]).enumerate() {
+                values[1][nx * (j + 1) + 1..][..nodes[0]].copy_from_slice(row);
             }
         }
         for j in 0..ny - 1 {

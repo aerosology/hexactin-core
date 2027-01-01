@@ -3,11 +3,13 @@ use super::tree::Tree;
 use super::zone::{ROUNDING, closest};
 use crate::memory::{make_room, push};
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
+use crate::weld::{join, root};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use topo_core::job::{Context, JobError};
 
 /// By how much single precision, that of STL files, moves a coordinate, as a share of the largest.
-const SINGLE: f64 = 6e-8;
+pub(crate) const SINGLE: f64 = 6e-8;
 
 /// Triangles side by side may lie that far apart, in such movements. Those half as flat are left out: their normals point
 /// anywhere. It is less where that would leave out more than `LOST`, a share of the area: fine triangles far from the origin.
@@ -35,9 +37,12 @@ pub struct Straight {
     /// Of boxes around what lies behind each triangle, each as the triangle that `box_of` makes of it.
     behind: Tree,
     boxes: Vec<(Vec3, Vec3)>,
-    rim: Vec<[Vec3; 2]>,
+    /// Each side there, with its triangle
+    rim: Vec<([Vec3; 2], u32)>,
     /// `None` around a closed surface.
     along_rim: Option<Tree>,
+    /// Joins triangles that go on in each other, see [`root`].
+    group: Vec<u32>,
 }
 
 /// How a triangle goes on.
@@ -84,6 +89,9 @@ impl Straight {
         let (mut ends, mut boxes, mut rim) = (vec![], vec![], vec![]);
         make_room(&mut ends, count)?;
         make_room(&mut boxes, count)?;
+        let mut group = vec![];
+        make_room(&mut group, count)?;
+        group.extend(0..count as u32);
         for t in 0..count as u32 {
             if t.is_multiple_of(256) {
                 cx.check_cancelled()?;
@@ -121,9 +129,10 @@ impl Straight {
                 });
                 sides[i].out = out;
                 let Some((n, _)) = beside.get() else {
-                    push(&mut rim, [from, to])?;
+                    push(&mut rim, ([from, to], t))?;
                     continue;
                 };
+                join(&mut group, t, n);
                 let next = into(corners(n), from, to);
                 let (across, up) = (dot(next, out), dot(next, normal));
                 sides[i].next = Some(next);
@@ -139,7 +148,7 @@ impl Straight {
             ends.push(Ends { normal, sides });
         }
         let on_rim = |n: u32| {
-            let [from, to] = rim[n as usize];
+            let ([from, to], _) = rim[n as usize];
             [from, to, to]
         };
         Ok(Self {
@@ -154,7 +163,39 @@ impl Straight {
             },
             boxes,
             rim,
+            group,
         })
+    }
+
+    /// The triangles in pieces without a rim between them, each with the triangles that close it behind its rim
+    pub fn pieces(mut self) -> Vec<(Vec<u32>, Vec<[Vec3; 3]>)> {
+        let mut all: BTreeMap<u32, (Vec<u32>, Vec<[Vec3; 3]>)> = BTreeMap::new();
+        for t in (0..self.ends.len() as u32).filter(|t| self.boxes[*t as usize] != NOWHERE) {
+            all.entry(root(&mut self.group, t)).or_default().0.push(t);
+        }
+        let back = |t: u32, p: Vec3| sub(p, scale(self.ends[t as usize].normal, self.depth));
+        for ([from, to], t) in &self.rim {
+            let [far, beside] = [*from, *to].map(|p| back(*t, p));
+            let (_, walls) = all.entry(root(&mut self.group, *t)).or_default();
+            walls.extend([[*from, *to, beside], [*from, beside, far]]);
+            // Where the face bends, what lies between the normals of both sides of a corner ends there as well.
+            let next = Cell::new(None);
+            if let Some(along) = &self.along_rim {
+                along.any_within(*to, self.gap, &|n| {
+                    let ([start, _], other) = self.rim[n as usize];
+                    if other != *t && length(sub(start, *to)) <= self.gap {
+                        next.set(Some(other));
+                    }
+                    f64::INFINITY
+                });
+            }
+            let Some(other) = next.get() else { continue };
+            let bent = back(other, *to);
+            if length(sub(bent, beside)) > self.gap && root(&mut self.group, other) == root(&mut self.group, *t) {
+                walls.push([*to, beside, bent]);
+            }
+        }
+        all.into_values().collect()
     }
 
     /// Whether `p` lies straight behind a triangle and close enough.
@@ -173,7 +214,7 @@ impl Straight {
     /// Whether everything around `p` that is as close as `reach` lies straight behind the triangles, which are `far` away.
     pub fn has_all(&self, p: Vec3, reach: f64, far: f64, tree: &Tree, corners: Corners<'_>) -> bool {
         let to_rim = |n: u32| {
-            let [from, to] = self.rim[n as usize];
+            let ([from, to], _) = self.rim[n as usize];
             length(line(p, [from, to, to]).0)
         };
         far > reach
