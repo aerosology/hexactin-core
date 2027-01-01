@@ -2,9 +2,9 @@
 //! level has no matrix; the coarser ones are Pᵀ K P with its 27 neighbors per node. Chebyshev polynomials over the
 //! inverted 3×3 blocks of the diagonal smooth; the coarsest level is solved directly.
 //!
-//! Coarse cells are too stiff for struts that are thinner than they are. So the first coarser levels are solved with two
-//! steps of conjugate gradients instead of one cycle (a K-cycle: Notay, Vassilevski 2008), which finds the right length of
-//! each correction.
+//! Coarse cells are too stiff for struts that are thinner than they are, and for the soft surroundings of small stiff
+//! bodies. So the levels between the finest and the coarsest are solved with two steps of conjugate gradients instead of
+//! one cycle (a K-cycle: Notay, Vassilevski 2008), which finds the right length of each correction.
 
 use super::coarsen::Coarsening;
 use super::elasticity::{BLOCK, Density, Elasticity, FAR, NEAR, cell_matrices, stored_row};
@@ -27,8 +27,8 @@ const RANGE: f64 = 6.0;
 const MARGIN: f64 = 1.1;
 /// A level with fewer cells is solved directly.
 const COARSEST: usize = 200;
-/// So many of the coarser levels get two steps. They are small, so this costs little.
-const TWICE: usize = 2;
+/// On the graphics card only so many of the coarser levels get two steps: there a small level takes as long as a large one.
+const TWICE_ON_CARD: usize = 2;
 const STENCIL: usize = 243;
 
 type Packed = [f64x4; 75];
@@ -351,14 +351,14 @@ impl Level {
         !self.first[0][0].is_empty()
     }
 
-    fn grid(&self, halved: [bool; 3]) -> Grid<'_> {
+    fn grid(&self, halved: [bool; 3], twice: bool) -> Grid<'_> {
         let mut steps = chebyshev(self.largest / RANGE, self.largest).map(|(keep, add)| [keep, add]);
         Grid {
             cells: self.layout.cells,
             row: self.layout.row,
             len: self.layout.len,
             halved,
-            twice: self.steps_twice(),
+            twice,
             matrix: match &self.matrix {
                 Matrix::None => &[],
                 Matrix::Stencil(matrix) => matrix,
@@ -519,7 +519,7 @@ impl Multigrid {
         }
         let mut levels = vec![Level::new(finest, true, false)?];
         for (n, step) in steps.iter().enumerate() {
-            levels.push(Level::new(step.coarse, false, n < TWICE && n + 1 < steps.len())?);
+            levels.push(Level::new(step.coarse, false, n + 1 < steps.len())?);
         }
 
         let cell = cell_matrices(size, poisson);
@@ -846,7 +846,8 @@ impl Multigrid {
         self.levels
             .iter()
             .zip(halved)
-            .map(|(level, halved)| level.grid(halved))
+            .enumerate()
+            .map(|(n, (level, halved))| level.grid(halved, n <= TWICE_ON_CARD && level.steps_twice()))
             .collect()
     }
 
