@@ -1,7 +1,8 @@
 //! One update of the design, by the method that its goal and limits need.
 
+use super::analysis::Analysis;
 use super::lightest::{Largest, Limit};
-use super::{Analysis, Optimization, State, asymptotes, criteria};
+use super::{Optimization, State, asymptotes, criteria};
 use crate::job::{Context, JobError, try_vec};
 use crate::problem::Parameters;
 use crate::vector::change;

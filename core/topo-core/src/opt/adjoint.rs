@@ -1,6 +1,6 @@
 //! How a value that depends on the displacement changes with the design, for one more solution.
 
-use super::multiply;
+use super::analysis::multiply;
 use super::weight::Weight;
 use crate::discretization::Discretization;
 use crate::job::{Context, JobError, try_vec};

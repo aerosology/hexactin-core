@@ -132,6 +132,7 @@ The computations.
 | `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
 | `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
 | `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
+| `opt/analysis.rs` | `analyze`: densities, displacement, compliance and volume of the current design, with derivatives; `Analysis`. |
 | `opt/evaluate.rs` | `evaluate`: compliance, volume and, on request, the stress of a design from outside, with derivatives; `Evaluation`. |
 | `opt/stress.rs` | Where the stress counts (`Counted`), its mean with the derivative, and the highest of the finished part (`finished_stress`). |
 | `opt/adjoint.rs` | `Adjoint`: the derivative of a value that depends on the displacement, for one more solution. |
