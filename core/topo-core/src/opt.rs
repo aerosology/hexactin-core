@@ -105,10 +105,6 @@ const FORMED: f64 = 8.0;
 /// Where a part moves so many times as far as allowed, or as its design, a strut is missing.
 const APART: f64 = 1.5;
 
-/// Tolerance of the solver for what steers the next update only: the derivative of a limited displacement or stress, and how far
-/// the finished part is from its limit. Mechanisms are not among these, they answer to the smallest differences.
-const STEERING: f64 = 1e-6;
-
 /// On the way to the contact: which ones hold in the next round, and the rounds done.
 struct Search {
     holds: Vec<bool>,
@@ -679,7 +675,7 @@ impl Optimization {
 
     /// As [`Optimization::carry`]: a part on which the solver does not converge is not carried either.
     fn carry_if_solved(&mut self, cx: &Context<'_>, level: f64, number: usize) -> Result<Option<Carried>, JobError> {
-        match self.carry(cx, STEERING, level, number) {
+        match self.carry(cx, self.parameters.solver_tolerance(), level, number) {
             Err(JobError::NotConverged { .. }) => Ok(None),
             carried => carried,
         }

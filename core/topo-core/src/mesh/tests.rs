@@ -31,7 +31,6 @@ const PARAMETERS: Parameters = Parameters {
 
 const BENDING: Parameters = Parameters {
     bending_modes: true,
-    solver_tolerance: None,
     ..PARAMETERS
 };
 

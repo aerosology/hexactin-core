@@ -943,5 +943,8 @@ mod tests {
         assert!(refused(|p| p.beta_max = f64::INFINITY));
         assert!(refused(|p| p.max_iterations = 0));
         assert!(refused(|p| p.tolerance = 0.0));
+        assert!(refused(|p| p.solver_tolerance = Some(9e-11)));
+        assert!(refused(|p| p.solver_tolerance = Some(1.1e-5)));
+        assert!(refused(|p| p.solver_tolerance = Some(f64::NAN)));
     }
 }

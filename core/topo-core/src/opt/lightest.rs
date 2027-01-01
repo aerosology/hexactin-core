@@ -3,7 +3,7 @@
 use super::adjoint::Adjoint;
 use super::stress::Counted;
 use super::weight;
-use super::{APART, Optimization, STEERING};
+use super::{APART, Optimization};
 use crate::discretization::{Discretization, StressMean};
 use crate::gradients::TOLERANCE;
 use crate::job::{Context, JobError, try_vec};
@@ -103,7 +103,7 @@ impl Lightest {
             started,
             counted,
             loaded: super::loaded(&problem.load),
-            adjoint: Adjoint::new(nodes, STEERING)?,
+            adjoint: Adjoint::new(nodes, parameters.solver_tolerance())?,
         }))
     }
 

@@ -19,36 +19,39 @@ and the chain rule therefore exist only once. The filter equation, in contrast, 
 
 ## Accuracy of the solutions
 
-With a limit on displacement or stress, two of the three solutions of an iteration only steer the next update: the adjoint solution, and the
-analysis of the solid part. They end at a relative residual of $`10^{-6}`$ (`STEERING` in `opt.rs`) instead of $`10^{-8}`$. The same applies to the
-derivative of the stress that `evaluate` returns, and to `finished_stress`. The solution for the loads and both solutions for a mechanism end at
-`solverTolerance`, which is $`10^{-8}`$ unless a job sets it. The evaluation at the end of a run always uses $`10^{-8}`$.
+All solutions of an iteration end at the relative residual `solverTolerance`, which is $`10^{-8}`$ unless a job sets it: the solution for the
+loads, the adjoint solution for a mechanism or for a limit on displacement or stress, and the analysis of the solid part that such a limit needs.
+Finding the contacts and the evaluation at the end of a run always use $`10^{-8}`$.
 
-Symmetric half of the bracket, native, 1 thread, volume fraction in the last iteration:
-
-| Case | Time, $`10^{-8}`$ | Time, $`10^{-6}`$ | Volume, $`10^{-8}`$ | Volume, $`10^{-6}`$ |
-|---|--:|--:|--:|--:|
-| Displacement limit, 1.6 mm, 60 iterations | 54.9 s | 46.8 s | 0.233860 | 0.233860 |
-| Stress limit, 1.6 mm, 60 iterations | 59.4 s | 45.1 s | 0.065282 | 0.065282 |
-| Displacement limit, little material, 2 mm, 90 iterations | 58.1 s | 46.0 s | 0.048168 | 0.048171 |
-| Stress limit, little material, 2 mm, 90 iterations | 59.6 s | 50.7 s | 0.016569 | 0.016569 |
-
-With $`10^{-5}`$ another tenth of the time is saved, but half of a part then no longer agrees with the whole to five digits. A mechanism reacts to
-differences of this size: in one of 60 iterations, $`10^{-5}`$ for its adjoint solution changed the output by 0.2 %.
-
-**Parameter `solverTolerance`.** $`10^{-6}`$ compared with the default. Native, 1 thread, half of the bracket with 1.6 mm unless stated otherwise,
+**$`10^{-6}`$ compared with the default.** Native, 1 thread, symmetric half of the bracket with 1.6 mm and 60 iterations unless stated otherwise,
 largest relative difference of the compliance in any iteration:
 
 | Case | Time, default | Time, $`10^{-6}`$ | Compliance |
 |---|--:|--:|--:|
-| Minimum compliance | 16.1 s | 11.5 s | $`6 \cdot 10^{-7}`$ |
-| Uncertain load direction | 44.4 s | 29.6 s | $`4 \cdot 10^{-7}`$ |
-| Displacement limit | 43.6 s | 40.2 s | $`8 \cdot 10^{-7}`$ |
-| Stress limit | 45.6 s | 38.3 s | $`4 \cdot 10^{-7}`$ |
+| Minimum compliance | 16.5 s | 11.7 s | $`6 \cdot 10^{-7}`$ |
+| Uncertain load direction | 42.9 s | 28.7 s | $`4 \cdot 10^{-7}`$ |
+| Displacement limit | 56.0 s | 38.7 s | $`8 \cdot 10^{-7}`$ |
+| Stress limit | 54.6 s | 38.9 s | $`4 \cdot 10^{-7}`$ |
 | Minimum compliance, body-fitted mesh of the whole part with 16,616 cells | 15.8 s | 14.6 s | $`2 \cdot 10^{-6}`$ |
 | Mechanism | 76.5 s | 54.3 s | $`2 \cdot 10^{-2}`$, in the last iteration $`2 \cdot 10^{-5}`$ |
 
-On the reference cases of `fixtures/reference/` the difference stays below $`7.1 \cdot 10^{-5}`$. A mechanism should keep the default.
+On the reference cases of `fixtures/reference/` the difference stays below $`7.1 \cdot 10^{-5}`$.
+
+**Limits on displacement and stress react to small differences when struts are only a few cells wide.** A strut that is present or missing in
+the solid part changes the ratio of the next section abruptly, so a run can take another path. The jobs of `fixtures/jobs/` with cells of 2.5 mm,
+last iteration:
+
+| Job | Quantity | $`10^{-10}`$ | $`10^{-8}`$ | $`10^{-6}`$ |
+|---|---|--:|--:|--:|
+| `bracket.json`, volume fraction 0.12, 100 iterations | Compliance | 21.42710 | 21.42713 | 21.42702 |
+| `bracket-symmetric.json` with a force of uncertain direction, same settings | Compliance | | 1.62318 | 1.62325 |
+| `bracket-light.json`, `betaInterval` 25, 200 iterations | Volume fraction | 0.1007 | 0.1140 | 0.0815 |
+| | Displacement, limit 0.1 | 0.0956 | 0.1016 | 0.1306 |
+| `bracket-safe.json`, `betaInterval` 25, 200 iterations | Volume fraction | 0.3534 | 0.3199 | 0.2824 |
+
+Even $`10^{-10}`$ and $`10^{-8}`$ differ there, so none of these values is the exact one, but $`10^{-6}`$ also missed the displacement limit by
+30 %. $`10^{-6}`$ is therefore recommended for minimum compliance, also with uncertain load directions. Limits on displacement or stress and
+mechanisms should keep the default.
 
 ## Minimum volume under a displacement limit
 

@@ -230,9 +230,10 @@ export interface OptimizeParameters {
    */
   readonly bendingModes?: boolean;
   /**
-   * From version 1.5.0 on, 1e-10 to 1e-5, 1e-8 when left out: the solver of each iteration ends once its residual has fallen to this share. 1e-6
-   * saves up to a third of the time and shifts the compliance by less than 0.01 %, but single iterations of a mechanism by some percent. What is
-   * reported of the finished part is solved with 1e-8 anyway. Without effect with `cases`.
+   * From version 1.5.0 on, 1e-10 to 1e-5, 1e-8 when left out: the solver of each iteration ends once its residual has fallen to this share. For
+   * the stiffest part, 1e-6 saves up to a third of the time and shifts the compliance by less than 0.01 %. A mechanism, `maxDisplacement` and
+   * `maxStress` should keep the default: their runs can take another path. The evaluation at the end always uses 1e-8. Ignored with `cases` or
+   * `vibration`.
    */
   readonly solverTolerance?: number;
 }

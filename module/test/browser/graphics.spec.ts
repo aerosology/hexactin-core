@@ -78,7 +78,7 @@ async function onBoth(job: 'box' | 'long beam' | 'half of a box' | 'box with spr
     const status = engine.getStatus();
     const { deformation } = result;
     runs.push({
-      iterations, design: [...result.state.design], card: status.state === 'ready' ? status.capabilities.graphics : undefined,
+      iterations, cells: spec.grid.cells.reduce((count, n) => count * n), design: [...result.state.design], card: status.state === 'ready' ? status.capabilities.graphics : undefined,
       displacement: typeof deformation === 'string' ? deformation : [...deformation.displacement],
     });
     engine.dispose();
@@ -96,7 +96,7 @@ for (const job of ['box', 'long beam', 'half of a box', 'box with springs', 'bra
     expect(processor?.card).toBeUndefined();
     expect(card?.card).toHaveProperty('name');
     expect(card?.iterations).toHaveLength(8);
-    if (job === 'half of a box') expect(card?.design).toHaveLength((29 * 16 * 11) / 2);
+    if (job.startsWith('half')) expect(card?.design).toHaveLength((card?.cells ?? NaN) / 2);
     for (const [i, { compliance, steps, solving, givenUp }] of (card?.iterations ?? []).entries()) {
       expect(solving).toBeGreaterThan(0);
       expect(givenUp).toBe(0);
