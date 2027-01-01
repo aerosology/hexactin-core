@@ -125,7 +125,7 @@ fn the_derivative_holds_with_cut_cells_springs_zones_and_weight() {
     let mut problem = beam(&grid, &[DOWN, ASIDE], 0.7);
     problem.springs = problem.fixed.iter().map(|f| if *f { 7.0 } else { 0.0 }).collect();
     problem.fixed.fill(false);
-    problem.body_force = [0.1, -0.3, 0.2];
+    problem.body_force = vec![[0.1, -0.3, 0.2]];
     problem.zones[42..44].fill(Zone::Void);
     problem.zones[50..52].fill(Zone::Solid);
     // A quarter of some cells, and nothing of one, is missing.
@@ -226,7 +226,7 @@ fn the_derivative_holds_on_a_free_mesh_and_in_a_single_layer() {
     let block = grid([8, 4, 3], 1.0);
     for bending_modes in [false, true] {
         let mut problem = beam(&block, &[DOWN, ASIDE], 1.5);
-        problem.body_force = [0.0, -0.05, 0.02];
+        problem.body_force = vec![[0.0, -0.05, 0.02]];
         problem.zones[40..44].fill(Zone::Void);
         let parameters = Parameters {
             bending_modes,
@@ -467,7 +467,7 @@ fn a_part_that_falls_apart_has_no_highest_stress() {
 fn a_part_that_is_not_there_has_no_highest_stress() {
     let grid = grid([12, 4, 4], 1.0);
     let heavy = Problem {
-        body_force: [0.0, 0.0, -1.0],
+        body_force: vec![[0.0, 0.0, -1.0]],
         ..beam(&grid, &[[0.0; 3]], 1.5)
     };
     for problem in [beam(&grid, &[DOWN, ALONG], 1.5), heavy] {
@@ -570,4 +570,98 @@ fn what_has_no_stress_to_evaluate_is_refused() {
     evaluate(&mut job, &[1.0; 24], 1.0, Stress::Nothing);
     let refused = with(1, |cx| job.finished_stress(cx)).unwrap_err().to_string();
     assert!(refused.contains("no design was evaluated"));
+}
+
+/// All of them on the same design: each load is solved with its own weight, as if it were alone.
+#[test]
+fn each_load_has_a_body_force_of_its_own() {
+    let forces = [DOWN, ASIDE, [0.0; 3]];
+    let weights = [[0.0, 0.0, -0.03], [0.0; 3], [0.1, 0.02, 0.0]];
+    let grid = grid([10, 4, 4], 1.0);
+    let mesh = skewed(&grid);
+    let on_grid = |problem| start(&grid, problem, PARAMETERS);
+    let on_mesh = |problem| Optimization::on_mesh(&mesh, problem, PARAMETERS, None).unwrap();
+    for new in [&on_grid as &dyn Fn(Problem) -> Optimization, &on_mesh] {
+        let job = |forces: &[Vec3], weights: &[Vec3]| {
+            let mut problem = beam(&grid, forces, 1.5);
+            problem.body_force = weights.to_vec();
+            new(problem)
+        };
+        let design = uneven(160, 0.3);
+        let mut all = job(&forces, &weights);
+        let (found, highest) = finished(&mut all, &design, 2.0);
+        let solid = |job: &mut Optimization, load| with(4, |cx| job.solid(cx, 0.2, load)).unwrap().unwrap();
+        for n in 0..3 {
+            let mut alone = job(&forces[n..=n], &weights[n..=n]);
+            let (own, own_highest) = finished(&mut alone, &design, 2.0);
+            assert_eq!(found.compliances[n], own.compliances[0]);
+            assert_eq!(found.stresses[n], own.stresses[0]);
+            close(highest[n].unwrap(), own_highest[0].unwrap(), 1e-6);
+            let (one, other) = (solid(&mut all, n), solid(&mut alone, 0));
+            for (one, other) in [(one.displacement, other.displacement), (one.answer, other.answer)] {
+                assert_eq!(one.len(), other.len());
+                let largest = other.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
+                assert!(one.iter().zip(&other).all(|(a, b)| (a - b).abs() <= 1e-5 * largest));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_finished_part_has_the_body_force_of_each_load() {
+    let forces = [DOWN, ASIDE, [0.0; 3]];
+    let weights = [[0.0, 0.0, -0.03], [0.0; 3], [0.1, 0.02, 0.0]];
+    let grid = grid([10, 4, 4], 1.0);
+    let mut problem = beam(&grid, &forces, 1.5);
+    let bare = problem.load.clone();
+    problem.body_force = weights.to_vec();
+    let mut job = start(&grid, problem, PARAMETERS);
+    let size = 3 * grid.node_count();
+    with(4, |cx| job.place_density(cx, vec![1.0; grid.node_count()], 0.5)).unwrap();
+    for (n, weight) in weights.iter().enumerate() {
+        let load = job.load(n).unwrap().unwrap();
+        for c in 0..3 {
+            let more = |i: usize| load[i] - bare[size * n + i];
+            let more: f64 = (c..size).step_by(3).map(more).sum();
+            assert!((more - 160.0 * weight[c]).abs() < 1e-9, "{more} {weight:?}");
+        }
+    }
+}
+
+/// Which contacts hold depends on the weight that acts with each load.
+#[test]
+fn each_load_finds_its_contacts_with_its_own_body_force() {
+    let new = |forces: &[Vec3], weights: &[Vec3]| {
+        let mut problem = block(forces);
+        problem.body_force = weights.to_vec();
+        start(&grid(PLATE, 1.0), problem, PARAMETERS)
+    };
+    let side = [0.3, 0.0, 0.0];
+    let weights = [[0.0, 0.0, 0.1], [0.0, 0.0, -0.1]];
+    let design = uneven(96, 0.4);
+    let mut both = new(&[side; 2], &weights);
+    let found = evaluate(&mut both, &design, 4.0, Stress::Nothing);
+    assert_ne!(both.contact(0), both.contact(1));
+    for (n, weight) in weights.iter().enumerate() {
+        let mut alone = new(&[side], &[*weight]);
+        let own = evaluate(&mut alone, &design, 4.0, Stress::Nothing);
+        assert_eq!(both.contact(n), alone.contact(0));
+        close(found.compliances[n].0, own.compliances[0].0, 1e-9);
+    }
+}
+
+#[test]
+fn body_forces_that_cannot_be_meant_are_refused() {
+    let grid = grid([10, 4, 4], 1.0);
+    let refusal = |weights: &[Vec3]| {
+        let mut problem = beam(&grid, &[DOWN, ASIDE, [0.0; 3]], 1.5);
+        problem.body_force = weights.to_vec();
+        let started = Optimization::on_grid(&grid, problem, PARAMETERS, None);
+        started.err().map_or(String::new(), |e| e.to_string())
+    };
+    let none = [0.0; 3];
+    assert_eq!(refusal(&[DOWN]), "");
+    assert_eq!(refusal(&[none, none, DOWN]), "");
+    assert!(refusal(&[DOWN, none, none]).contains("load 3: there is no load"));
+    assert!(refusal(&[DOWN, DOWN]).contains("one for each load"));
 }

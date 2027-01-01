@@ -1,6 +1,6 @@
 //! Which contacts of a problem hold, found before the first iteration.
 
-use super::weight::{self, Weight};
+use super::weight;
 use super::{MOST_ROUNDS, Optimization, Search};
 use crate::discretization::LOOSE;
 use crate::job::{Context, JobError};
@@ -10,27 +10,29 @@ use crate::job::{Context, JobError};
 const SETTLED: f64 = 0.01;
 
 impl Optimization {
-    pub(super) fn find_contacts(&mut self, cx: &Context<'_>, weight: Option<&[f64]>) -> Result<(), JobError> {
+    pub(super) fn find_contacts(&mut self, cx: &Context<'_>, weighing: Option<&[f64]>) -> Result<(), JobError> {
         while let Some(search) = self.search.take() {
-            self.search = self.find_contact(cx, search, weight)?;
+            self.search = self.find_contact(cx, search, weighing)?;
         }
         Ok(())
     }
 
     /// One round to find which contacts hold, for the physical densities the run starts with: solve, then keep those that the part
-    /// pushes on. All hold at first, and each load has its own. `weight` is that of a finished part, otherwise the one of the
-    /// design counts. Returns what is left to do.
+    /// pushes on. All hold at first, and each load has its own. `weighing` are the volumes of a finished part that weigh,
+    /// otherwise those of the design count. Returns what is left to do.
     pub(super) fn find_contact(
         &mut self,
         cx: &Context<'_>,
         mut search: Search,
-        weight: Option<&[f64]>,
+        weighing: Option<&[f64]>,
     ) -> Result<Option<Search>, JobError> {
         search.rounds += 1;
         let (size, contacts) = (3 * self.physical.len(), search.holds.len() / search.settled.len());
         let loads = search.holds.chunks_exact_mut(contacts).zip(&mut search.settled);
         for (n, (holds, settled)) in loads.enumerate().filter(|(_, (_, settled))| !**settled) {
-            let weight = weight.or(self.weight.as_ref().map(Weight::acting));
+            let weight = self.weight.as_ref();
+            let weight =
+                weight.map(|weight| weighing.map_or_else(|| weight.acting(n), |volumes| weight.on(n, volumes)));
             let load = &weight::with(&self.load[size * n..][..size], weight)?;
             let displacement = &mut self.displacement[size * n..][..size];
             self.on.set_load(n);

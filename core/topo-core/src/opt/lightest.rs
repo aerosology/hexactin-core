@@ -2,7 +2,7 @@
 
 use super::adjoint::Adjoint;
 use super::stress::Counted;
-use super::weight::Weight;
+use super::weight;
 use super::{APART, Optimization};
 use crate::discretization::{Discretization, StressMean};
 use crate::job::{Context, JobError, try_vec};
@@ -204,7 +204,7 @@ impl Optimization {
         self.find_physical(cx, self.state.beta)?;
         self.on.set_contact(&self.state.contact);
         self.on.set_density(cx, &self.physical)?;
-        let load = Weight::on_design(self.weight.as_ref(), &self.load)?;
+        let load = weight::with(&self.load, self.weight.as_ref().map(|weight| weight.acting(0)))?;
         self.on.solve(cx, &load, &mut self.displacement)?;
         let Some(lightest) = &mut self.lightest else {
             return Ok(());
@@ -327,7 +327,7 @@ mod tests {
             poisson: 0.25,
         };
         let mut problem = grid.problem(material, &conditions).unwrap();
-        problem.body_force = [0.1, -0.3, 0.0];
+        problem.body_force = vec![[0.1, -0.3, 0.0]];
         let parameters = Parameters {
             volume_fraction: 1.0,
             penalty: 2.5,

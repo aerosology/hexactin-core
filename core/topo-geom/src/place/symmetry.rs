@@ -361,7 +361,8 @@ struct Load<'a> {
 
 struct Loads<'a> {
     on_faces: Vec<Load<'a>>,
-    body_force: Vec3,
+    /// Beside each load, or a single one without any
+    body_forces: Vec<Vec3>,
 }
 
 impl<'a> Loads<'a> {
@@ -372,7 +373,7 @@ impl<'a> Loads<'a> {
         together: &[Vec<usize>],
         cx: &Context<'_>,
     ) -> Result<Self, JobError> {
-        let (mut on_faces, mut body_force) = (vec![], [0.0; 3]);
+        let (mut on_faces, mut body_forces) = (vec![], vec![[0.0; 3]; together.len().max(1)]);
         for (n, one) in Checked::new(conditions, shape, cx)?.into_iter().enumerate() {
             let Checked {
                 condition,
@@ -385,7 +386,12 @@ impl<'a> Loads<'a> {
                     continue;
                 }
                 FaceCondition::BodyForce { force } => {
-                    body_force = add(body_force, *force);
+                    let is_named = together.iter().any(|load| load.contains(&n));
+                    for (load, sum) in body_forces.iter_mut().enumerate() {
+                        if !is_named || together[load].contains(&n) {
+                            *sum = add(*sum, *force);
+                        }
+                    }
                     continue;
                 }
                 FaceCondition::Bolt { triangles, .. } => {
@@ -406,7 +412,7 @@ impl<'a> Loads<'a> {
                 belongs: together.iter().map(|load| load.contains(&n)).collect(),
             });
         }
-        Ok(Self { on_faces, body_force })
+        Ok(Self { on_faces, body_forces })
     }
 
     /// What the turn makes of them; `None` if they and the supports do not fall onto themselves.
@@ -445,7 +451,9 @@ impl<'a> Loads<'a> {
 
     /// `None` if the image of one is no other of them. Two that are the same count twice. With `load` only the forces of this one act.
     fn pairs(&self, turn: Turn, kind: Kind, load: Option<usize>, cx: &Context<'_>) -> Result<Option<Pairs>, JobError> {
-        if !close(kind.of(turn.vector(self.body_force)), self.body_force) {
+        let mut body_forces = self.body_forces.iter().enumerate();
+        let acting = |(n, _): &(usize, &Vec3)| load.is_none_or(|load| load == *n);
+        if body_forces.any(|one| acting(&one) && !close(kind.of(turn.vector(*one.1)), *one.1)) {
             return Ok(None);
         }
         let mut pairs = vec![];

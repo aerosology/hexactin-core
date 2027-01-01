@@ -256,6 +256,10 @@ material than admissible, the material is not used.
 **Weight as the only load.** Without other loads and without a prescribed solid zone, the optimal part is an empty one. The optimization of such a
 problem is refused; the analysis of a given part is not.
 
+**Several loads.** With several [loads for an optimizer of the page](../../interface/README.md#using-an-optimizer-of-the-page), each one can have a body
+force of its own, such as an acceleration along another axis. The volumes $`w(\bar\rho_i)\, V_i`$ are the same for all of them and are computed once per
+design.
+
 The body force applies to all [objectives](#objectives). Under a limit on displacement or stress and for mechanisms, both include what
 the weight causes; for loads of uncertain direction the weight belongs to the fixed forces.
 

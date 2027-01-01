@@ -18,7 +18,7 @@ const AS_CLOSE: f64 = 1.0 + 1e-6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Effect {
-    /// Of a zone
+    /// Of a zone or a body force
     None,
     /// The mean displacement of its faces, and all that pulls at them; of an output `force` is its direction, and 0 for a
     /// force that does not belong to this load.
@@ -39,6 +39,8 @@ pub struct Acts {
     young: f64,
     /// As in [`Acts::split`]
     together: Vec<Vec<usize>>,
+    /// Why a load that has one of the body forces is to be refused, where all together add up to none
+    sagging: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +59,8 @@ pub(super) enum On {
         /// Of a force beside the faces what its moment adds for each of the weights, else empty.
         turning: Vec<Vec3>,
     },
+    /// A body force
+    Weight([f64; 3]),
     /// [`Spring`]s with the number of the condition
     Faces,
     /// Each node once, with its place and the components it is held in
@@ -100,11 +104,35 @@ impl Acts {
             springs: vec![],
             young,
             together: vec![],
+            sagging: None,
         }
     }
 
     pub(super) fn set(&mut self, condition: usize, on: On) {
         self.all[condition].on = on;
+    }
+
+    /// Adds the body force of this condition, which acts with all forces until [`Acts::split`].
+    pub(super) fn weigh(&mut self, condition: usize, problem: &mut Problem, force: [f64; 3]) {
+        if force != [0.0; 3] {
+            self.set(condition, On::Weight(force));
+            let before = problem.body_force.first().copied().unwrap_or_default();
+            problem.body_force = vec![add(before, force)];
+        }
+    }
+
+    /// Whether there is a body force, also where several add up to none: loads may have them one by one.
+    pub(super) fn weighs(&self) -> bool {
+        self.all.iter().any(|act| matches!(act.on, On::Weight(_)))
+    }
+
+    /// Nothing holds a body of the part. Without a body force in the end that does not matter.
+    pub(super) fn refuse_loose(&mut self, problem: &Problem, message: String) -> Result<(), JobError> {
+        if problem.weighs() {
+            return bad(message);
+        }
+        self.sagging = Some(message);
+        Ok(())
     }
 
     /// Those that a condition has added to the problem, which had so many springs on faces and contacts `before`. `cell`
@@ -138,7 +166,8 @@ impl Acts {
     }
 
     /// Makes several loads of the forces of `problem`, each of those that act `together`, by the numbers of their
-    /// conditions from 0. A force may be in several. Without any all forces act together, as they do before this.
+    /// conditions from 0. A force may be in several. A body force in none acts with every load. Without any load all forces act
+    /// together, as they do before this.
     pub(crate) fn split(&mut self, problem: &mut Problem, together: &[Vec<usize>]) -> Result<(), JobError> {
         if together.is_empty() {
             return Ok(());
@@ -147,9 +176,11 @@ impl Acts {
         if !problem.output.is_empty() {
             return bad("a mechanism can have one load only");
         }
-        let is_force = |n: &usize| matches!(self.all.get(*n), Some(act) if matches!(act.on, On::Load { .. }));
+        let on = |n: &usize| self.all.get(*n).map(|act| &act.on);
+        let is_force = |n: &usize| matches!(on(n), Some(On::Load { .. }));
+        let is_weight = |n: &usize| matches!(on(n), Some(On::Weight(_)));
         for (n, load) in together.iter().enumerate() {
-            if let Some(other) = load.iter().find(|n| !is_force(n)) {
+            if let Some(other) = load.iter().find(|n| !is_force(n) && !is_weight(n)) {
                 return bad(format!(
                     "load {}: condition {} is no force, or one of zero",
                     n + 1,
@@ -169,6 +200,21 @@ impl Acts {
             }
         }
         problem.load = all;
+        let is_named = |n: &usize| together.iter().any(|load| load.contains(n));
+        if (0..self.all.len()).any(|n| is_weight(&n) && is_named(&n)) {
+            if let Some(message) = self.sagging.take() {
+                return bad(message);
+            }
+            let of = |load: &Vec<usize>| {
+                let acts = self.all.iter().enumerate();
+                acts.filter(|(n, _)| load.contains(n) || !is_named(n))
+                    .fold([0.0; 3], |sum, (_, act)| match act.on {
+                        On::Weight(force) => add(sum, force),
+                        _ => sum,
+                    })
+            };
+            problem.body_force = together.iter().map(of).collect();
+        }
         self.together = together.to_vec();
         Ok(())
     }
@@ -357,14 +403,14 @@ impl Acts {
                         pull(condition, *place, [0, 1, 2].map(|c| -stiffness[c] * u[c]));
                     }
                 }
-                On::Nothing | On::Load { .. } | On::Faces => {}
+                On::Nothing | On::Load { .. } | On::Weight(_) | On::Faces => {}
             }
         }
         let of = |(n, act): (usize, &Act)| {
             let (force, moment) = sums[n];
             let center = act.center;
             match &act.on {
-                On::Nothing => Effect::None,
+                On::Nothing | On::Weight(_) => Effect::None,
                 On::Load { weights, force, .. } => {
                     let mean = weights.iter().fold([0.0; 3], |sum, (node, weight)| {
                         add(sum, scale(on.displacement(*node as usize), *weight))

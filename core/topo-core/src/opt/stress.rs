@@ -94,19 +94,18 @@ pub struct Stressed {
 }
 
 impl Stressed {
-    /// The mean under the load `number` with the derivative of its logarithm with respect to the density of each cell, and the
+    /// The mean under the load of `densities` with the derivative of its logarithm with respect to the density of each cell, and the
     /// iterations of the solver. The rest is as for [`Adjoint::back_to_cells`].
     pub fn mean(
         &mut self,
         cx: &Context<'_>,
         on: &mut dyn Discretization,
         densities: &Densities<'_>,
-        number: usize,
         u: &[f64],
     ) -> Result<((f64, Vec<f64>), usize), JobError> {
         let (mut pull, mut change) = (try_vec(0.0, u.len())?, try_vec(0.0, on.nodes())?);
         let StressMean { mean, .. } = self.counted.mean(cx, on, u, &mut pull, &mut change)?;
-        let (change, iterations) = self.adjoints[number].back_to_cells(cx, on, densities, u, &pull, change)?;
+        let (change, iterations) = self.adjoints[densities.load].back_to_cells(cx, on, densities, u, &pull, change)?;
         Ok(((mean, change), iterations))
     }
 }
@@ -163,7 +162,7 @@ impl Optimization {
         let is_void = try_collect(self.physical.iter().map(|rho| *rho <= level))?;
         let size = part.displacement.len();
         let on_faces = &self.load[size * number..][..size];
-        let load = weight::with(on_faces, part.weight.as_deref())?;
+        let load = weight::with(on_faces, self.weight_on(number, part.weighing.as_deref()))?;
         let work = |node: usize| -> f64 {
             let at = 3 * node..3 * node + 3;
             let both = load[at.clone()].iter().zip(&part.displacement[at]);

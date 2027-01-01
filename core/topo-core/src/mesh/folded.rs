@@ -448,11 +448,13 @@ impl Folded {
         }
         problem.load = all;
         problem.output = mean(&problem.output, &back(0))?;
-        // It acts with every load, so all of them go on as it does.
-        let images = &self.images[0];
-        let turned = images.iter().map(|image| image.vector(problem.body_force));
-        let sum = turned.fold([0.0; 3], |sum, f| std::array::from_fn(|c| sum[c] + f[c]));
-        problem.body_force = sum.map(|f| f / images.len() as f64);
+        // One that acts with every load goes on as all of them do.
+        for (n, force) in problem.body_force.iter_mut().enumerate() {
+            let images = of_load(&self.images, n);
+            let turned = images.iter().map(|image| image.vector(*force));
+            let sum = turned.fold([0.0; 3], |sum, f| std::array::from_fn(|c| sum[c] + f[c]));
+            *force = sum.map(|f| f / images.len() as f64);
+        }
         problem.springs = mean(&problem.springs, &|image, k| self.turn(image).back().along_axes(k))?;
         let mut fixed = try_vec([false; 3], nodes)?;
         for (own, (node, image)) in problem.fixed.as_chunks::<3>().0.iter().zip(&self.nodes) {

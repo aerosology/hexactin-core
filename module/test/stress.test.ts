@@ -1,7 +1,7 @@
 /** The job `evaluate` with the stress of each load, from message to WebAssembly and back. */
 import { readFileSync } from 'node:fs';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { shownFrom, type GridSpec, type JobKind, type JobResult, type JobSpec, type OpenFileResult } from '../../interface/protocol';
+import { shownFrom, type FaceCondition, type GridSpec, type JobKind, type JobResult, type JobSpec, type OpenFileResult } from '../../interface/protocol';
 import * as api from '../src/wasm/single/topo_wasm';
 import { bracketPart } from './support/bracket';
 import { startEngine } from './support/start-engine';
@@ -122,6 +122,28 @@ it('is the same for half of a part that keeps one load and reverses the other', 
     expect(u.displacement).toHaveLength(v.displacement.length);
     expect(u.displacement.every((x, i) => Math.abs(x - (v.displacement[i] ?? NaN)) < 1e-3 * most)).toBe(true);
   }
+});
+
+it('gives a load a body force of its own', async () => {
+  const { part, grid } = await open(true);
+  const { parameters: { penalty, epsilon, filterRadius }, conditions, ...rest } = bracketPart(part, grid, CELL, 1, true);
+  const weights: FaceCondition[] = [{ type: 'body-force', force: [0, 0, -0.01] }, { type: 'body-force', force: [0, 0.02, 0] }];
+  const both = {
+    ...rest, kind: 'analyze-part', conditions: [...conditions, ...weights], loads: [[1, 2], [3]], parameters: { penalty, epsilon, filterRadius }, mirrorEach: true,
+  } as const;
+  // Named in no load, the second one acts with the force as well, which goes on otherwise.
+  const symmetric = async (loads: number[][]) => (await run({ kind: 'find-symmetry', surface: part.surface, conditions: both.conditions, loads })).found;
+  expect(await symmetric(both.loads.map((load) => [...load]))).toEqual([{ symmetry: 'y', loaded: false, each: true }]);
+  expect(await symmetric([[1, 2]])).toEqual([{ symmetry: 'y', loaded: false }]);
+  const evaluated = async (change: { conditions?: FaceCondition[]; loads?: number[][] }) => {
+    const { zones } = await run<'analyze-part'>({ ...both, ...change });
+    return (await run({ kind: 'evaluate', design: new Float64Array(zones.length).fill(0.7), beta: 4 })).loads.map((load) => load.compliance);
+  };
+  const [first = NaN, second = NaN] = await evaluated({});
+  const [own = NaN] = await evaluated({ conditions: [...conditions, ...weights.slice(0, 1)], loads: [[1]] });
+  expect(first / own).toBeCloseTo(1, 5);
+  expect(second).toBeGreaterThan(0);
+  expect(first / second).not.toBeCloseTo(1, 1);
 });
 
 it('says so where the finished part does not carry the load, and refuses a force of uncertain direction', async () => {

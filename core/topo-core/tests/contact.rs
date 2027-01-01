@@ -211,7 +211,7 @@ fn threads_change_nothing() {
 fn a_finished_part_lies_where_its_weight_pulls_it() {
     for (weight, expected) in [(-1.0, (PIECES, 0)), (1.0, (0, PIECES))] {
         let mut problem = block(&GRID, [0.0; 3], |_| false);
-        problem.body_force = [0.0, 0.0, weight];
+        problem.body_force = vec![[0.0, 0.0, weight]];
         let mut job = Optimization::on_grid(&GRID, problem, EVEN, None).unwrap();
         let (pool, cancel) = (NativePool::new(4).unwrap(), CancelWord::new());
         let (pool, cancel, id) = (&pool, &cancel, 1);

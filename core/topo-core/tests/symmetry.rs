@@ -203,7 +203,7 @@ fn half_of_a_part_with_weight_agrees_with_the_whole() {
                 },
             ],
         );
-        problem.body_force = force;
+        problem.body_force = vec![force];
         problem.weightless = vec![2, 86];
         let turned = Turn::mirror(1).loads(&grid, &problem);
         assert_eq!(turned, Some(if reversed { Loads::Reversed } else { Loads::Kept }));

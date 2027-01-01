@@ -4,7 +4,7 @@
 //! The goal is √(E² + (κ s)²) for the mean E and the standard deviation s of the compliance, after A. P. Torii (Computer
 //! Methods in Applied Mechanics and Engineering 352, 2019), as in the Python version.
 
-use super::weight::Weight;
+use super::weight::{self, Acting, Weight};
 use crate::discretization::Discretization;
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::math::exp;
@@ -116,8 +116,8 @@ impl Directions {
         })
     }
 
-    pub fn set_weight(&mut self, acting: &[f64]) {
-        let fixed = self.beside_weight.iter().zip(acting);
+    pub fn set_weight(&mut self, acting: Acting<'_>) {
+        let fixed = self.beside_weight.iter().zip(weight::forces(acting));
         self.loads
             .iter_mut()
             .zip(fixed)
@@ -164,7 +164,7 @@ impl Directions {
             sum_of(cx.pool, &self.displacements, slopes, &mut mixed);
             on.add_energy(cx, -1.0, displacement(i), &mixed, change)?;
             if let (0, Some((weight, physical))) = (i, weight) {
-                weight.add_change(cx.pool, 2.0, physical, &mixed, change);
+                weight.add_change(cx.pool, 0, 2.0, physical, &mixed, change);
             }
         }
         Ok(goal)
