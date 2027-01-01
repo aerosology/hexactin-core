@@ -33,6 +33,7 @@ impl Optimization {
             let weight = weight.or(self.weight.as_ref().map(Weight::acting));
             let load = &weight::with(&self.load[size * n..][..size], weight)?;
             let displacement = &mut self.displacement[size * n..][..size];
+            self.on.set_load(n);
             self.on.set_contact(holds);
             self.on.set_density(cx, &self.physical)?;
             self.on.solve(cx, load, displacement)?;

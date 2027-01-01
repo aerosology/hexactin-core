@@ -495,14 +495,8 @@ impl Folded {
     /// The cells of the whole that are not computed, each with the one whose image it is and how that is turned.
     pub fn beyond(&self) -> impl Iterator<Item = (usize, usize, Turn)> {
         let all = self.cells.iter().enumerate();
-        all.map(|(cell, (own, image))| {
-            (
-                cell,
-                self.kept[*own as usize] as usize,
-                self.turn(*image),
-            )
-        })
-        .filter(|(cell, own, _)| cell != own)
+        all.map(|(cell, (own, image))| (cell, self.kept[*own as usize] as usize, self.turn(*image)))
+            .filter(|(cell, own, _)| cell != own)
     }
 
     /// The computed node that stands for this one of the whole.
