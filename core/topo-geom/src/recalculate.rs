@@ -2,8 +2,9 @@
 //! far the values still depend on them.
 
 mod bolted;
+mod conditions;
 
-use crate::fitted::{Fitted, closely_fitted, is_nearly_mirrored};
+use crate::fitted::{FEW, Fitted, closely_fitted, is_nearly_mirrored};
 use crate::memory::room_for;
 use crate::place::tree::Tree;
 use crate::place::zone::closest;
@@ -12,6 +13,8 @@ use crate::scan::bad;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use crate::{Format, Part, Surface, Volume, surface};
 use bolted::Bolted;
+pub use conditions::by_load;
+use conditions::{On, faces_of, is_force, is_mirrored, reaches};
 use std::cell::Cell;
 use topo_core::discretization::{Grid, Mesh};
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
@@ -36,6 +39,8 @@ const MOST_CELLS: f64 = 6e5;
 const ON_FACE: f64 = 1e-4;
 /// The cosine of the angle between a triangle and the face of the part it lies on.
 const ALONG: f64 = 0.9;
+/// Share of the points at which a mesh may be farther from the result where one mesh is enough
+const FEW_ONCE: f64 = 1e-2;
 /// Everything is solid.
 const LEVEL: f64 = 0.5;
 
@@ -72,8 +77,8 @@ pub struct Recalculated {
 enum Stage {
     /// Makes the mesh for the size with this number.
     Fit(usize),
-    /// With the number of its size
-    Place(usize, Box<Fitted>),
+    /// With the number of its size, for the load with this number
+    Place(usize, Box<Fitted>, usize),
     Solve(Box<Placed>),
     Done,
 }
@@ -81,6 +86,7 @@ enum Stage {
 struct Placed {
     /// Of its size
     number: usize,
+    load: usize,
     fitted: Fitted,
     /// If a share of the mesh is enough
     folded: Option<Folded>,
@@ -88,6 +94,17 @@ struct Placed {
     acts: Acts,
     /// Which conditions act on the result.
     acting: Vec<bool>,
+}
+
+/// What acts at the same time
+struct LoadCase {
+    conditions: Vec<FaceCondition>,
+    /// Of each among all conditions
+    numbers: Vec<usize>,
+    /// One per condition; empty for all but bolts
+    holes: Vec<Vec<Bolted>>,
+    /// Normal to x, y and z
+    mirrors: [Option<Mirror>; 3],
 }
 
 /// A plane normal to an axis that the part, its conditions and the result share
@@ -98,24 +115,13 @@ struct Mirror {
     images: Vec<usize>,
 }
 
-/// The conditions on the triangles of a mesh.
-struct On {
-    conditions: Vec<FaceCondition>,
-    /// Of all conditions
-    triangles: Vec<Vec<u32>>,
-    /// Which of all act on the result: the others are not among the conditions.
-    acting: Vec<bool>,
-}
-
 pub struct Recalculation {
     result: Part,
-    conditions: Vec<FaceCondition>,
-    /// One per condition; empty for all but bolts
-    holes: Vec<Vec<Bolted>>,
+    loads: Vec<LoadCase>,
+    /// At the nodes of the mesh in work, the highest of the loads so far
+    highest: Vec<f64>,
     /// For each triangle of the result the one of the part it lies on.
     of_part: Vec<Option<u32>>,
-    /// Normal to x, y and z
-    mirrors: [Option<Mirror>; 3],
     material: Material,
     size: f64,
     grid: Grid,
@@ -123,6 +129,8 @@ pub struct Recalculation {
     copies: usize,
     /// Number of the first size to try for the mesh in work.
     first: usize,
+    /// Without a second mesh to compare with
+    once: bool,
     stage: Stage,
     done: Option<Recalculated>,
 }
@@ -167,31 +175,6 @@ fn found_on(result: &Surface, part: &Surface, cx: &Context<'_>) -> Result<Vec<Op
     Ok(all)
 }
 
-/// The faces of anything but a zone.
-fn faces_of(condition: &mut FaceCondition) -> Option<&mut Vec<u32>> {
-    match condition {
-        FaceCondition::Fixed { triangles, .. }
-        | FaceCondition::Force { triangles, .. }
-        | FaceCondition::ForceAt { triangles, .. }
-        | FaceCondition::Output { triangles, .. }
-        | FaceCondition::Spring { triangles, .. }
-        | FaceCondition::Bolt { triangles, .. } => Some(triangles),
-        FaceCondition::Zone { .. }
-        | FaceCondition::ZoneIn { .. }
-        | FaceCondition::ZoneInside { .. }
-        | FaceCondition::BodyForce { .. } => None,
-        FaceCondition::Within { condition, .. } => faces_of(condition),
-    }
-}
-
-fn is_force(condition: &FaceCondition) -> bool {
-    match condition {
-        FaceCondition::Force { .. } | FaceCondition::ForceAt { .. } => true,
-        FaceCondition::Within { condition, .. } => is_force(condition),
-        _ => false,
-    }
-}
-
 fn too_many_cells() -> JobError {
     JobError::BadInput("the surface of the result needs more cells than fit here".into())
 }
@@ -225,36 +208,6 @@ impl Solved for Whole<'_> {
     }
 }
 
-/// Whether each condition has the same sides of cells on the computed half as its image has beyond.
-fn is_mirrored(volume: &Volume, surface: &Surface, on: &On, images: &[usize], half: &Folded) -> bool {
-    // For each condition those on the computed half and those beyond, each side by its computed nodes
-    let sides = on.triangles.iter().map(|triangles| {
-        let mut both = [vec![], vec![]];
-        for on_side in triangles.chunk_by(|a, b| {
-            let side = |t: &u32| volume.side_of_triangle[*t as usize];
-            side(a) == side(b)
-        }) {
-            let points = on_side.iter().flat_map(|t| surface.triangles[*t as usize]);
-            let mut nodes: Vec<u32> = points
-                .map(|p| half.computed_node(volume.node_of_point[p as usize]))
-                .collect();
-            nodes.sort_unstable();
-            nodes.dedup();
-            let cell = volume.cell_of_triangle[on_side[0] as usize];
-            both[usize::from(!half.computed_cell(cell as usize).1)].push(nodes);
-        }
-        for sides in &mut both {
-            sides.sort_unstable();
-        }
-        both
-    });
-    let sides: Vec<_> = sides.collect();
-    sides
-        .iter()
-        .zip(images)
-        .all(|([own, _], image)| *own == sides[*image][1])
-}
-
 /// The stress at the points of another surface along the same result.
 fn read_off(from: &Surface, stress: &[f64], points: &[Vec3], cx: &Context<'_>) -> Result<Vec<f64>, JobError> {
     let tree = Tree::new(from.triangles.len(), &|t| corners(from, t as usize), cx)?;
@@ -281,10 +234,25 @@ impl Recalculation {
     /// `result` is closed and has been cut with `part`, whose triangles the conditions refer to. Zones do not count: the
     /// result has its shape. `size` is that of the cells to begin with, and `grid` that of the density.
     pub fn new(
-        mut result: Surface,
+        result: Surface,
         part: &Surface,
         material: Material,
         conditions: Vec<FaceCondition>,
+        size: f64,
+        grid: Grid,
+        cx: &Context<'_>,
+    ) -> Result<Self, JobError> {
+        let all = conditions.into_iter().enumerate().collect();
+        Self::of_loads(result, part, material, vec![all], size, grid, cx)
+    }
+
+    /// The same for loads that act one after the other, each with all of its conditions and their numbers, as from [`by_load`]. The stress
+    /// is the highest of them, and the rest is that of the last one.
+    pub fn of_loads(
+        mut result: Surface,
+        part: &Surface,
+        material: Material,
+        loads: Vec<Vec<(usize, FaceCondition)>>,
         size: f64,
         grid: Grid,
         cx: &Context<'_>,
@@ -300,20 +268,48 @@ impl Recalculation {
         }
         let (report, links) = surface::examine(&mut result, 0, None, cx)?;
         let of_part = found_on(&result, part, cx)?;
-        let mut holes = vec![];
-        for condition in &conditions {
-            holes.push(Bolted::find(part, &result, &of_part, condition, cx)?);
-        }
         let (min, max) = bounds(&part.points);
-        let mut mirrors = [None, None, None];
-        for (d, loads) in mirrored_loads(part, &conditions, cx)?.into_iter().enumerate() {
-            let at = 0.5 * (min[d] + max[d]);
-            if let Some((loads, images)) = loads
-                && is_nearly_mirrored(&result, d, at, size, cx)?
-            {
-                mirrors[d] = Some(Mirror { at, loads, images });
+        let at = |d: usize| 0.5 * (min[d] + max[d]);
+        let mut is_mirrored = [None; 3];
+        let mut cases = vec![];
+        for load in loads {
+            let (numbers, conditions): (Vec<usize>, Vec<FaceCondition>) = load.into_iter().unzip();
+            let mut holes = vec![];
+            for condition in &conditions {
+                holes.push(Bolted::find(part, &result, &of_part, condition, cx)?);
+            }
+            let mut mirrors = [None, None, None];
+            for (d, loads) in mirrored_loads(part, &conditions, cx)?.into_iter().enumerate() {
+                let Some((loads, images)) = loads else {
+                    continue;
+                };
+                let known = match is_mirrored[d] {
+                    Some(known) => known,
+                    None => is_nearly_mirrored(&result, d, at(d), size, cx)?,
+                };
+                is_mirrored[d] = Some(known);
+                mirrors[d] = known.then(|| Mirror {
+                    at: at(d),
+                    loads,
+                    images,
+                });
+            }
+            cases.push(LoadCase {
+                conditions,
+                numbers,
+                holes,
+                mirrors,
+            });
+        }
+        // All loads share a mesh.
+        for d in 0..3 {
+            if cases.iter().any(|case| case.mirrors[d].is_none()) {
+                cases.iter_mut().for_each(|case| case.mirrors[d] = None);
             }
         }
+        let Some(first) = cases.first() else {
+            return bad("there is no load");
+        };
         Ok(Self {
             result: Part {
                 format: Format::Stl,
@@ -324,29 +320,41 @@ impl Recalculation {
                 links,
                 cad_faces: None,
             },
-            conditions,
-            holes,
             of_part,
-            copies: 1 << mirrors.iter().flatten().count(),
-            mirrors,
+            copies: 1 << first.mirrors.iter().flatten().count(),
+            loads: cases,
+            highest: vec![],
             material,
             size,
             grid,
             first: 0,
+            once: false,
             stage: Stage::Fit(0),
             done: None,
         })
     }
 
+    /// Ends after the first mesh: enough where the next shape is found from the values.
+    pub fn once(mut self) -> Self {
+        self.once = true;
+        self
+    }
+
     pub fn fraction(&self) -> f64 {
-        let (start, part) = if self.done.is_none() { (0.0, 0.3) } else { (0.3, 0.7) };
+        let (start, part) = match (self.once, self.done.is_none()) {
+            (true, _) => (0.0, 1.0),
+            (false, true) => (0.0, 0.3),
+            (false, false) => (0.3, 0.7),
+        };
         let more = |share: f64| start + share * part;
         let tried = |number: usize| more(0.3 * (number - self.first) as f64 / TRIES as f64);
+        let solved = |load: usize| 0.4 + 0.6 * load as f64 / self.loads.len() as f64;
         match &self.stage {
             Stage::Fit(number) => tried(*number),
             // The next size may follow.
-            Stage::Place(number, _) => tried(number + 1),
-            Stage::Solve(..) => more(0.4),
+            Stage::Place(number, _, 0) => tried(number + 1),
+            Stage::Place(.., load) => more(solved(*load)),
+            Stage::Solve(placed) => more(solved(placed.load)),
             Stage::Done => 1.0,
         }
     }
@@ -385,11 +393,11 @@ impl Recalculation {
         }
     }
 
-    fn conditions_on(&self, fitted: &Fitted) -> Result<On, JobError> {
+    fn conditions_on(&self, fitted: &Fitted, load: usize) -> Result<On, JobError> {
         let mut conditions = vec![];
         let mut acting = vec![];
         let mut all = vec![];
-        for (n, condition) in self.conditions.iter().enumerate() {
+        for (n, condition) in self.loads[load].conditions.iter().enumerate() {
             let mut own = condition.clone();
             let acts = matches!(own, FaceCondition::BodyForce { .. })
                 || faces_of(&mut own).is_some_and(|triangles| {
@@ -399,14 +407,14 @@ impl Recalculation {
                     let lies_on = (0u32..).zip(&fitted.lies_on);
                     triangles.extend(lies_on.filter(|(_, t)| on(t)).map(|(own, _)| own));
                     !triangles.is_empty()
-                });
+                }) && reaches(&fitted.part.surface, &own);
             all.push(faces_of(&mut own).cloned().unwrap_or_default());
             if acts {
                 conditions.push(own);
             } else if is_force(condition) {
                 return bad(format!(
                     "the result has nothing left of the faces that condition {} pulls at",
-                    n + 1
+                    self.loads[load].numbers[n] + 1
                 ));
             }
             acting.push(acts);
@@ -421,9 +429,16 @@ impl Recalculation {
     /// The surface of the mesh with the holes of all bolts exactly as they are: the mesh itself follows them only nearly,
     /// too little for what a bolt asks of its hole. Moving its nodes as well would turn cells inside out. Refuses a mesh
     /// that lacks a hole or a seat even so.
-    fn with_holes(&self, fitted: &Fitted, on: &On, number: usize, cx: &Context<'_>) -> Result<Surface, JobError> {
+    fn with_holes(
+        &self,
+        fitted: &Fitted,
+        on: &On,
+        load: usize,
+        number: usize,
+        cx: &Context<'_>,
+    ) -> Result<Surface, JobError> {
         let mut surface = fitted.part.surface.clone();
-        let holes = self.holes.iter().zip(&on.acting).filter(|(_, acts)| **acts);
+        let holes = self.loads[load].holes.iter().zip(&on.acting).filter(|(_, acts)| **acts);
         let bolts = || on.conditions.iter().zip(holes.clone().map(|(holes, _)| holes));
         for hole in bolts().flat_map(|(_, holes)| holes) {
             hole.draw(&mut surface, &fitted.lies_on, self.size_of(number));
@@ -436,12 +451,13 @@ impl Recalculation {
 
     /// The share of the mesh that is enough, if any. Where the mesh could not end at a plane, or the conditions have other
     /// sides beyond it, as at the rough end of a face or where one side of the result has lost its support, the plane does not count.
-    fn folded(&self, fitted: &Fitted, on: &On, cx: &Context<'_>) -> Result<Option<Folded>, JobError> {
+    fn folded(&self, fitted: &Fitted, on: &On, load: usize, cx: &Context<'_>) -> Result<Option<Folded>, JobError> {
         let Some(volume) = &fitted.part.volume else {
             return Ok(None);
         };
+        let conditions = &self.loads[load].conditions;
         let mut shared: Vec<(Image, Folded)> = vec![];
-        for (d, mirror) in self.mirrors.iter().enumerate() {
+        for (d, mirror) in self.loads[load].mirrors.iter().enumerate() {
             let Some(mirror) = mirror else {
                 continue;
             };
@@ -451,7 +467,8 @@ impl Recalculation {
             };
             match Folded::new(&volume.mesh, &[image], cx) {
                 Ok(half)
-                    if half.copies() > 1 && is_mirrored(volume, &fitted.part.surface, on, &mirror.images, &half) =>
+                    if half.copies() > 1
+                        && is_mirrored(volume, &fitted.part.surface, conditions, on, &mirror.images, &half) =>
                 {
                     shared.push((image, half));
                 }
@@ -473,7 +490,7 @@ impl Recalculation {
         mut folded: Option<Folded>,
         surface: &Surface,
         on: On,
-        number: usize,
+        [number, load]: [usize; 2],
         cx: &Context<'_>,
     ) -> Result<Placed, JobError> {
         let Some(volume) = &fitted.part.volume else {
@@ -525,6 +542,7 @@ impl Recalculation {
         job.set_max_iterations(0);
         Ok(Placed {
             number,
+            load,
             job,
             fitted,
             folded,
@@ -534,9 +552,10 @@ impl Recalculation {
     }
 
     /// Reads everything off once the job is done.
-    fn read(&mut self, placed: Placed, cx: &Context<'_>) -> Result<(), JobError> {
+    fn read(&mut self, placed: Placed, cx: &Context<'_>) -> Result<Option<Stage>, JobError> {
         let Placed {
             number,
+            load,
             fitted,
             folded,
             mut job,
@@ -556,14 +575,6 @@ impl Recalculation {
             effect.unwrap_or(Effect::None)
         });
         let effects = effects.collect();
-        let Part {
-            surface,
-            volume: Some(volume),
-            ..
-        } = fitted.part
-        else {
-            return bad("the mesh is missing");
-        };
         let Solid {
             mut stress,
             mut displacement,
@@ -575,11 +586,28 @@ impl Recalculation {
             displacement = folded.unfold(displacement.as_chunks::<3>().0, 0)?.into_flattened();
             self.copies = folded.copies();
         }
+        drop(job); // the arrays below may be as large
+        let highest = std::mem::take(&mut self.highest);
+        stress
+            .iter_mut()
+            .zip(highest)
+            .for_each(|(own, before)| *own = own.max(before));
+        if load + 1 < self.loads.len() {
+            self.highest = stress;
+            return Ok(Some(Stage::Place(number, Box::new(fitted), load + 1)));
+        }
+        let Part {
+            surface,
+            volume: Some(volume),
+            ..
+        } = fitted.part
+        else {
+            return bad("the mesh is missing");
+        };
         let (stress_at_nodes, moved_at_nodes) = (stress, displacement);
         let moved = moved_at_nodes.as_chunks::<3>().0;
         let nodes = volume.node_of_point.iter().map(|n| *n as usize);
         let stress = nodes.clone().map(|n| stress_at_nodes[n]).collect();
-        drop(job); // the arrays below may be as large
         let at_larger = match &self.done {
             Some(before) => Some(read_off(&before.surface, &before.stress, &surface.points, cx)?),
             None => None,
@@ -608,7 +636,7 @@ impl Recalculation {
             },
             larger,
         });
-        Ok(())
+        Ok(None)
     }
 
     /// Tries one size of cells, or solves on a mesh.
@@ -616,13 +644,13 @@ impl Recalculation {
         Ok(match std::mem::replace(&mut self.stage, Stage::Done) {
             Stage::Fit(number) => {
                 let size = self.size_of(number);
-                let planes = self.mirrors.each_ref().map(|m| Some(m.as_ref()?.at));
+                let planes = self.loads[0].mirrors.each_ref().map(|m| Some(m.as_ref()?.at));
                 let too_many = self.has_too_many(number, self.copies);
                 let refused = if too_many {
                     too_many_cells()
                 } else {
-                    match closely_fitted(&self.result, size, planes, cx) {
-                        Ok(fitted) if self.is_new(&fitted) => return Ok(Stage::Place(number, Box::new(fitted))),
+                    match closely_fitted(&self.result, size, planes, if self.once { FEW_ONCE } else { FEW }, cx) {
+                        Ok(fitted) if self.is_new(&fitted) => return Ok(Stage::Place(number, Box::new(fitted), 0)),
                         Ok(_) => JobError::BadInput("the mesh is as before".into()),
                         Err(refused @ JobError::BadInput(_)) => refused,
                         Err(other) => return Err(other),
@@ -630,16 +658,26 @@ impl Recalculation {
                 };
                 self.after(number, refused, !too_many)?
             }
-            Stage::Place(number, fitted) => {
-                let on = self.conditions_on(&fitted)?;
-                match self.with_holes(&fitted, &on, number, cx) {
+            Stage::Place(number, fitted, load) => {
+                if load == 0 {
+                    self.highest.clear();
+                }
+                let on = self.conditions_on(&fitted, load)?;
+                match self.with_holes(&fitted, &on, load, number, cx) {
                     Ok(surface) => {
-                        let folded = self.folded(&fitted, &on, cx)?;
+                        let folded = self.folded(&fitted, &on, load, cx)?;
                         // Where the mesh lacks a plane, more of it is computed than was counted on.
                         if self.has_too_many(number, folded.as_ref().map_or(1, Folded::copies)) {
                             self.after(number, too_many_cells(), false)?
                         } else {
-                            Stage::Solve(Box::new(self.place(*fitted, folded, &surface, on, number, cx)?))
+                            Stage::Solve(Box::new(self.place(
+                                *fitted,
+                                folded,
+                                &surface,
+                                on,
+                                [number, load],
+                                cx,
+                            )?))
                         }
                     }
                     Err(refused @ JobError::BadInput(_)) => self.after(number, refused, true)?,
@@ -651,8 +689,10 @@ impl Recalculation {
                     Stage::Solve(placed)
                 } else {
                     let number = placed.number;
-                    self.read(*placed, cx)?;
-                    if self.done.as_ref().is_some_and(|d| d.larger.is_none()) {
+                    if let Some(next) = self.read(*placed, cx)? {
+                        return Ok(next);
+                    }
+                    if !self.once && self.done.as_ref().is_some_and(|d| d.larger.is_none()) {
                         self.first = number + APART;
                         Stage::Fit(self.first)
                     } else {
