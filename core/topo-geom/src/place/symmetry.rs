@@ -206,7 +206,7 @@ fn halved(chosen: &[Turn], images: &[[Option<Kind>; 3]]) -> Symmetry {
     let reversed = images
         .iter()
         .map(|image| image.map(|loads| loads == Some(Kind::Reversed)));
-    Symmetry::new(chosen, images[0].map(|loads| loads.is_some())).with_reversed_by_load(reversed.collect())
+    Symmetry::new(chosen, images[0].map(|loads| loads.is_some())).with_reversed(reversed.collect())
 }
 
 /// Like [`symmetries`] for a box of cubes. A mirror plane has to lie between two of its cells.

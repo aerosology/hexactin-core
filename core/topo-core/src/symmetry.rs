@@ -269,13 +269,8 @@ impl Symmetry {
         }
     }
 
-    /// The halved axes whose mirroring [reverses](Loads::Reversed) the loads
-    pub fn with_reversed(self, reversed: [bool; 3]) -> Self {
-        self.with_reversed_by_load(vec![reversed])
-    }
-
-    /// [`Symmetry::with_reversed`] where that differs between the loads, one after another
-    pub fn with_reversed_by_load(self, reversed: Vec<[bool; 3]>) -> Self {
+    /// The halved axes whose mirroring [reverses](Loads::Reversed) the loads: one entry for all of them or one for each
+    pub fn with_reversed(self, reversed: Vec<[bool; 3]>) -> Self {
         Self { reversed, ..self }
     }
 

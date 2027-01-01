@@ -106,12 +106,15 @@ enum On {
     Mesh,
 }
 
+/// What values at the computed nodes are at all nodes under a load
+type Unfold = Box<dyn Fn(&[f64], usize) -> Vec<f64>>;
+
 /// A job for the share that the mirrorings along `axes` leave, and how to get from it to the whole and back.
 struct Share {
     job: Optimization,
     /// For each cell of the whole part
     cells: Vec<usize>,
-    unfold: Box<dyn Fn(&[f64], usize) -> Vec<f64>>,
+    unfold: Unfold,
 }
 
 /// What the mirroring along an axis makes of each load
@@ -165,7 +168,7 @@ fn share(part: &Part, on: On, axes: &[usize], parameters: Parameters) -> Share {
         }
         reversed
     };
-    let symmetry = Symmetry::new(&turns, halved).with_reversed_by_load((0..loads).map(reversed).collect());
+    let symmetry = Symmetry::new(&turns, halved).with_reversed((0..loads).map(reversed).collect());
     let job = Optimization::on_symmetric_grid(&grid, inside, problem, &symmetry, parameters, None).unwrap();
     let half: [usize; 3] = std::array::from_fn(|d| grid.cells[d] >> usize::from(halved[d]));
     let cells = (0..grid.cell_count()).map(|cell| {

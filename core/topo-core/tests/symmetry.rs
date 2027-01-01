@@ -104,7 +104,7 @@ fn compare(
 ) {
     let chosen: Vec<Turn> = axes.iter().map(|axis| Turn::mirror(*axis)).collect();
     let run = |halved: [bool; 3], chosen: &[Turn], threads| {
-        let symmetry = Symmetry::new(chosen, halved).with_reversed(reversed);
+        let symmetry = Symmetry::new(chosen, halved).with_reversed(vec![reversed]);
         let (inside, problem) = (inside.cloned(), problem.clone());
         let job = Optimization::on_symmetric_grid(grid, inside, problem, &symmetry, parameters, None).unwrap();
         outcome(job, grid, &symmetry, threads)
