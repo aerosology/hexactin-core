@@ -7,10 +7,10 @@
 //! the box.
 
 use super::coarsen::Coarsening;
-use super::elasticity::stored_row;
-use super::layout::{Lanes, Layout};
+use super::layout::{EIGHT, Lanes, Layout, NOWHERE};
 use super::plane::Plane;
-use crate::job::{Context, JobError, try_vec};
+use crate::discretization::{number, place};
+use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::pool::{Parts, Pool};
 use crate::vector::{change, chebyshev, convert, dot, lanes, sum, to_single};
 use std::ops::{AddAssign, Div, Range};
@@ -38,8 +38,9 @@ fn eigenvalues(size: [f64; 3], radius: f64) -> [f64; 8] {
     })
 }
 
-/// The shares of the cells, with one row per row of cells.
+/// The shares of the cells.
 struct Weights<T> {
+    /// By [`Beam::own`](super::layout::Beam)
     values: Vec<T>,
     /// From the first to the last cell of each row that has a part, in whole eights.
     filled: Vec<Range<usize>>,
@@ -47,11 +48,12 @@ struct Weights<T> {
 
 impl<T: Copy + Default + PartialEq> Weights<T> {
     fn new(layout: &Layout, values: Vec<T>) -> Result<Self, JobError> {
-        let mut filled = try_vec(0..0, layout.cells[1] * layout.cells[2])?;
-        for (filled, row) in filled.iter_mut().zip(values.chunks_exact(stored_row(layout))) {
-            let has_part = |w: &T| *w != T::default();
-            if let (Some(first), Some(last)) = (row.iter().position(has_part), row.iter().rposition(has_part)) {
-                *filled = first / 8 * 8..(last / 8 + 1) * 8;
+        let [_, ny, nz] = layout.cells;
+        let mut filled = try_vec(0..0, ny * nz)?;
+        for (w, filled) in filled.iter_mut().enumerate() {
+            let has_part = |own: usize| values[own..][..EIGHT].iter().any(|w| *w != T::default());
+            for at in layout.beams(w % ny, w / ny, EIGHT).filter(|at| has_part(at.own)) {
+                *filled = hull(filled.clone(), at.i..at.i + EIGHT);
             }
         }
         Ok(Self { values, filled })
@@ -106,16 +108,16 @@ fn apply_to_planes<L: Lanes>(
     y: &Parts<'_, L::Real>,
     own: Range<usize>,
 ) {
-    let [_, ny, nz] = layout.cells;
-    let row = stored_row(layout);
+    let [nx, ny, nz] = layout.cells;
+    let row = nx.next_multiple_of(EIGHT);
     let n = row / L::N;
     let along_y = ny > nz;
     let (across, planes) = if along_y { (nz, ny) } else { (ny, nz) };
-    let start = |a: usize, plane: usize| {
+    let place = |a: usize, plane: usize, i: usize| {
         if along_y {
-            layout.node(0, plane, a)
+            layout.node(i * L::N, plane, a)
         } else {
-            layout.node(0, a, plane)
+            layout.node(i * L::N, a, plane)
         }
     };
     let cells = |a: usize, plane: usize| if along_y { plane + ny * a } else { a + ny * plane };
@@ -145,11 +147,11 @@ fn apply_to_planes<L: Lanes>(
     let (mut below, mut above) = before.split_at_mut(n * across);
     let take = |plane: usize, to: &mut [[L; 4]]| {
         for (a, to) in to.chunks_exact_mut(n).enumerate() {
-            let rows = [start(a, plane), start(a + 1, plane)];
             let part = around(a, plane);
             for (i, to) in part.clone().zip(&mut to[part]) {
-                let [[s0, d0], [s1, d1]] = rows.map(|row| {
-                    let at = row + i * L::N;
+                // Cells without a place read something at random, and have no weight.
+                let [[s0, d0], [s1, d1]] = [a, a + 1].map(|a| {
+                    let at = place(a, plane, i);
                     let (first, second) = (L::load(&x[at..]), L::load(&x[at + 1..]));
                     [first + second, first - second]
                 });
@@ -172,16 +174,17 @@ fn apply_to_planes<L: Lanes>(
                 let next = around(a, plane + 1);
                 starting[a * n + next.start..a * n + next.end].fill([zero; 4]);
                 let part = filled(a, plane);
-                let weights = &weights.values[cells(a, plane) * row..][..row];
-                let weights = weights[part.start * L::N..part.end * L::N].chunks_exact(L::N);
-                let part = a * n + part.start..a * n + part.end;
-                let from = below[part.clone()].iter().zip(&above[part.clone()]);
-                let to = ending[part.clone()].iter_mut().zip(&mut starting[part]);
-                for ((weight, (below, above)), (ending, starting)) in weights.zip(from).zip(to) {
-                    let weight = L::load(weight);
+                let (j, k) = if along_y { (plane, a) } else { (a, plane) };
+                let (below, above) = (&below[a * n..][..n], &above[a * n..][..n]);
+                let (ending, starting) = (&mut ending[a * n..][..n], &mut starting[a * n..][..n]);
+                for at in layout.beams_in(j, k, part.start * L::N..part.end * L::N, L::N) {
+                    let weight = L::load(&weights.values[at.own..]);
                     if weight.total() == 0.0 {
                         continue;
                     }
+                    let i = at.i / L::N;
+                    let (below, above) = (&below[i], &above[i]);
+                    let (ending, starting) = (&mut ending[i], &mut starting[i]);
                     for q in 0..4 {
                         let sum = (below[q] + above[q]) * factors[q][0];
                         let difference = (below[q] - above[q]) * factors[q][1];
@@ -194,8 +197,10 @@ fn apply_to_planes<L: Lanes>(
         if own.contains(&plane) {
             let mut before = 0..0;
             for a in 0..=across {
-                // SAFETY: every item has its own planes, and the rows of nodes are more than `row` apart.
-                let to = unsafe { y.part(start(a, plane), row + 1) };
+                let (j, k) = if along_y { (plane, a) } else { (a, plane) };
+                let own = layout.node_row(j + (ny + 1) * k);
+                // SAFETY: every item has its own planes.
+                let to = unsafe { y.part(layout.first_place(j + (ny + 1) * k), EIGHT * own.len()) };
                 to.fill(L::Real::default());
                 let behind = if a < across { around(a, plane) } else { 0..0 };
                 let part = hull(before, behind.clone());
@@ -214,11 +219,20 @@ fn apply_to_planes<L: Lanes>(
                 for ([s, d], left) in sums.iter().zip(left[1..].chunks_exact_mut(L::N)) {
                     (*s - *d).store(left);
                 }
-                let to = &mut to[part.start * L::N..=part.end * L::N];
-                for (i, [s, d]) in sums.iter().enumerate() {
-                    (*s + *d + L::load(&left[i * L::N..])).store(&mut to[i * L::N..][..L::N]);
+                let first = layout.first_place(j + (ny + 1) * k);
+                // The value of the last node comes from the cells before it alone.
+                for i in part.start..=part.end {
+                    let at = place(a, plane, i);
+                    if at == NOWHERE || part.is_empty() {
+                        continue;
+                    }
+                    let n = i - part.start;
+                    let to = &mut to[at - first..][..L::N];
+                    match sums.get(n) {
+                        Some([s, d]) => (*s + *d + L::load(&left[n * L::N..])).store(to),
+                        None => to[0] = left[n * L::N],
+                    }
                 }
-                to[sums.len() * L::N] = left[sums.len() * L::N];
                 sums.fill([zero; 2]);
                 std::mem::swap(&mut give, &mut next);
                 before = behind;
@@ -248,11 +262,10 @@ where
     let mut inverse = try_vec(T::default(), layout.len)?;
     for k in 0..layout.cells[2] {
         for j in 0..layout.cells[1] {
-            let row = (j + layout.cells[1] * k) * stored_row(layout);
-            for start in layout.around(j, k) {
-                for i in 0..layout.cells[0] {
-                    inverse[start + i] += share(row + i);
-                    inverse[start + i + 1] += share(row + i);
+            for at in layout.beams(j, k, 1) {
+                for start in at.around {
+                    inverse[start] += share(at.own);
+                    inverse[start + 1] += share(at.own);
                 }
             }
         }
@@ -277,11 +290,12 @@ impl Level {
     fn new(layout: Layout, eigen: [f64; 8], weights: Vec<f32>) -> Result<Self, JobError> {
         let diagonal = eigen.iter().sum::<f64>();
         let inverse = inverse_diagonal(&layout, |cell| (diagonal * f64::from(weights[cell])) as f32)?;
-        let vector = || try_vec(0.0, layout.len);
+        let len = layout.len;
+        let vector = || try_vec(0.0, len);
         Ok(Self {
-            layout,
             eigen,
             weights: Weights::new(&layout, weights)?,
+            layout,
             inverse,
             x: vector()?,
             b: vector()?,
@@ -349,6 +363,12 @@ fn cycle(pool: &Pool, levels: &mut [Level], steps: &[Coarsening], b: &[f32]) {
     level.smooth(pool, b, false, false);
 }
 
+/// Of a cell with its number in the grid
+fn weight(layout: &Layout, weights: &[f64], cell: usize) -> f64 {
+    let [i, j, k] = place(layout.cells, cell);
+    layout.beam(i, j, k).map_or(0.0, |at| weights[at.own])
+}
+
 /// The factors for a single layer of cells. They stay the same during a whole optimization.
 struct Direct {
     plane: Plane,
@@ -358,11 +378,9 @@ struct Direct {
 }
 
 impl Direct {
-    fn new(layout: Layout, weights: &[f64]) -> Option<Self> {
-        let nx = layout.cells[0];
-        let row = stored_row(&layout);
+    fn new(layout: &Layout, weights: &[f64]) -> Option<Self> {
         Some(Self {
-            plane: Plane::new(layout, 1, |cell| weights[cell / nx * row + cell % nx] > 0.0)?,
+            plane: Plane::new(layout, 1, |cell| weight(layout, weights, cell) > 0.0)?,
             factorized: false,
             b: try_vec(0.0, layout.len).ok()?,
             x: try_vec(0.0, layout.len).ok()?,
@@ -387,9 +405,8 @@ impl Direct {
                 full[4 * (corner & 3) + (other & 3)] += v[0];
             }
         }
-        let (nx, row) = (layout.cells[0], stored_row(layout));
         self.plane.factorize(cx, &|cell, matrix| {
-            let weight = weights[cell / nx * row + cell % nx];
+            let weight = weight(layout, weights, cell);
             matrix.iter_mut().zip(full).for_each(|(to, x)| *to = weight * x);
             true
         })
@@ -421,63 +438,58 @@ impl Filter {
     /// `part`: the share of each cell in the part; `None` for a full box.
     pub fn new(layout: Layout, size: [f64; 3], radius: f64, part: Option<&[f64]>) -> Result<Self, JobError> {
         let (mut levels, mut steps) = (vec![], vec![]);
-        let row = stored_row(&layout);
-        let mut weights = try_vec(0.0f64, row * layout.cells[1] * layout.cells[2])?;
-        for (w, to) in weights.chunks_exact_mut(row).enumerate() {
-            let to = &mut to[..layout.cells[0]];
-            match part {
-                Some(part) => to.copy_from_slice(&part[w * to.len()..][..to.len()]),
-                None => to.fill(1.0),
+        let [nx, ny, nz] = layout.cells;
+        let rows = |layout: &Layout| {
+            let [_, ny, nz] = layout.cells;
+            (0..ny * nz).map(move |w| (w % ny, w / ny))
+        };
+        let mut weights = try_vec(0.0f64, layout.cell_len)?;
+        assert!(part.is_none_or(|part| part.len() == nx * ny * nz));
+        for (j, k) in rows(&layout) {
+            for at in layout.beams(j, k, 1) {
+                weights[at.own] = part.map_or(1.0, |part| part[number(layout.cells, [at.i, j, k])]);
             }
         }
 
-        let (mut at, mut edge) = (layout, size);
+        let (mut at, mut edge) = (layout.clone(), size);
         let single = |w: f64| if w > 0.0 && w < SMALLEST { SMALLEST } else { w } as f32;
-        let mut shares: Vec<f32> = weights.iter().map(|w| single(*w)).collect();
+        let mut shares = try_collect(weights.iter().map(|w| single(*w)))?;
         // Coarser grids help as long as the filter reaches beyond a cell.
         let wide = |cells: [usize; 3], edge: [f64; 3]| (0..3).any(|d| cells[d] > 1 && radius > edge[d]);
         while wide(at.cells, edge) {
-            let Some((step, next)) = Coarsening::new(at, edge) else {
+            let Some((step, next)) = Coarsening::new(&at, edge)? else {
                 break;
             };
-            let mut coarse = try_vec(
-                0.0,
-                stored_row(&step.coarse) * step.coarse.cells[1] * step.coarse.cells[2],
-            )?;
+            let mut coarse = try_vec(0.0, step.coarse.cell_len)?;
             let part = step.halved.map(|h| if h { 0.5 } else { 1.0 }).iter().product::<f32>();
-            for k in 0..step.coarse.cells[2] {
-                for j in 0..step.coarse.cells[1] {
-                    for i in 0..step.coarse.cells[0] {
-                        let place = |l: &Layout, [i, j, k]: [usize; 3]| (j + l.cells[1] * k) * stored_row(l) + i;
-                        coarse[place(&step.coarse, [i, j, k])] = step
-                            .cells_in([i, j, k])
-                            .map(|(_, cell)| part * shares[place(&at, cell)])
-                            .sum();
-                    }
+            for (j, k) in rows(&step.coarse) {
+                for to in step.coarse.beams(j, k, 1) {
+                    let cells = step.cells_in([to.i, j, k]);
+                    let cells = cells.filter_map(|(_, [i, j, k])| at.beam(i, j, k));
+                    coarse[to.own] = cells.map(|from| part * shares[from.own]).sum();
                 }
             }
-            levels.push(Level::new(
-                at,
-                eigenvalues(edge, radius),
-                std::mem::replace(&mut shares, coarse),
-            )?);
+            let fine = std::mem::replace(&mut at, step.coarse.clone());
+            let shares = std::mem::replace(&mut shares, coarse);
+            levels.push(Level::new(fine, eigenvalues(edge, radius), shares)?);
             steps.push(step);
-            (at, edge) = (step.coarse, next);
+            edge = next;
         }
         if !levels.is_empty() {
             levels.push(Level::new(at, eigenvalues(edge, radius), shares)?);
         }
 
         let eigen = eigenvalues(size, radius);
-        let vector = || try_vec(0.0, layout.len);
+        let len = layout.len;
+        let vector = || try_vec(0.0, len);
         let diagonal = eigen.iter().sum::<f64>();
         let inverse = inverse_diagonal(&layout, |cell| diagonal * weights[cell])?;
-        let direct = Direct::new(layout, &weights);
+        let direct = Direct::new(&layout, &weights);
         Ok(Self {
-            layout,
             eigen,
             corner: size[0] * size[1] * size[2] / 8.0,
             weights: Weights::new(&layout, weights)?,
+            layout,
             cut: part.is_some(),
             inverse,
             levels,
@@ -492,8 +504,7 @@ impl Filter {
     }
 
     pub fn weight(&self, cell: usize) -> f64 {
-        let nx = self.layout.cells[0];
-        self.weights.values[cell / nx * stored_row(&self.layout) + cell % nx]
+        weight(&self.layout, &self.weights.values, cell)
     }
 
     /// The right-hand side T `cell`: every cell gives each corner an eighth of its volume in the part times its value.
@@ -504,18 +515,17 @@ impl Filter {
         self.b.fill(0.0);
         let b = Parts::new(&mut self.b);
         layout.cell_rows(pool, 5, &|j, k| {
-            let w = j + layout.cells[1] * k;
-            let (cell, weights) = (
-                &cell[w * nx..][..nx],
-                &self.weights.values[w * stored_row(layout)..][..nx],
-            );
-            for start in layout.around(j, k) {
-                // SAFETY: `cell_rows` gives this row to nobody else at the same time.
-                let b = unsafe { b.part(start, nx + 1) };
-                for (i, (cell, weight)) in cell.iter().zip(weights).enumerate() {
-                    let share = self.corner * weight * cell;
-                    b[i] += share;
-                    b[i + 1] += share;
+            let cell = &cell[(j + layout.cells[1] * k) * nx..][..nx];
+            for at in layout.beams(j, k, EIGHT) {
+                let weights = &self.weights.values[at.own..][..EIGHT];
+                for start in at.around {
+                    // SAFETY: `cell_rows` gives this row to nobody else at the same time.
+                    let b = unsafe { b.part(start, EIGHT + 1) };
+                    for (i, (cell, weight)) in cell[at.i..].iter().zip(weights).enumerate() {
+                        let share = self.corner * weight * cell;
+                        b[i] += share;
+                        b[i + 1] += share;
+                    }
                 }
             }
         });
@@ -529,12 +539,13 @@ impl Filter {
         pool.run(layout.cells[1] * layout.cells[2], 4, &|w| {
             // SAFETY: every item has its own row of cells.
             let cell = unsafe { cell.part(w * nx, nx) };
-            let rows = layout
-                .around(w % layout.cells[1], w / layout.cells[1])
-                .map(|s| &x[s..=s + nx]);
-            let weights = &self.weights.values[w * stored_row(layout)..];
-            for (i, (cell, weight)) in cell.iter_mut().zip(weights).enumerate() {
-                *cell = self.corner * weight * rows.iter().map(|row| row[i] + row[i + 1]).sum::<f64>();
+            cell.fill(0.0);
+            for at in layout.beams(w % layout.cells[1], w / layout.cells[1], EIGHT) {
+                let rows = at.around.map(|start| &x[start..=start + EIGHT]);
+                let weights = &self.weights.values[at.own..][..EIGHT];
+                for (i, (cell, weight)) in cell[at.i..].iter_mut().zip(weights).enumerate() {
+                    *cell = self.corner * weight * rows.iter().map(|row| row[i] + row[i + 1]).sum::<f64>();
+                }
             }
         });
     }
@@ -666,8 +677,8 @@ mod tests {
     #[test]
     fn a_product_is_the_sum_over_the_cells() {
         for cells in [[1, 1, 1], [7, 9, 2], [8, 3, 21], [17, 41, 30], [16, 30, 41], [40, 7, 9]] {
-            let layout = Layout::new(cells);
-            let row = stored_row(&layout);
+            let layout = Layout::new(cells).unwrap();
+            let row = cells[0].next_multiple_of(EIGHT);
             let mut values = vec![0.0; row * cells[1] * cells[2]];
             for (w, values) in values.chunks_exact_mut(row).enumerate() {
                 for (i, value) in values[..cells[0]].iter_mut().enumerate() {
@@ -690,7 +701,7 @@ mod tests {
                 }
             }
             for w in 0..cells[1] * cells[2] {
-                let around = layout.around(w % cells[1], w / cells[1]);
+                let around = layout.beam(0, w % cells[1], w / cells[1]).unwrap().around;
                 for i in 0..cells[0] {
                     let places: [usize; 8] = std::array::from_fn(|c| around[c >> 1] + i + (c & 1));
                     let mut v = transform(places.map(|p| f64x4::splat(x[p])));

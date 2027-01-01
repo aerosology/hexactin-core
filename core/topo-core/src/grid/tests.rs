@@ -1,7 +1,9 @@
 //! The operator, the solver and the filter against mechanics and calculus, on grids of every awkward shape.
 
+mod sparse;
+
 use super::*;
-use crate::accelerator::Answer;
+use crate::accelerator::{Answer, System};
 use crate::gradients::TOLERANCE;
 use crate::job::CancelWord;
 use crate::pool::NativePool;
@@ -75,7 +77,7 @@ fn cubes(grid: &Grid, fixed: Vec<bool>, change: impl FnOnce(&mut Parameters)) ->
     };
     let mut parameters = PARAMETERS;
     change(&mut parameters);
-    Cubes::new(grid, None, &problem, &parameters, &[[None; 3]]).unwrap()
+    Cubes::new(grid, None, None, &problem, &parameters, &[[None; 3]]).unwrap()
 }
 
 fn free(grid: &Grid) -> Cubes {
@@ -650,7 +652,15 @@ impl Layered {
             filter_radius: 1.3 * unit,
             ..PARAMETERS
         };
-        Cubes::new(&self.grid, Some(&self.inside), &self.problem, &parameters, &[[None; 3]]).unwrap()
+        Cubes::new(
+            &self.grid,
+            Some(&self.inside),
+            None,
+            &self.problem,
+            &parameters,
+            &[[None; 3]],
+        )
+        .unwrap()
     }
 
     /// Void in many places, and the same on both planes
@@ -740,12 +750,16 @@ fn a_filter_of_a_single_layer_is_solved_directly_and_as_exactly() {
     let case = layered(1.0, false, false);
     with_threads(2, |cx| {
         let solve = |directly: bool| {
-            let Cubes { mut filter, shares, .. } = case.cubes(1.0, 3.0);
+            let Cubes {
+                mut filter,
+                shares,
+                layout,
+                ..
+            } = case.cubes(1.0, 3.0);
             // Also what differs between the planes, as derivatives do; 0 for nodes without a cell
             let of_part = shares.iter().zip(noise(shares.len(), 3));
             let node: Vec<f64> = of_part.map(|(share, x)| if *share > 0.0 { x } else { 0.0 }).collect();
             filter.forget_factors(!directly);
-            let layout = Layout::new(case.grid.cells);
             layout.gather(cx.pool, 1, 0, 1.0, &node, filter.right_hand_side());
             let mut x = vec![0.0; layout.len];
             let iterations = filter.solve(cx, &mut x).unwrap();

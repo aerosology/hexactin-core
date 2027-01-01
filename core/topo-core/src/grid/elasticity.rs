@@ -6,7 +6,7 @@
 //! Gauss point `q` lies near corner `q` of the cell. A derivative along an axis is constant on that axis, so each of
 //! the nine derivatives has four values, numbered by the other two axes.
 
-use super::layout::{Field, Lanes, Layout};
+use super::layout::{Beam, Field, Lanes, Layout};
 use crate::discretization::range_of;
 use crate::job::{JobError, try_vec};
 use crate::math;
@@ -68,7 +68,7 @@ pub fn cell_matrices(size: [f64; 3], poisson: f64) -> [[[f64; 24]; 24]; 8] {
 pub struct Density<T> {
     pub nodal: Vec<T>,
     /// Stiffness at the Gauss points for exponents other than 3, which take too long to compute in every product. For
-    /// each row of cells eight rows, one per Gauss point.
+    /// each row of cells eight rows, one per Gauss point, as in [`Beam::eighth`].
     pub stored: Vec<T>,
     /// The shares of the eighths of each cell in the part, in the order of `stored`; empty for a full box. They weigh
     /// the stiffness, also the stored one.
@@ -76,21 +76,21 @@ pub struct Density<T> {
 }
 
 impl<T> Density<T> {
-    /// For the cells from `i` on; `None` for a full box.
+    /// `None` for a full box.
     #[inline(always)]
-    fn shares<L: Lanes>(&self, layout: &Layout, j: usize, k: usize, i: usize) -> Option<[L; 8]> {
+    fn shares<L: Lanes>(&self, at: &Beam) -> Option<[L; 8]> {
         if self.inside.is_empty() {
             return None;
         }
-        let row = stored_row(layout);
-        let first = (j + layout.cells[1] * k) * 8 * row + i;
-        Some(std::array::from_fn(|q| L::load_single(&self.inside[first + q * row..])))
+        Some(std::array::from_fn(|q| {
+            L::load_single(&self.inside[at.eighth + q * at.row..])
+        }))
     }
 
-    /// Whether none of the `L::N` cells from `i` on lies in the part. They add nothing to any sum.
+    /// Whether none of the `L::N` cells lies in the part. They add nothing to any sum.
     #[inline(always)]
-    fn is_empty<L: Lanes>(&self, layout: &Layout, j: usize, k: usize, i: usize) -> bool {
-        self.shares::<L>(layout, j, k, i)
+    fn is_empty<L: Lanes>(&self, at: &Beam) -> bool {
+        self.shares::<L>(at)
             .is_some_and(|s| (s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7]).total() == 0.0)
     }
 }
@@ -102,23 +102,22 @@ const SPREAD: f32 = 0.01;
 const SMALLEST: f32 = 1e-12;
 
 pub fn arrange(layout: &Layout, inside: &[[f32; 8]]) -> Result<Vec<f32>, JobError> {
-    let (nx, row) = (layout.cells[0], stored_row(layout));
-    let mut to = try_vec(0.0, 8 * row * layout.cells[1] * layout.cells[2])?;
-    for (to, cells) in to.chunks_exact_mut(8 * row).zip(inside.chunks_exact(nx)) {
-        for (i, shares) in cells.iter().enumerate().filter(|(_, s)| **s != [0.0; 8]) {
+    let [nx, ny, nz] = layout.cells;
+    let mut to = try_vec(0.0, 8 * layout.cell_len)?;
+    for (w, cells) in inside.chunks_exact(nx).enumerate().take(ny * nz) {
+        for at in layout.beams(w % ny, w / ny, 1) {
+            let shares = &cells[at.i];
+            if *shares == [0.0; 8] {
+                continue;
+            }
             let mean = shares.iter().sum::<f32>() / 8.0;
             let mean = if mean > SMALLEST { mean } else { SMALLEST };
             for (q, share) in shares.iter().enumerate() {
-                to[q * row + i] = share + SPREAD * (mean - share);
+                to[at.eighth + q * at.row] = share + SPREAD * (mean - share);
             }
         }
     }
     Ok(to)
-}
-
-/// Between two rows of cells in [`Density::stored`] and in the weights of the filter.
-pub fn stored_row(layout: &Layout) -> usize {
-    layout.cells[0].next_multiple_of(8)
 }
 
 #[derive(Clone, Copy)]
@@ -179,31 +178,29 @@ impl<L: Lanes> Elasticity<L> {
         })
     }
 
-    /// At the Gauss points of the cells from `i` on; 0 behind the end of the row.
+    /// At the Gauss points of the cells of a beam; 0 behind the end of the row.
     #[inline(always)]
-    pub fn stiffness(&self, layout: &Layout, density: &Density<L::Real>, j: usize, k: usize, i: usize) -> [L; 8] {
+    pub fn stiffness(&self, layout: &Layout, density: &Density<L::Real>, at: &Beam) -> [L; 8] {
         let nx = layout.cells[0];
-        assert!(density.nodal.len() == layout.len && i < nx && i.is_multiple_of(L::N));
+        assert!(density.nodal.len() == layout.len && at.i.is_multiple_of(L::N));
         if density.stored.is_empty() {
             // SAFETY: the length and the place are checked above.
-            let rho = unsafe { layout.corners(density.nodal.as_ptr(), &layout.around(j, k), i) };
+            let rho = unsafe { layout.corners(density.nodal.as_ptr(), &at.around) };
             let e = self.interpolate(rho).map(|rho| {
                 let rho = rho.positive();
                 self.void + self.solid * (rho * rho * rho)
             });
-            let e = match density.shares::<L>(layout, j, k, i) {
+            let e = match density.shares::<L>(at) {
                 Some(shares) => std::array::from_fn(|q| e[q] * shares[q]),
                 None => e,
             };
-            if nx - i < L::N {
-                e.map(|e| e * L::first(nx - i))
+            if nx - at.i < L::N {
+                e.map(|e| e * L::first(nx - at.i))
             } else {
                 e
             }
         } else {
-            let row = stored_row(layout);
-            let first = (j + layout.cells[1] * k) * 8 * row + i;
-            std::array::from_fn(|q| L::load(&density.stored[first + q * row..]))
+            std::array::from_fn(|q| L::load(&density.stored[at.eighth + q * at.row..]))
         }
     }
 
@@ -249,14 +246,13 @@ impl<L: Lanes> Elasticity<L> {
         change(pool, slices_mut(f), |_, f| f.map(|f| f.fill(L::Real::default())));
         let f = slices_mut(f).map(Parts::new);
         layout.cell_rows(pool, 30, &|j, k| {
-            let around = layout.around(j, k);
-            for i in (0..layout.cells[0]).step_by(L::N) {
-                if density.is_empty::<L>(layout, j, k, i) {
+            for at in layout.beams(j, k, L::N) {
+                if density.is_empty::<L>(&at) {
                     continue;
                 }
-                let e = self.stiffness(layout, density, j, k, i);
-                // SAFETY: the lengths are checked above, and `i` lies in the row.
-                let u = u.each_ref().map(|u| unsafe { layout.corners(u.as_ptr(), &around, i) });
+                let e = self.stiffness(layout, density, &at);
+                // SAFETY: the lengths are checked above.
+                let u = u.each_ref().map(|u| unsafe { layout.corners(u.as_ptr(), &at.around) });
                 let d = u.map(|u| self.gradient(u));
                 let zero = L::splat(0.0);
                 // s[c][axis]: stress on that axis, summed over the Gauss points that share the derivative
@@ -283,7 +279,7 @@ impl<L: Lanes> Elasticity<L> {
                 }
                 for (f, s) in f.iter().zip(s) {
                     // SAFETY: as above, and `cell_rows` gives the four rows to nobody else at the same time.
-                    unsafe { layout.add_to_corners(self.spread(s), f.as_ptr(), &around, i) };
+                    unsafe { layout.add_to_corners(self.spread(s), f.as_ptr(), &at.around) };
                 }
             }
         });
@@ -331,28 +327,30 @@ impl Elasticity<f64x4> {
         density: &mut Density<f64>,
         stiffness: &(impl Fn(f64, f64) -> f64 + Sync),
     ) {
-        let row = stored_row(layout);
         let Density { nodal, stored, inside } = density;
         assert_eq!(nodal.len(), layout.len);
         let stored = Parts::new(stored);
-        pool.run(layout.cells[1] * layout.cells[2], 2, &|w| {
+        let [nx, ny, nz] = layout.cells;
+        pool.run(ny * nz, 2, &|w| {
+            let (j, k) = (w % ny, w / ny);
+            let cells = layout.cell_row(j, k);
             // SAFETY: every item has its own rows.
-            let to = unsafe { stored.part(w * 8 * row, 8 * row) };
-            let around = layout.around(w % layout.cells[1], w / layout.cells[1]);
-            for i in (0..layout.cells[0]).step_by(4) {
-                let mask = f64x4::first(layout.cells[0] - i);
-                // SAFETY: the length is checked above, and `i` lies in the row.
-                let rho: [f64x4; 8] = unsafe { layout.corners(nodal.as_ptr(), &around, i) };
+            let to = unsafe { stored.part(8 * cells.start, 8 * cells.len()) };
+            for at in layout.beams(j, k, 4) {
+                let mask = f64x4::first(nx - at.i);
+                // SAFETY: the length is checked above.
+                let rho: [f64x4; 8] = unsafe { layout.corners(nodal.as_ptr(), &at.around) };
                 let corners = rho.map(|rho| rho.to_array());
                 let ranges: [f64; 4] = std::array::from_fn(|lane| range_of(corners.iter().map(|rho| rho[lane])));
                 for (q, rho) in self.interpolate(rho).into_iter().enumerate() {
                     let rho = rho.positive().to_array();
                     let mut e =
                         f64x4::from_array(std::array::from_fn(|lane| stiffness(rho[lane], ranges[lane]))) * mask;
+                    let first = at.eighth + q * at.row;
                     if !inside.is_empty() {
-                        e *= f64x4::load_single(&inside[(w * 8 + q) * row + i..]);
+                        e *= f64x4::load_single(&inside[first..]);
                     }
-                    e.copy_to_slice(&mut to[q * row + i..]);
+                    e.copy_to_slice(&mut to[first - 8 * cells.start..]);
                 }
             }
         });
@@ -374,20 +372,19 @@ impl Elasticity<f64x4> {
         let mut rows = vec![0.0; ny * nz];
         let largest_of = Parts::new(&mut rows);
         layout.cell_rows(pool, 60, &|j, k| {
-            let around = layout.around(j, k);
             let mut most = f64x4::splat(0.0);
-            for i in (0..nx).step_by(4) {
-                let own = lane_of(weights, layout, j, k, i);
-                if density.is_empty::<f64x4>(layout, j, k, i) {
+            for at in layout.beams(j, k, 4) {
+                let own = lane_of(weights, layout, j, k, at.i);
+                if density.is_empty::<f64x4>(&at) {
                     continue;
                 }
-                // SAFETY: the lengths are checked above, and `i` lies in the row.
+                // SAFETY: the lengths are checked above.
                 let d = u
                     .each_ref()
-                    .map(|u| self.gradient(unsafe { layout.corners(u.as_ptr(), &around, i) }));
+                    .map(|u| self.gradient(unsafe { layout.corners(u.as_ptr(), &at.around) }));
                 // SAFETY: as above.
-                let rho = self.interpolate(unsafe { layout.corners(density.nodal.as_ptr(), &around, i) });
-                let shares = density.shares::<f64x4>(layout, j, k, i);
+                let rho = self.interpolate(unsafe { layout.corners(density.nodal.as_ptr(), &at.around) });
+                let shares = density.shares::<f64x4>(&at);
                 for (q, rho) in rho.into_iter().enumerate() {
                     let (square, _) = stress_square(&d, q);
                     let relaxed = own * filled(&shares, q) * rho.positive() * square;
@@ -425,21 +422,20 @@ impl Elasticity<f64x4> {
         let (sums_of, by_density) = (Parts::new(&mut sums), Parts::new(by_density));
         let by_u = slices_mut(by_u).map(Parts::new);
         layout.cell_rows(pool, 90, &|j, k| {
-            let around = layout.around(j, k);
             let mut sum = f64x4::splat(0.0);
-            for i in (0..nx).step_by(4) {
-                let own = lane_of(weights, layout, j, k, i) * by;
-                let volume = f64x4::first(nx - i) * volume;
-                if density.is_empty::<f64x4>(layout, j, k, i) {
+            for at in layout.beams(j, k, 4) {
+                let own = lane_of(weights, layout, j, k, at.i) * by;
+                let volume = f64x4::first(nx - at.i) * volume;
+                if density.is_empty::<f64x4>(&at) {
                     continue;
                 }
-                // SAFETY: the lengths are checked above, and `i` lies in the row.
+                // SAFETY: the lengths are checked above.
                 let d = u
                     .each_ref()
-                    .map(|u| self.gradient(unsafe { layout.corners(u.as_ptr(), &around, i) }));
+                    .map(|u| self.gradient(unsafe { layout.corners(u.as_ptr(), &at.around) }));
                 // SAFETY: as above.
-                let rho = self.interpolate(unsafe { layout.corners(density.nodal.as_ptr(), &around, i) });
-                let shares = density.shares::<f64x4>(layout, j, k, i);
+                let rho = self.interpolate(unsafe { layout.corners(density.nodal.as_ptr(), &at.around) });
+                let shares = density.shares::<f64x4>(&at);
                 let zero = f64x4::splat(0.0);
                 let mut s = [[[zero; 4]; 3]; 3];
                 let at_points: [f64x4; 8] = std::array::from_fn(|q| {
@@ -466,10 +462,10 @@ impl Elasticity<f64x4> {
                 });
                 for (f, s) in by_u.iter().zip(s) {
                     // SAFETY: as above, and `cell_rows` gives the four rows to nobody else at the same time.
-                    unsafe { layout.add_to_corners(self.spread(s), f.as_ptr(), &around, i) };
+                    unsafe { layout.add_to_corners(self.spread(s), f.as_ptr(), &at.around) };
                 }
                 // SAFETY: as before.
-                unsafe { layout.add_to_corners(self.interpolate(at_points), by_density.as_ptr(), &around, i) };
+                unsafe { layout.add_to_corners(self.interpolate(at_points), by_density.as_ptr(), &at.around) };
             }
             // SAFETY: every row of cells has its own sum.
             unsafe { sums_of.part(j + ny * k, 1)[0] = sum.total() };
@@ -501,22 +497,21 @@ impl Elasticity<f64x4> {
         let mut sums = vec![0.0; ny * nz];
         let (sums_of, derivative) = (Parts::new(&mut sums), Parts::new(derivative));
         layout.cell_rows(pool, 60, &|j, k| {
-            let around = layout.around(j, k);
-            let of = |u: &Field<f64>, i: usize| -> [[[f64x4; 4]; 3]; 3] {
-                // SAFETY: the lengths are checked above, and `i` lies in the row.
-                std::array::from_fn(|c| self.gradient(unsafe { layout.corners(u[c].as_ptr(), &around, i) }))
+            let of = |u: &Field<f64>, at: &Beam| -> [[[f64x4; 4]; 3]; 3] {
+                // SAFETY: the lengths are checked above.
+                std::array::from_fn(|c| self.gradient(unsafe { layout.corners(u[c].as_ptr(), &at.around) }))
             };
             let mut sum = f64x4::splat(0.0);
-            for i in (0..nx).step_by(4) {
-                if density.is_empty::<f64x4>(layout, j, k, i) {
+            for at in layout.beams(j, k, 4) {
+                if density.is_empty::<f64x4>(&at) {
                     continue;
                 }
-                let e = self.stiffness(layout, density, j, k, i);
-                let mask = f64x4::first(nx - i);
-                let u = of(u, i);
-                let v = v.map_or(u, |v| of(v, i));
+                let e = self.stiffness(layout, density, &at);
+                let mask = f64x4::first(nx - at.i);
+                let u = of(u, &at);
+                let v = v.map_or(u, |v| of(v, &at));
                 // SAFETY: as above.
-                let rho = unsafe { layout.corners(density.nodal.as_ptr(), &around, i) };
+                let rho = unsafe { layout.corners(density.nodal.as_ptr(), &at.around) };
                 let slope = self.interpolate(rho).map(|rho| {
                     let rho = rho.positive();
                     let power = if penalty == 3.0 {
@@ -526,7 +521,7 @@ impl Elasticity<f64x4> {
                     };
                     f64x4::splat(weight * penalty) * self.solid * power
                 });
-                let slope = match density.shares::<f64x4>(layout, j, k, i) {
+                let slope = match density.shares::<f64x4>(&at) {
                     Some(shares) => std::array::from_fn(|q| slope[q] * shares[q]),
                     None => slope,
                 };
@@ -551,7 +546,7 @@ impl Elasticity<f64x4> {
                     energy * slope[q] * mask
                 });
                 // SAFETY: as above, and `cell_rows` gives the four rows to nobody else at the same time.
-                unsafe { layout.add_to_corners(self.interpolate(at_points), derivative.as_ptr(), &around, i) };
+                unsafe { layout.add_to_corners(self.interpolate(at_points), derivative.as_ptr(), &at.around) };
             }
             // SAFETY: every row of cells has its own sum.
             unsafe { sums_of.part(j + ny * k, 1)[0] = sum.total() };

@@ -68,6 +68,16 @@ If there are too few levels, and on free meshes, only one step is performed. On 
 tenth of the time, because most of the time is spent on assembling the matrices. If the design has come apart and a load acts on void, two steps
 can require more iterations than one (120 instead of 95 in one case).
 
+## Storage of a grid
+
+The values of cells and nodes of a grid are stored in rows along x, divided into blocks of eight, which one vector instruction handles. Only blocks with a cell
+of the part, and those with the nodes around it, have a place (`grid/layout.rs`). All others share one place that always contains 0. If the part
+fills its box, this is the order of a full grid, and the results are the same bit for bit as without blocks. If it does not, sums run in
+another order, and results differ in the last digits. Nothing in a loop may write to the shared place.
+
+The coarser grids follow the same rule. Arrays outside the grid solver, such as the design, the displacement and the loads, still cover the whole
+box. The graphics card also computes on the whole box: `grid/card.rs` copies the values of the blocks into it.
+
 ## Filter equation
 
 The filter equation is solved at least three times per iteration. Its operator is evaluated plane by plane, so that neighboring cells share

@@ -385,7 +385,7 @@ impl Optimization {
                 &problem,
                 &parameters,
             )?;
-            let on = Box::new(Cubes::new(grid, None, &problem, &parameters, mirrored)?);
+            let on = Box::new(Cubes::new(grid, None, None, &problem, &parameters, mirrored)?);
             return Self::new(on, problem, parameters, from);
         };
         check_shares(inside, grid)?;
@@ -411,7 +411,7 @@ impl Optimization {
             &problem,
             &parameters,
         )?;
-        let on = Box::new(Cubes::new(grid, Some(inside), &problem, &parameters, mirrored)?);
+        let on = Box::new(Cubes::new(grid, Some(inside), None, &problem, &parameters, mirrored)?);
         let mut job = Self::new(on, problem, parameters, from)?;
         for (x, share) in job.state.design.iter_mut().zip(&part) {
             *x = if *share > 0.0 { *x } else { 0.0 };

@@ -1,8 +1,8 @@
 //! Grids with a single layer of cells, whose two planes of nodes move alike: along x and y by the same, along z by
 //! opposite displacements. One plane then stands for both, and [`Fronts`] solves for it.
 
-use super::elasticity::{Density, Elasticity, cell_matrices, stored_row};
-use super::layout::{Field, Layout};
+use super::elasticity::{Density, Elasticity, cell_matrices};
+use super::layout::{Beam, Field, Layout, NOWHERE};
 use super::multigrid::{Held, field};
 use crate::discretization::number;
 use crate::faces::Face;
@@ -98,7 +98,7 @@ pub struct Plane {
 impl Plane {
     /// `unknowns` of each node, along x, y and z in this order. `None` for more than one layer, or if the memory is not
     /// enough.
-    pub fn new(layout: Layout, unknowns: usize, used: impl Fn(usize) -> bool) -> Option<Self> {
+    pub fn new(layout: &Layout, unknowns: usize, used: impl Fn(usize) -> bool) -> Option<Self> {
         let [nx, ny, nz] = layout.cells;
         if nz != 1 {
             return None;
@@ -123,7 +123,7 @@ impl Plane {
             cells[front].push((cell as u32, at));
         }
         Some(Self {
-            layout,
+            layout: layout.clone(),
             fronts,
             cells,
             unknowns,
@@ -164,6 +164,9 @@ impl Plane {
         for j in 0..=self.layout.cells[1] {
             for i in 0..=self.layout.cells[0] {
                 let [low, high] = [0, 1].map(|k| self.layout.node(i, j, k));
+                if low == NOWHERE {
+                    continue;
+                }
                 let mean = 0.5 * (values[low] + values[high]);
                 (values[low], values[high]) = (mean, mean);
             }
@@ -213,6 +216,7 @@ fn on_planes(layout: &Layout, held: &Held<f64>) -> (OnPlanes<bool>, OnPlanes<f64
     let nodes = nx * (layout.cells[1] + 1);
     let mut fixed = [vec![[false; 3]; nodes], vec![[false; 3]; nodes]];
     let mut springs = [vec![[0.0; 3]; nodes], vec![[0.0; 3]; nodes]];
+    // Nodes without a place are on neither plane, and alike.
     let at = |place: u32| {
         let [i, j, k] = layout.position(place as usize);
         (k, i + nx * j)
@@ -260,22 +264,22 @@ pub struct Sheet {
 
 impl Sheet {
     /// `None` where the planes are not held alike, and as for [`Plane::new`].
-    pub fn new(layout: Layout, size: [f64; 3], poisson: f64, held: &Held<f64>, inside: &[f32]) -> Option<Self> {
+    pub fn new(layout: &Layout, size: [f64; 3], poisson: f64, held: &Held<f64>, inside: &[f32]) -> Option<Self> {
         if layout.cells[2] != 1 {
             return None;
         }
         let nx = layout.cells[0] + 1;
         let cells = layout.cells[0] * layout.cells[1];
-        let row = stored_row(&layout);
         let used = |cell: usize| {
             let (i, j) = (cell % (nx - 1), cell / (nx - 1));
-            inside.is_empty() || (0..8).any(|q| inside[(8 * j + q) * row + i] > 0.0)
+            let has_part = |at: Beam| inside.is_empty() || (0..8).any(|q| inside[at.eighth + q * at.row] > 0.0);
+            layout.beam(i, j, 0).is_some_and(has_part)
         };
         let mut around = vec![0.0; nx * (layout.cells[1] + 1)];
         for node in (0..cells).filter(|cell| used(*cell)).flat_map(|cell| corners(nx, cell)) {
             around[node] += 1.0;
         }
-        let (fixed, springs) = on_planes(&layout, held);
+        let (fixed, springs) = on_planes(layout, held);
         let same = |(a, b): (&f64, &f64)| (a - b).abs() <= SAME * (a + b);
         let [low, high] = springs.each_ref().map(|springs| springs.as_flattened());
         if fixed[0] != fixed[1] || !low.iter().zip(high).all(same) {
@@ -340,11 +344,14 @@ impl Sheet {
             faces: order,
             ..
         } = self;
-        let (layout, d) = (plane.layout, plane.unknowns);
+        let (layout, d) = (plane.layout.clone(), plane.unknowns);
         let nx = layout.cells[0] + 1;
         plane.factorize(cx, &|cell, matrix| {
             let (i, j) = (cell % (nx - 1), cell / (nx - 1));
-            let e = material.stiffness(&layout, density, j, 0, i - i % 4).map(|e| e[i % 4]);
+            let Some(at) = layout.beam(i - i % 4, j, 0) else {
+                return false;
+            };
+            let e = material.stiffness(&layout, density, &at).map(|e| e[i % 4]);
             let mean: [f64; 4] = std::array::from_fn(|q| e[q] + e[q + 4]);
             let mut same = (0..4).all(|q| (e[q] - e[q + 4]).abs() <= SAME * mean[q]);
             for (n, to) in matrix.iter_mut().enumerate() {
@@ -396,9 +403,10 @@ impl Sheet {
         load.iter().enumerate().all(|(c, load)| {
             let near = largest * if c == 2 { SAME } else { NEARLY_SAME };
             (0..=layout.cells[1]).all(|j| {
-                let [low, high] = [0, 1].map(|k| &load[layout.node(0, j, k)..][..=layout.cells[0]]);
-                let differ = |(low, high): (&f64, &f64)| (low - sign(c, 4) * high).abs();
-                low.iter().zip(high).all(|both| differ(both) <= near)
+                (0..=layout.cells[0]).all(|i| {
+                    let [low, high] = [0, 1].map(|k| load[layout.node(i, j, k)]);
+                    (low - sign(c, 4) * high).abs() <= near
+                })
             })
         })
     }

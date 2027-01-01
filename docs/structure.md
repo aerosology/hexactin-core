@@ -159,8 +159,9 @@ The computations.
 | `grid/filter.rs` | `Filter` of the density. |
 | `grid/plane.rs` | `Sheet`: a single layer of cells, solved directly; `Plane`, the solver under it. |
 | `grid/solid.rs` | `volumes`: what of a grid is solid above a level; `around_bodies`. |
-| `grid/layout.rs` | `Layout`: how values lie in memory. |
-| `grid/tests.rs` | Tests of the grid. |
+| `grid/layout.rs` | `Layout`: how values lie in memory, and which blocks of the grid have a place there. |
+| `grid/card.rs` | `Accelerated`: hands the whole box to a graphics card, also where the processor has only some blocks of it. |
+| `grid/tests.rs`, `grid/tests/sparse.rs` | Tests of the grid, and of one with only some blocks against the whole box. |
 | `mesh.rs` | `Free`: a mesh of any cells as a `Discretization`. |
 | `mesh/cells.rs` | The kinds of cells: `Shape`, `Stiffness`, `Bending`. |
 | `mesh/multigrid.rs` | `Multigrid` by smoothed aggregation. |
