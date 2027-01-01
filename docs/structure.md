@@ -147,6 +147,7 @@ The computations.
 | `grid.rs` | `Cubes`: a grid of cubes as a `Discretization`. |
 | `grid/elasticity.rs` | `Elasticity`: stiffness times displacement without a matrix. |
 | `grid/multigrid.rs` | `Multigrid` for it, `cycle_twice`. |
+| `grid/stencil.rs` | The matrices of the coarser grids: `assemble`, `multiply`, `invert_diagonal`. |
 | `grid/coarsen.rs` | `Coarsening`: from one grid to the next coarser one. |
 | `grid/filter.rs` | `Filter` of the density. |
 | `grid/plane.rs` | `Sheet`: a single layer of cells, solved directly; `Plane`, the solver under it. |

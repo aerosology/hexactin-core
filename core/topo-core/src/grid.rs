@@ -7,6 +7,7 @@ mod layout;
 mod multigrid;
 mod plane;
 mod solid;
+mod stencil;
 #[cfg(test)]
 mod tests;
 
