@@ -1,4 +1,4 @@
-//! Exponential functions from operations that IEEE 754 rounds exactly. Those of the standard library give different
+//! Exponential functions and powers from operations that IEEE 754 rounds exactly. Those of the standard library give different
 //! results natively and in the browser; `clippy.toml` forbids them.
 
 /// ln 2 in two parts; the first has enough trailing zeros that its product with an exponent is exact.
@@ -57,6 +57,19 @@ pub fn pow(x: f64, p: f64) -> f64 {
     }
 }
 
+/// xⁿ by repeated squaring, as `f64::powi` computes it in the browser.
+pub fn powi(x: f64, mut n: u32) -> f64 {
+    let (mut power, mut square) = (1.0, x);
+    while n > 0 {
+        if n % 2 == 1 {
+            power *= square;
+        }
+        square *= square;
+        n /= 2;
+    }
+    power
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +86,15 @@ mod tests {
                 near(pow(x / 70.0, 2.7) / (x / 70.0).powf(2.7), 1.0, 4e-15);
             }
         }
+    }
+
+    /// On Windows the last bits of `f64::powi` are others.
+    #[test]
+    fn whole_powers_have_the_bits_of_the_browser() {
+        let bits = |n: u32| powi(0.93, n).to_bits();
+        assert_eq!((bits(0), bits(1)), (1f64.to_bits(), 0.93f64.to_bits()));
+        assert_eq!((bits(5), bits(8)), (0x3fe6_4314_414b_3bfa, 0x3fe1_e818_1c7e_54c0));
+        assert_eq!((bits(14), bits(23)), (0x3fd7_2bba_5605_f744, 0x3fc8_1ddf_b4f5_6884));
     }
 
     #[test]

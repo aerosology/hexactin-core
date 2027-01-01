@@ -7,6 +7,7 @@ mod layout;
 mod multigrid;
 mod plane;
 mod solid;
+mod stencil;
 #[cfg(test)]
 mod tests;
 
@@ -20,7 +21,7 @@ use crate::pool::Pool;
 use crate::problem::{Parameters, Problem};
 use crate::stress::Fit;
 use crate::symmetry::{Loads, Mirrored, of_load};
-use crate::vector::{change, change_by, convert, slices, slices_mut, to_single};
+use crate::vector::{change, change_by, convert, dots, slices, slices_mut, to_single};
 use elasticity::{Density, Elasticity, FAR, NEAR, arrange, slopes, stored_row};
 use filter::Filter;
 use layout::{Field, Layout};
@@ -99,6 +100,8 @@ const REDUCTION: f64 = 1e-4;
 const ROUNDS: usize = 12;
 /// Iterations of a single layer of cells. Three are usual; with many more the coarser grids are faster.
 const MOST_ON_SHEET: usize = 30;
+/// How far the work of the loads may be from that of the forces in the part. Usually it is about 1e-9.
+const WORK: f64 = 1e-3;
 
 impl Accelerated {
     /// `held` is what is held now and, after it, under other loads.
@@ -505,6 +508,27 @@ impl Cubes {
             })
     }
 
+    /// `NotConverged` if the work of the loads differs from that of the forces in the part. In a part about a thousand times as
+    /// long as thick, even rounding in double precision is no longer small compared to the resistance to bending, and the
+    /// residual does not show it.
+    fn check_work(&mut self, pool: &Pool, iterations: usize) -> Result<(), JobError> {
+        let Gradients { b, x, r, .. } = &mut self.gradients;
+        let with = |forces: &Field<f64>| dots(pool, slices(x), slices(forces));
+        let loads = with(b);
+        // What rounding can change in the work, where the stiffnesses are about 1 as here: 600 was the most in trials. Mostly it is
+        // far too little.
+        if 1000.0 * f64::EPSILON * with(x) <= WORK * loads {
+            return Ok(());
+        }
+        self.elasticity.apply(pool, &self.layout, &self.density, x, r);
+        self.held.apply(x, r);
+        if (with(r) - loads).abs() <= WORK * loads {
+            Ok(())
+        } else {
+            Err(JobError::NotConverged { iterations })
+        }
+    }
+
     fn solve_filter(&mut self, cx: &Context<'_>, x: &mut [f64]) -> Result<(), JobError> {
         self.layout.gather(cx.pool, 1, 0, 1.0, x, &mut self.filtered);
         self.filter.solve(cx, &mut self.filtered)?;
@@ -666,7 +690,9 @@ impl Discretization for Cubes {
                 layout.gather(pool, 3, c, 1.0, f, &mut self.gradients.b[c]);
                 layout.gather(pool, 3, c, self.stiffness, u, &mut self.gradients.x[c]);
             }
-            most = most.max(self.solve_padded(cx, tolerance)?);
+            let iterations = self.solve_padded(cx, tolerance)?;
+            self.check_work(pool, iterations)?;
+            most = most.max(iterations);
             for (c, x) in self.gradients.x.iter().enumerate() {
                 layout.scatter(pool, 3, c, 1.0 / self.stiffness, x, u, false);
             }
