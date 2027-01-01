@@ -89,7 +89,8 @@ An example is a bracket with one load along each axis:
 | y | Symmetric | Symmetric |
 | z | Symmetric | Antisymmetric |
 
-Each single load has to be symmetric or antisymmetric by itself. A body force acts together with every load, so all loads have to behave as it does.
+Each single load has to be symmetric or antisymmetric by itself, together with its body force. A body force that belongs to no single load acts together
+with all of them, so all loads have to behave as it does.
 Bolts only permit symmetric loads.
 
 Another condition on the plane is another stiffness matrix, so the matrix is set up once per load and iteration. Without this, loads share it unless
@@ -101,6 +102,7 @@ bolts are present. Measured with a bracket in a grid of 331,240 cells, two plane
 | Highest memory use | 324 MB | 106 MB |
 
 The compliances of both agree within $`2 \cdot 10^{-7}`$, as do their sum and the compliance of the three forces acting at once on the whole part.
+With an acceleration along the axis of each load in addition, the whole part takes 127 s and 338 MB, the quarter 30 s and 109 MB.
 
 Compliance, volume and output displacement always refer to the whole part. Density, stress and displacement are returned for the whole grid as
 well; only the saved design (`DesignState.design`) contains the computed cells alone.

@@ -371,7 +371,7 @@ export type FaceCondition =
   | { readonly type: 'solid' | 'void'; readonly body: Body }
   /**
    * A force per volume of solid material on the whole part: its density times an acceleration, such as its own weight. It follows the
-   * density of the design, several add up, and with several loads it acts together with each. An optimization of a part with
+   * density of the design, several add up, and with several loads it acts together with each, unless `loads` names it. An optimization of a part with
    * nothing else to carry needs a zone that stays solid. Not a rotation, whose acceleration differs from place to place.
    */
   | { readonly type: 'body-force'; readonly force: Vec3 };
@@ -416,7 +416,8 @@ export interface AnalyzePartSpec extends Omit<OptimizePartSpec, 'kind' | 'contin
   readonly kind: 'analyze-part';
   /**
    * Each load is the forces with these numbers, counted from 0 in `conditions`, and is solved for itself; what a bolt touches may differ
-   * between them. A force may be in several and has to be in one. Without it all forces are one load. Refused: an `output`, and with
+   * between them. A force may be in several and has to be in one. Without it all forces are one load. From version 1.3.0 on a `body-force`
+   * may be named as well: then it acts only in the loads that name it, otherwise together with each. Refused: an `output`, and with
    * several loads an `aim`.
    */
   readonly loads?: readonly (readonly number[])[];

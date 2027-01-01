@@ -182,14 +182,14 @@ pub fn place_on_mesh(
                 spread(&mut problem.output, direction, share(&Per::Total));
                 all_acts.set(n, acts::load(weights.clone(), [0.0; 3]));
             }
-            FaceCondition::BodyForce { force } => problem.body_force = add(problem.body_force, *force),
+            FaceCondition::BodyForce { force } => all_acts.weigh(n, &mut problem, *force),
             // They came first: a force needs to know what is void.
             FaceCondition::Zone { .. } | FaceCondition::ZoneIn { .. } => {}
             FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
         }
         all_acts.add_new_springs(n, &problem, before, |cell| own.corners(cell))?;
     }
-    check_held(&own, &shape, &conditions, &problem, is_result, cx)?;
+    check_held(&own, &shape, &conditions, &problem, all_acts.weighs() && !is_result, cx)?;
     if let Some(folded) = folded {
         let mut before = room_for(problem.fixed.len())?;
         before.extend_from_slice(&problem.fixed);
@@ -200,14 +200,14 @@ pub fn place_on_mesh(
     Ok((problem, all_acts))
 }
 
-/// Refuses a force, an output or a weight on a body that nothing holds. Only cells with a common side belong to one body: at an
-/// edge or a node they would turn like at a hinge.
+/// Refuses a force or an output on a body that nothing holds, and if `all_weighs` any body that nothing holds. Only cells with
+/// a common side belong to one body: at an edge or a node they would turn like at a hinge.
 fn check_held(
     own: &OwnMesh<'_>,
     shape: &Shape,
     conditions: &[Checked<'_>],
     problem: &Problem,
-    is_result: bool,
+    all_weighs: bool,
     cx: &Context<'_>,
 ) -> Result<(), JobError> {
     let kinds = &own.volume.mesh.kinds;
@@ -260,7 +260,7 @@ fn check_held(
             }
         }
     }
-    if problem.body_force != [0.0; 3] && !is_result {
+    if all_weighs {
         let free = (0..body.len())
             .filter(|cell| body[*cell] as usize == *cell)
             .find_map(|cell| held[cell].iter().position(|h| !h));

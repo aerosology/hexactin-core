@@ -239,7 +239,7 @@ fn the_weight_of_the_part_counts() {
                 max_iterations: 60,
                 ..PARAMETERS
             };
-            problem.body_force = [0.0, -weight, 0.0];
+            problem.body_force = vec![[0.0, -weight, 0.0]];
             let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
             let last = *go(&mut job, cx).last().unwrap();
             (last.stress.unwrap() / MOST, last.volume)

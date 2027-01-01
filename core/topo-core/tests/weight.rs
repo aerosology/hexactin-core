@@ -52,7 +52,7 @@ fn mesh(grid: &Grid) -> Mesh {
 fn column(grid: &Grid, weight: f64) -> Problem {
     let mut problem = unloaded(grid);
     problem.material.poisson = 0.0;
-    problem.body_force = [0.0, 0.0, -weight];
+    problem.body_force = vec![[0.0, 0.0, -weight]];
     let below = problem.fixed.len() - 3 * (grid.cells[0] + 1) * (grid.cells[1] + 1);
     problem.fixed[below..].fill(true);
     problem
@@ -194,7 +194,7 @@ fn bridge(n: usize, unit: f64, force: f64) -> (Grid, Problem, Parameters) {
     material.young *= force / (unit * unit);
     let mut problem = grid.problem(material, &conditions).unwrap();
     problem.fixed.iter_mut().skip(2).step_by(3).for_each(|z| *z = true);
-    problem.body_force = [0.0, -0.4 * force / unit.powi(3), 0.0];
+    problem.body_force = vec![[0.0, -0.4 * force / unit.powi(3), 0.0]];
     let parameters = Parameters {
         volume_fraction: 0.4,
         filter_radius: 0.15 * unit,
@@ -222,7 +222,7 @@ fn a_bridge_that_carries_itself_beats_one_made_for_a_load() {
     assert!((last.compliance / rows[74].compliance - 1.0).abs() < 0.02);
 
     let mut pushed = problem.clone();
-    pushed.body_force = [0.0; 3];
+    pushed.body_force = vec![[0.0; 3]];
     let top = |node: &usize| (node / 49).is_multiple_of(25);
     (0..grid.node_count())
         .filter(top)
@@ -298,7 +298,7 @@ fn nothing_but_weight_is_refused_for_a_design_and_fine_for_an_analysis() {
 
     let refusal = |force: [f64; 3], fixed: [bool; 3]| {
         let mut problem = column(&grid, 0.0);
-        problem.body_force = force;
+        problem.body_force = vec![force];
         for node in problem.fixed.as_chunks_mut::<3>().0 {
             (0..3).for_each(|c| node[c] |= fixed[c]);
         }

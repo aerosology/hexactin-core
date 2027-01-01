@@ -23,7 +23,7 @@ pub(crate) mod zone;
 use crate::Surface;
 use crate::memory::{CHUNK, make_room, room_for};
 use crate::scan::bad;
-use crate::vector::{Vec3, add, cross, length, sub};
+use crate::vector::{Vec3, cross, length, sub};
 use acts::On;
 pub(crate) use acts::Solved;
 pub use acts::{Acts, Effect};
@@ -340,7 +340,7 @@ pub fn place(
                     add_contacts(&mut problem, springs, head.push)?;
                 }
             }
-            FaceCondition::BodyForce { force } => problem.body_force = add(problem.body_force, *force),
+            FaceCondition::BodyForce { force } => acts.weigh(n, &mut problem, *force),
             // They need to know what is held.
             FaceCondition::Force { .. } | FaceCondition::Output { .. } => {}
             FaceCondition::Within { .. } => unreachable!("`Checked` has taken the spot off"),
@@ -396,7 +396,7 @@ pub fn place(
         symmetry.join_zones(grid, &mut problem.zones)?;
     }
     add_loads(&spread, &conditions, &shape, &mut problem, &mut acts, cx)?;
-    if problem.body_force != [0.0; 3] {
+    if acts.weighs() {
         problem.weightless = Groups::new(grid, &inside, &problem, cx)?.weightless(&inside)?;
     }
     if grid.cells[2] == 1 && problem.contacts.is_empty() && is_held_along_z(&shape, &conditions) {

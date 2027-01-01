@@ -157,7 +157,7 @@ impl Turn {
             let mut loads = problem.load.chunks_exact(3 * grid.node_count());
             loads.all(|load| same(load, &turned))
                 && same(&problem.output, &turned)
-                && same_vector(turned(problem.body_force), problem.body_force)
+                && problem.body_force.iter().all(|f| same_vector(turned(*f), *f))
         };
         [Loads::Kept, Loads::Reversed]
             .into_iter()
@@ -504,9 +504,11 @@ fn halve(
     }
     problem.load = halves;
     problem.output = halved(&problem.output, loads(0))?;
-    // It acts with every load, so all of them go on as it does.
-    let image = loads(0).of(mirror.vector(problem.body_force));
-    problem.body_force = std::array::from_fn(|c| 0.5 * (problem.body_force[c] + image[c]));
+    // One that acts with every load goes on as all of them do.
+    for (n, force) in problem.body_force.iter_mut().enumerate() {
+        let image = loads(n).of(mirror.vector(*force));
+        *force = std::array::from_fn(|c| 0.5 * (force[c] + image[c]));
+    }
     problem.weightless.retain_mut(|cell| {
         let at = place(grid.cells, *cell);
         *cell = number(cells, at);
