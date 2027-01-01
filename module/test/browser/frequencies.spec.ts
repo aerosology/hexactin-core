@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
   await expect(page).toHaveTitle('ready');
 });
 
-test('natural frequencies are those of rods and a plate, and units only scale them', async ({ page }) => {
+test('natural frequencies are those of rods and a plate, and units only scale them', { tag: '@single' }, async ({ page }) => {
   test.setTimeout(120_000);
   const seen = await page.evaluate(async () => {
     const engine = topo.client();

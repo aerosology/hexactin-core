@@ -52,7 +52,7 @@ for (const worst of [true, false]) test(`a run for the ${worst ? 'worst' : 'mean
   expect(seen.reopened).toBeLessThan(1e-4);
 });
 
-test('each can be cancelled at any time, and the next job follows', async ({ page }) => {
+test('each can be cancelled at any time, and the next job follows', { tag: '@single' }, async ({ page }) => {
   const seen = await page.evaluate(async () => {
     const endings: string[] = [];
     for (const spec of [{ ...cases, parameters: { ...cases.parameters, maxStress: 50 } }, { ...finished, kind: 'find-buckling' }, { ...finished, kind: 'find-frequencies', massDensity: 7.85e-9, masses: [] }] as const) {
