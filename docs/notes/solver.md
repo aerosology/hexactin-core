@@ -31,8 +31,12 @@ bracket in the table below has rings around 14 holes and 2 % material, computed 
 Without the rings the first system takes 27 instead of 145 iterations (0.9 mm, two levels). In a grid of similar
 extent in all directions an iteration becomes up to 10 % more expensive; on the bracket of 122,880 cells the time of the run did not change. Each
 level doubles the number of visits to the next one. Where only one direction is still halved, each of these visits costs as much as one to the level
-above: with 8192 × 4 × 1 cells an iteration took about 30 % longer and a run about 16 % (4 threads). On the graphics card a small level takes about
-as long as a large one, so there it stays at two levels.
+above: with 8192 × 4 × 1 cells an iteration took about 30 % longer and solving one system about 16 % (4 threads). In whole runs of long parts on
+many supports, with 3000 × 8 × 8 and 6000 × 4 × 2 cells, the time did not change. On the graphics card a small level takes about as long as a large
+one, so there it stays at two levels.
+
+On a PC (32 logical processors, native) a run with small solid zones in 3 % material (712,000 cells, 40 iterations) took 171 instead of 316 s, and
+the bracket of 122,880 cells 8.5 instead of 8.3 s (8 threads).
 
 If there are too few levels, and on free meshes, only one step is performed. On a free mesh two steps save a quarter of the iterations but only a
 tenth of the time, because most of the time is spent on assembling the matrices. If the design has come apart and a load acts on void, two steps
