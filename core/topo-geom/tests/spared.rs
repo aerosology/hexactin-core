@@ -211,11 +211,12 @@ fn an_evaluation_spares_what_a_run_with_a_limit_does() {
                 if let Some(iteration) = limited.job().last() {
                     let found = outside
                         .job_mut()
-                        .evaluate(cx, design, iteration.beta, Stress::MeanAndFinished)
+                        .evaluate(cx, design, iteration.beta, Stress::Mean)
                         .unwrap();
                     assert_eq!(found.compliances[0].0, iteration.compliance);
                     if iteration.beta >= 8.0 {
-                        assert_eq!(found.highest[0], iteration.stress);
+                        let highest = outside.job_mut().finished_stress(cx).unwrap();
+                        assert_eq!(highest[0], iteration.stress);
                         compared += 1;
                     }
                 }
