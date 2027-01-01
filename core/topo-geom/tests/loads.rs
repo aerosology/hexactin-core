@@ -81,7 +81,7 @@ fn effects(
             parameters,
             from: None,
             coarse: None,
-            for_evaluation: false,
+            for_evaluation: true,
         };
         let mut stage = Stage::Part(part, start);
         let mut run = loop {

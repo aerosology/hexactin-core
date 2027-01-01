@@ -27,17 +27,21 @@ async function run<K extends JobKind>(spec: JobSpec<K> & { readonly kind: K }): 
   return end.result;
 }
 
-async function open(symmetry: readonly 'y'[] = []): Promise<{ part: OpenFileResult; grid: GridSpec }> {
+/** With a grid that falls onto itself across y if `symmetric`. */
+async function open(symmetric: boolean): Promise<{ part: OpenFileResult; grid: GridSpec }> {
   const part = await run({ kind: 'open-file', name: 'bracket.stl', bytes: new Uint8Array(read('../../fixtures/geometry/bracket.stl')).buffer, angle: 30 });
-  const { grid } = await run({ kind: 'plan-grid', cellSize: CELL, symmetry });
+  const { grid } = await run({ kind: 'plan-grid', cellSize: CELL, symmetry: symmetric ? ['y'] : [] });
   return { part, grid };
 }
 
-/** With a bolt, springs and zones, or symmetric; each force is a load of its own. */
-async function place(symmetric: boolean): Promise<Uint8Array> {
-  const { part, grid } = await open(symmetric ? ['y'] : []);
-  const { parameters: { penalty, epsilon, filterRadius }, ...rest } = bracketPart(part, grid, CELL, 1, symmetric);
-  return (await run({ ...rest, kind: 'analyze-part', loads: symmetric ? [[1]] : [[2], [3]], parameters: { penalty, epsilon, filterRadius } })).zones;
+/** With a bolt, springs and zones, each force a load of its own; or `symmetric`, where `half` of it is computed. */
+async function place(symmetric: boolean, half = symmetric, change: Partial<JobSpec<'analyze-part'>> = {}): Promise<Uint8Array> {
+  const { part, grid } = await open(symmetric);
+  const { parameters: { penalty, epsilon, filterRadius }, symmetry, ...rest } = bracketPart(part, grid, CELL, 1, symmetric);
+  const own: JobSpec<'analyze-part'> = {
+    ...rest, kind: 'analyze-part', loads: symmetric ? [[1]] : [[2], [3]], parameters: { penalty, epsilon, filterRadius }, ...(half && symmetry && { symmetry }), ...change,
+  };
+  return (await run(own)).zones;
 }
 
 it('returns mean, derivative and highest stress of each load, and only what is asked for', async () => {
@@ -68,4 +72,35 @@ it('returns mean, derivative and highest stress of each load, and only what is a
   const moved = async (by: number) => (await evaluate({ finished: false }, design().map((x, i) => (i === cell ? x + by : x)))).loads[0]?.stress?.mean ?? NaN;
   const difference = ((await moved(1e-3)) - (await moved(-1e-3))) / 2e-3;
   expect((first?.stress?.meanDerivative[cell] ?? NaN) / difference).toBeCloseTo(1, 2);
+});
+
+it('is the same for a symmetric part and for half of it', async () => {
+  const found = [];
+  for (const half of [false, true]) {
+    const zones = await place(true, half);
+    const { loads: [load] } = await run({ kind: 'evaluate', design: new Float64Array(zones.length).fill(0.7), beta: 4, stress: { finished: true } });
+    if (!load?.stress || typeof load.stress.finished !== 'number') throw new Error('the part carries its load');
+    const { mean, meanDerivative, finished } = load.stress;
+    found.push({ cells: zones.length, mean, sum: meanDerivative.reduce((a, b) => a + b), finished });
+  }
+  const [whole, half] = found;
+  if (!whole || !half) throw new Error('both were evaluated');
+  expect(whole.cells).toBe(2 * half.cells);
+  for (const key of ['mean', 'sum', 'finished'] as const) expect(half[key] / whole[key]).toBeCloseTo(1, 4);
+});
+
+it('says so where the finished part does not carry the load, and refuses a force of uncertain direction', async () => {
+  const zones = await place(false);
+  const empty = await run({ kind: 'evaluate', design: new Float64Array(zones.length).fill(0.01), beta: 32, stress: { finished: true } });
+  expect(empty.loads[0]?.stress?.finished).toBe('not-carried');
+
+  const { part: { surface, faces }, grid } = await open(false);
+  const on = (face: number) => Uint32Array.from([...faces.ofTriangle.keys()].filter((t) => faces.ofTriangle[t] === face));
+  const turning = await run({
+    kind: 'analyze-part', surface, grid, material: { young: 2000, poisson: 0.3 }, parameters: { penalty: 3, epsilon: 1e-6, filterRadius: 1.5 * CELL, conservatism: 0.5 },
+    conditions: [{ type: 'fixed', triangles: on(8), components: [true, true, true] }, { type: 'force', triangles: on(0), force: [0, 0, 10], per: 'total', aim: 'any' }],
+  });
+  const design = () => new Float64Array(turning.zones.length).fill(0.5);
+  await run({ kind: 'evaluate', design: design(), beta: 1 });
+  await expect(run({ kind: 'evaluate', design: design(), beta: 1, stress: { finished: false } })).rejects.toThrow(/bad-input.*uncertain direction/);
 });

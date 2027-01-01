@@ -87,8 +87,15 @@ A page can determine the designs itself and use the core only for the analysis:
 
 1. `analyze-part` discretizes the part once with its conditions and loads.
 2. `evaluate` takes a design and returns compliance and volume with their derivatives, for one or several loads. It is repeated for each
-   iteration.
+   iteration. With `stress` it also returns a mean of the von Mises stress under each load with its derivative, and on request the highest
+   stress of the finished part.
 3. `deform` returns stress and displacement of the solid part under each load.
+
+The mean of `stress` belongs to the design and has a derivative. The value `finished` belongs to the solid part and has none, because the place of
+the highest stress can change from one design to the next. The mean costs one more solution for each load and `finished` another one, so each
+iteration can ask for what it needs. The solution for `finished` can take several times as long as the others, above all for designs with many
+intermediate densities. Both leave the other values of this and of later evaluations unchanged. The field requires version 1.1.0; an
+older core ignores it, and the field `stress` is then missing in the result.
 
 ### Displacements of a finished part
 

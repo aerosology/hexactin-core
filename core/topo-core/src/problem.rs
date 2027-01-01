@@ -137,7 +137,7 @@ pub struct Problem {
     /// A cell may have several; they add up.
     pub face_springs: Vec<FaceSpring>,
     pub contacts: Vec<Contact>,
-    /// Nodes at which a [limited stress](Parameters::max_stress) may be higher, one flag per node, or empty for none: at
+    /// Nodes at which a [limited](Parameters::max_stress) or evaluated stress may be higher, one flag per node, or empty for none: at
     /// the edges of supports and loads the stress has no value of its own, it grows with every finer mesh.
     pub spared: Vec<bool>,
     /// One per cell.
