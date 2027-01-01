@@ -94,13 +94,15 @@ and three solutions of the filter equation. Body forces add a term, see [below](
 \rho_e^{\text{new}} = \mathrm{clip}\!\left( \rho_e \sqrt{\frac{-\,\partial c / \partial \rho_e}{\lambda\; \partial V / \partial \rho_e}} \right) .
 ```
 
+With several [load cases](load-cases.md), $`c`$ is the weighted mean of their compliances. For the worst of them the next method is used.
 `clip` limits the change per iteration to `moveLimit` and the value to its bounds. The Lagrange multiplier $`\lambda`$ is found by bisection such
 that the volume constraint is satisfied.
 
-**The method of moving asymptotes** (MMA) [[4]](#references) serves the problems with two constraints described below and the minimum
-compliance with body forces. Each iteration replaces
+**The method of moving asymptotes** (MMA) [[4]](#references) serves the problems with two constraints described below, the worst of
+several load cases and the minimum compliance with body forces. Each iteration replaces
 objective and constraints by separable convex approximations, whose asymptotes adapt to the history of each variable. The subproblem is solved
-through its two Lagrange multipliers.
+through its two Lagrange multipliers. With body forces and for the worst load case the approximation of the compliance also has the derivatives of the previous design
+[[6]](#references), see [the formulas](load-cases.md#approximation). This is left out where it yields no minimum and after an increase of $`\beta`$.
 
 The bounds are $`[0, 1]`$ in general, $`[0.99, 1]`$ in prescribed solid zones and $`[0, 0.01]`$ in prescribed voids. The physical density of nodes
 that lie entirely within such a zone is set to exactly 1 or 0.
@@ -257,9 +259,9 @@ material than admissible, the material is not used.
 **Weight as the only load.** Without other loads and without a prescribed solid zone, the optimal part is an empty one. The optimization of such a
 problem is refused; the analysis of a given part is not.
 
-**Several loads.** With several [loads for an optimizer of the page](../../interface/README.md#using-an-optimizer-of-the-page), each one can have a body
-force of its own, such as an acceleration along another axis. The volumes $`w(\bar\rho_i)\, V_i`$ are the same for all of them and are computed once per
-design.
+**Several loads.** With several [load cases](load-cases.md) the body force acts in each of them. With [loads for an optimizer of the
+page](../../interface/README.md#using-an-optimizer-of-the-page), each one can have a body force of its own, such as an acceleration along another
+axis. The volumes $`w(\bar\rho_i)\, V_i`$ are the same for all of them and are computed once per design.
 
 The body force applies to all [objectives](#objectives). Under a limit on displacement or stress and for mechanisms, both include what
 the weight causes; for loads of uncertain direction the weight belongs to the fixed forces.
@@ -273,7 +275,8 @@ analyses. Afterwards each iteration updates it from the current solution for the
 ## Interruption and continuation
 
 A run held in memory continues bit for bit as if it had not been interrupted. A saved state contains the design variables, the ratio of the
-solid part to the design, $`\beta`$, the iteration counter, the active contacts and the asymptotes, but not the start vectors of the solvers. A run
+solid part to the design, $`\beta`$, the iteration counter, the active contacts, the asymptotes and, with body forces or for the worst load case, the last derivatives of the
+compliance, but not the start vectors of the solvers. A run
 continued from it agrees with the uninterrupted one within the tolerance of the solver.
 
 ---

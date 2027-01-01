@@ -24,24 +24,39 @@ pub struct Values {
     pub report: String,
 }
 
-/// On the cells of the run.
-pub fn evaluate(out: &mut Outcome, cx: &Context<'_>) -> Result<Values> {
+/// The numbers of the conditions that act in the load case `load`: of the forces only those it has, and the body forces that no case
+/// has.
+fn acting(part: &Computed, load: usize) -> Vec<usize> {
+    let Computed {
+        conditions, together, ..
+    } = part;
+    let acts = |n: &usize| match whole(&conditions[*n]) {
+        FaceCondition::Force { .. } | FaceCondition::ForceAt { .. } | FaceCondition::BodyForce { .. } => {
+            together.get(load).is_none_or(|own| own.contains(n)) || !together.iter().any(|case| case.contains(n))
+        }
+        _ => true,
+    };
+    (0..conditions.len()).filter(acts).collect()
+}
+
+/// On the cells of the run, for the load case with this number, from 0; without load cases it is 0.
+pub fn evaluate(out: &mut Outcome, load: usize, cx: &Context<'_>) -> Result<Values> {
     let Outcome { part, run } = out;
-    let Some(solid) = run.job_mut().solid(cx, part.level, 0)? else {
+    let Some(solid) = run.job_mut().solid(cx, part.level, load)? else {
         return Err("the result does not carry its loads yet: let it compute longer".into());
     };
-    let effects = run.effects(&solid, part.level, 0)?;
+    let effects = run.effects(&solid, part.level, load)?;
     let (stress, moved) = (solid.stress.as_chunks::<1>().0, solid.displacement.as_chunks::<3>().0);
     let taken_out;
     let (mesh, density, stress, displacement) = if let Some(volume) = &part.volume {
         let density = run.on_mesh(run.job().physical().as_chunks::<1>().0, 0)?;
-        let own = density.zip(run.on_mesh(stress, 0)?).zip(run.on_mesh(moved, 0)?);
+        let own = density.zip(run.on_mesh(stress, load)?).zip(run.on_mesh(moved, load)?);
         let ((density, stress), displacement) = own.ok_or("the run has lost its mesh")?;
         (&volume.mesh, density, stress, displacement)
     } else {
         let mut in_grid = (vec![[0.0]; run.nodes()], vec![[0.0; 3]; run.nodes()]);
-        run.read(stress, 0, &mut in_grid.0)?;
-        run.read(moved, 0, &mut in_grid.1)?;
+        run.read(stress, load, &mut in_grid.0)?;
+        run.read(moved, load, &mut in_grid.1)?;
         let (mesh, nodes) = cubes(&part.surface, &part.grid, cx)?;
         taken_out = mesh;
         let nodes = || nodes.iter().map(|n| *n as usize);
@@ -64,7 +79,11 @@ pub fn evaluate(out: &mut Outcome, cx: &Context<'_>) -> Result<Values> {
             "Evaluation on the {} cells of the run\n{}{}",
             mesh.kinds.len(),
             largest_of(&in_solid),
-            effects_of(&part.conditions, &effects)
+            effects_of(
+                acting(part, load)
+                    .into_iter()
+                    .map(|n| (n, &part.conditions[n], &effects[n]))
+            )
         ),
     })
 }
@@ -75,8 +94,16 @@ fn in_solid(density: &[f32], values: &[f32], level: f64) -> Vec<f32> {
     own.map(|(_, value)| *value).collect()
 }
 
-/// On two meshes along the surface of the result, `solid`; the values are those of the finer one.
-pub fn recalculate(part: Computed, solid: Surface, cx: &Context<'_>) -> Result<Values> {
+/// The surface of a result, cut where the part ends, for a [recalculation](recalculate)
+pub struct Cut {
+    part: Computed,
+    result: Surface,
+    /// The size of the cells to begin with
+    cell: f64,
+}
+
+/// `solid` is the surface of the result.
+pub fn cut_out(part: Computed, solid: Surface, cx: &Context<'_>) -> Result<Cut> {
     let pockets = pockets_of(&part, cx)?;
     let around = if pockets.is_empty() {
         solid
@@ -109,8 +136,16 @@ pub fn recalculate(part: Computed, solid: Surface, cx: &Context<'_>) -> Result<V
     // The cut may leave crumbs at the sides of the part, which no cell fits into.
     let bodies = cut.kept.iter().filter(|b| b.volume > cell * cell * cell);
     let result = tidy(&cut.surface, bodies.flat_map(|b| b.shells.iter().flatten().copied()));
-    let conditions = part.conditions.clone();
-    let mut job = Recalculation::new(result, &part.surface, part.material, conditions, cell, part.grid, cx)?;
+    Ok(Cut { part, result, cell })
+}
+
+/// On two meshes along the surface of the result; the values are those of the finer one. For one load case, as [`evaluate`].
+pub fn recalculate(cut: &Cut, load: usize, cx: &Context<'_>) -> Result<Values> {
+    let Cut { part, result, cell } = cut;
+    let acting = acting(part, load);
+    let conditions = acting.iter().map(|n| part.conditions[*n].clone()).collect();
+    let result = result.clone();
+    let mut job = Recalculation::new(result, &part.surface, part.material, conditions, *cell, part.grid, cx)?;
     while job.step(cx)? == Status::Running {}
     let done = job.take().ok_or("there are no values")?;
 
@@ -134,7 +169,8 @@ pub fn recalculate(part: Computed, solid: Surface, cx: &Context<'_>) -> Result<V
         ),
         None => "no second mesh to compare with, so the error is unknown\n".into(),
     };
-    report += &effects_of(&part.conditions, &done.values.effects);
+    let effects = acting.iter().zip(&done.values.effects);
+    report += &effects_of(effects.map(|(n, effect)| (*n, &part.conditions[*n], effect)));
     Ok(Values {
         file: vtu(&done.volume.mesh, at_nodes, cx)?,
         report,
@@ -205,10 +241,11 @@ fn largest_of(stress: &[f32]) -> String {
 }
 
 /// A line for each condition that does something, by its place in the job file.
-fn effects_of(conditions: &[FaceCondition], effects: &[Effect]) -> String {
+fn effects_of<'a>(effects: impl Iterator<Item = (usize, &'a FaceCondition, &'a Effect)>) -> String {
     let vector = |v: &[f64; 3]| v.map(|x| format!("{x:12.5e}")).join(" ");
     let mut text = String::new();
-    for (number, (condition, effect)) in (1..).zip(conditions.iter().zip(effects)) {
+    for (number, condition, effect) in effects {
+        let number = number + 1;
         let name = match whole(condition) {
             FaceCondition::Fixed { .. } => "fixed",
             FaceCondition::Force { .. } | FaceCondition::ForceAt { .. } => "force",
@@ -312,15 +349,16 @@ mod tests {
         })
     }
 
-    /// Both reports
-    fn reports(folder: &Folder, job: &Value) -> [String; 2] {
+    /// Both reports for the load case `load`
+    fn reports(folder: &Folder, job: &Value, load: usize) -> [String; 2] {
         let path = folder.0.join("job.json");
         std::fs::write(&path, job.to_string()).unwrap();
         with(|cx| {
             let mut out = optimize(&path, cx, None, |_| ()).unwrap();
-            let evaluated = evaluate(&mut out, cx).unwrap().report;
+            let evaluated = evaluate(&mut out, load, cx).unwrap().report;
             let solid = out.part.solid(cx).unwrap();
-            [evaluated, recalculate(out.part, solid, cx).unwrap().report]
+            let cut = cut_out(out.part, solid, cx).unwrap();
+            [evaluated, recalculate(&cut, load, cx).unwrap().report]
         })
     }
 
@@ -369,9 +407,43 @@ mod tests {
             let folder = Folder::new(name);
             let file = stl(&block(SIZE.map(|x| x * scale)));
             std::fs::write(folder.0.join("bar.stl"), file).unwrap();
-            for report in reports(&folder, &bar("bar.stl", Some(cell), scale)) {
+            for report in reports(&folder, &bar("bar.stl", Some(cell), scale), 0) {
                 expect_bar(&report, scale);
             }
+        }
+    }
+
+    /// A pull along x that one case has and a second one that only the other has; the body force across the bar belongs to the first.
+    #[test]
+    fn each_load_case_has_values_of_its_own() {
+        let folder = Folder::new("cases");
+        std::fs::write(folder.0.join("bar.stl"), stl(&block(SIZE))).unwrap();
+        let mut job = bar("bar.stl", Some(4.0), 1.0);
+        let more = [
+            json!({"type": "force", "faces": [1], "force": [-3.0 * PULL, 0, 0], "per": "total"}),
+            json!({"type": "body-force", "force": [0, 1e-3, 0]}),
+        ];
+        job["conditions"].as_array_mut().unwrap().extend(more);
+        job["cases"] =
+            json!([{"weight": 2, "forces": [2]}, {"weight": 1, "forces": [1]}, {"weight": 1, "forces": [1, 3]}]);
+        for report in reports(&folder, &job, 1) {
+            expect_bar(&report, 1.0);
+            assert!(!report.contains("condition 3"), "{report}");
+        }
+        let stretch =
+            |load: usize| reports(&folder, &job, load).map(|report| after(&report, "force: mean displacement"));
+        for moved in stretch(0) {
+            assert!((moved[0] / (-3.0 * STRETCH) - 1.0).abs() < 0.011, "{moved:?}");
+            assert!(moved[1].abs() < 1e-3 * STRETCH);
+        }
+        for moved in stretch(2) {
+            assert!(moved[1] > 1e-2 * STRETCH, "{moved:?}");
+        }
+        // In no case, so in each
+        job["cases"] = json!([{"weight": 2, "forces": [2]}, {"weight": 1, "forces": [1]}]);
+        let of = |load: usize| reports(&folder, &job, load).map(|report| after(&report, "force: mean displacement"));
+        for moved in [0, 1].into_iter().flat_map(of) {
+            assert!(moved[1] > 1e-2 * STRETCH, "{moved:?}");
         }
     }
 
@@ -397,7 +469,7 @@ mod tests {
         job["conditions"][1]["faces"] = json!([at("40.000")]);
         for symmetry in [json!([]), json!(["y"])] {
             job["symmetry"] = symmetry;
-            for report in reports(&folder, &job) {
+            for report in reports(&folder, &job, 0) {
                 expect_bar(&report, 1.0);
             }
         }
@@ -419,10 +491,11 @@ mod tests {
         std::fs::write(&path, job.to_string()).unwrap();
         with(|cx| {
             let mut out = optimize(&path, cx, None, |_| ()).unwrap();
-            let refused = |values: Result<Values>| values.err().expect("no values").to_string();
-            assert!(refused(evaluate(&mut out, cx)).contains("does not carry its loads"));
+            let refused = evaluate(&mut out, 0, cx).err().expect("no values").to_string();
+            assert!(refused.contains("does not carry its loads"));
             let solid = out.part.solid(cx).unwrap();
-            assert!(refused(recalculate(out.part, solid, cx)).contains("does not join its loads"));
+            let refused = cut_out(out.part, solid, cx).err().expect("no values").to_string();
+            assert!(refused.contains("does not join its loads"));
         });
     }
 

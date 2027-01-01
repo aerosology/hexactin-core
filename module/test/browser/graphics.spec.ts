@@ -156,7 +156,7 @@ for (const mirrored of [false, true]) test(`the stress of each load is the same 
   }
 });
 
-test('without a usable graphics card the processor computes and says why', async ({ page }) => {
+test('without a usable graphics card the processor computes and says why', { tag: '@single' }, async ({ page }) => {
   test.skip(test.info().project.name === 'chromium', 'has a card');
   const seen = await page.evaluate(async () => {
     const engine = topo.client({ graphics: true });

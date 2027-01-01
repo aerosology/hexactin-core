@@ -32,6 +32,10 @@ pub struct PartInGrid {
     pub conditions: Vec<FaceCondition>,
     /// Several loads, each of the forces with these numbers, counted from 0. Empty: one of all forces.
     pub together: Vec<Vec<usize>>,
+    /// As [`Problem::weights`]
+    pub weights: Vec<f64>,
+    /// As [`Problem::worst`]
+    pub worst: bool,
     pub chosen: Vec<Turn>,
     /// A mirroring of them may keep some loads and reverse others, and still only a share is computed.
     pub mirror_each: bool,
@@ -67,13 +71,13 @@ impl Start {
         self.take_share(conditions, cells, |cell| symmetry.computed_cell(grid.cells, cell).0)
     }
 
-    /// Whether the whole is computed in spite of a symmetry. An optimizer outside that is made for version 1.4 or older has designs of the
+    /// Whether the whole is computed in spite of a symmetry. An optimizer outside that is made for version 1.5 or older has designs of the
     /// whole with forces of uncertain direction.
     fn needs_whole(&self, conditions: &[FaceCondition]) -> bool {
         self.for_evaluation && conditions.iter().any(is_turning)
     }
 
-    /// Up to version 1.4 a symmetric part with forces of uncertain direction was computed as a whole. A design saved from there becomes that
+    /// Up to version 1.5 a symmetric part with forces of uncertain direction was computed as a whole. A design saved from there becomes that
     /// of the share: `of_cell` gives for each of the `whole` cells the computed one that stands for it.
     fn take_share(
         &mut self,
@@ -298,6 +302,8 @@ impl Stage {
                     material,
                     conditions,
                     together,
+                    weights,
+                    worst,
                     chosen,
                     mirror_each,
                     half,
@@ -323,7 +329,7 @@ impl Stage {
                     }
                     let (mut problem, mut acts) =
                         place_on_mesh(&surface, &volume, material, &conditions, folded.as_ref(), false, cx)?;
-                    acts.split(&mut problem, &together)?;
+                    acts.split(&mut problem, &together, &weights, worst)?;
                     spare(
                         &mut problem,
                         &surface,
@@ -362,8 +368,8 @@ impl Stage {
                         symmetry
                     }
                 };
-                let mut placed =
-                    place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?.split(&together)?;
+                let mut placed = place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?
+                    .split(&together, &weights, worst)?;
                 spare(
                     &mut placed.problem,
                     &surface,
@@ -481,7 +487,7 @@ impl Run {
             cx,
         )
         .and_then(|placed| {
-            let mut placed = placed.split(&part.together)?;
+            let mut placed = placed.split(&part.together, &part.weights, part.worst)?;
             spare(
                 &mut placed.problem,
                 &part.surface,
@@ -556,7 +562,7 @@ impl Run {
             Some(symmetry),
             cx,
         )?
-        .split(&part.together)?;
+        .split(&part.together, &part.weights, part.worst)?;
         let (inside, parameters) = (Some(inside), finer.parameters);
         spare(
             &mut problem,

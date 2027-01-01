@@ -1,6 +1,7 @@
 //! A design that an optimizer outside gave to [`Optimization::evaluate`]: kept in the solver for other forces and derivatives
 
-use super::{Optimization, contact_of, multiply};
+use super::analysis::multiply;
+use super::{Optimization, contact_of};
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::problem::Zone;
 use crate::symmetry::average;

@@ -78,6 +78,23 @@ pub fn sums<const N: usize>(pool: &Pool, len: usize, task: impl Fn(Range<usize>)
     std::array::from_fn(|n| pieces.iter().map(|piece| piece[n]).sum())
 }
 
+/// [`sums`] for a number of sums that is only known here. `task` adds to them, from 0.
+pub fn sums_of(pool: &Pool, len: usize, sums: usize, task: impl Fn(Range<usize>, &mut [f64]) + Sync) -> Vec<f64> {
+    let mut pieces = vec![0.0; len.div_ceil(PIECE) * sums];
+    let to = Parts::new(&mut pieces);
+    pool.run(len.div_ceil(PIECE), 2, &|i| {
+        // SAFETY: every piece has its own elements.
+        task(i * PIECE..((i + 1) * PIECE).min(len), unsafe {
+            to.part(i * sums, sums)
+        });
+    });
+    let mut all = vec![0.0; sums];
+    for piece in pieces.chunks_exact(sums) {
+        all.iter_mut().zip(piece).for_each(|(all, x)| *all += x);
+    }
+    all
+}
+
 /// The largest value, at least 0; NaN if there is one.
 pub fn largest(values: impl IntoIterator<Item = f64>) -> f64 {
     values

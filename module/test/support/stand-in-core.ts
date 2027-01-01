@@ -141,6 +141,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     zone_in_cone(...a: unknown[]) { this.add('cone', ...a); }
     zone_inside(...a: unknown[]) { this.add('inside', ...a); }
     act_together(...a: unknown[]) { this.add('together', ...a); }
+    worst() { this.add('worst'); }
     on_mesh(...a: unknown[]) { this.add('mesh', ...a); this.withMesh = true; }
     keep_symmetric(...a: unknown[]) { this.add('symmetric', ...a); }
     mirror_each() { this.add('each'); }

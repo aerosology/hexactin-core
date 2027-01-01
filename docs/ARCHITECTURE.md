@@ -98,9 +98,9 @@ flowchart TD
 ## Scope
 
 The material is homogeneous, isotropic and linearly elastic, and displacements are small. The only nonlinearity is the unilateral contact of
-bolts. Plasticity, large deformations and friction are not modeled. An optimization takes one load, which may consist of any number of forces
-acting together, including the weight of the part or its inertia under a uniform acceleration. Centrifugal forces, whose acceleration varies from
-place to place, are not modeled.
+bolts. Plasticity, large deformations and friction are not modeled. A load may consist of any number of forces acting together, including the
+weight of the part or its inertia under a uniform acceleration, and an optimization takes one load or several
+[load cases](architecture/load-cases.md). Centrifugal forces, whose acceleration varies from place to place, are not modeled.
 
 ## Notation
 

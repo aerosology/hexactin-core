@@ -1,7 +1,6 @@
 /**
  * The next design where optimality criteria do not do: of a part whose material is a load as well, so that a cell may harm by growing and the
- * volume is a limit that need not be reached; of a part that is to be good in the worst of its load cases; and of one with other limits than
- * that of its volume.
+ * volume is a limit that need not be reached; and of one with other limits than that of its volume.
  *
  * Written from publications:
  * - the approximation and its asymptotes, with all constants: K. Svanberg, "MMA and GCMMA - two methods for nonlinear optimization",
@@ -59,11 +58,11 @@ export class MovingAsymptotes {
   /** The gain of each aim and then of each limit at `last`. */
   private lastGains: readonly Float64Array[];
 
-  /** `memory` is that of a run that goes on. */
+  /** `memory` is that of a run that goes on. For the mean of load cases the core keeps as many numbers of another meaning, or none. */
   constructor(design: Float64Array, quantities: number, memory?: Float64Array) {
     const count = design.length;
-    if (memory && memory.length !== (3 + quantities) * count) throw new Error(DOES_NOT_FIT);
-    const part = (n: number) => memory?.slice(n * count, (n + 1) * count);
+    const part = (n: number) => (memory?.length ? memory.slice(n * count, (n + 1) * count) : undefined);
+    if (memory?.length && (memory.length !== (3 + quantities) * count || !part(2)?.every((distance) => distance > 0))) throw new Error(DOES_NOT_FIT);
     this.last = part(0) ?? design.slice();
     this.before = part(1) ?? design.slice();
     this.distance = part(2) ?? new Float64Array(count).fill(START);

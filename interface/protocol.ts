@@ -232,8 +232,8 @@ export interface OptimizeParameters {
   /**
    * From version 1.6.0 on, 1e-10 to 1e-5, 1e-8 when left out: the solver of each iteration ends once its residual has fallen to this share. For
    * the stiffest part, 1e-6 saves up to a third of the time and shifts the compliance by less than 0.1 %. A mechanism, `maxDisplacement` and
-   * `maxStress` should keep the default: their runs can take another path. The evaluation at the end always uses 1e-8. Ignored with `cases` or
-   * `vibration`.
+   * `maxStress` should keep the default: their runs can take another path. The evaluation at the end always uses 1e-8. Ignored with
+   * `vibration` and with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
    */
   readonly solverTolerance?: number;
 }
@@ -256,7 +256,7 @@ export interface DesignState {
   readonly beta: number;
   /** Whether the part pushes on heads and nuts of bolts, 1 or 0 for each piece. Found anew when empty. */
   readonly contact?: Uint8Array;
-  /** What the optimizer of a mechanism, with `maxDisplacement`, `maxStress` or a `body-force` remembers, four values per cell; with `cases` or `vibration` another number of them. */
+  /** What the optimizer of a mechanism, with `maxDisplacement`, `maxStress`, a `body-force` or `worst` remembers, a number of values per cell. */
   readonly asymptotes?: Float64Array;
   /**
    * With `maxDisplacement`: how many times as far as the design the finished part is taken to move. With `maxStress`: how many times the mean
