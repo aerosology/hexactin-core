@@ -6,6 +6,7 @@
 #![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 mod angle;
+mod fewer;
 mod fitted;
 mod iso;
 mod memory;
