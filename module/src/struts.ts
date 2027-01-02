@@ -1,4 +1,4 @@
-import type { DesignStrutsProgress, DesignStrutsResult, DesignStrutsSpec, FoundStruts, ReadStrutsSpec } from '../../interface/struts';
+import type { DesignStrutsProgress, DesignStrutsResult, DesignStrutsSpec, FoundStruts, ReadStrutsSpec, Struts } from '../../interface/struts';
 import type { JobId, JobResult, Surface } from '../../interface/protocol';
 import type { LoadedCore } from './core-load';
 import { issue } from './issue';
@@ -6,6 +6,7 @@ import type { RunningJob } from './jobs';
 import { actTogether, onPart, withoutWeight } from './problem';
 import { cutResult, loadCutter } from './result-mesh';
 import { tidy } from './result-tidy';
+import type { StrutFaces } from './step-save';
 
 type Api = LoadedCore['api'];
 type ReadStruts = InstanceType<Api['ReadStruts']>;
@@ -51,6 +52,20 @@ export function createStrutReading(api: Api, id: JobId, spec: ReadStrutsSpec): R
     },
     end: () => undefined,
   };
+}
+
+export function facesOfStruts(api: Api, id: JobId, { points, triangles }: Surface, { joints, ends, diameters }: Struts, deviation: number): StrutFaces {
+  const made = new api.StrutFaces(id, points, triangles, joints, ends, diameters, deviation);
+  try {
+    const bars = made.bars();
+    return {
+      surface: { points: made.points(), triangles: made.triangles() },
+      bars: Array.from({ length: bars.length / 2 }, (_, b) => ({ first: bars[2 * b] ?? 0, sides: bars[2 * b + 1] ?? 0 })),
+      leastVolume: (diameters.reduce((a, b) => Math.min(a, b), Infinity) / 3) ** 3,
+    };
+  } finally {
+    made.free();
+  }
 }
 
 /** The twin of `core/topo-cli/src/struts.rs`. */

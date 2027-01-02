@@ -75,7 +75,9 @@ The core for the browser.
 | `adjust.ts` | `createSurfaceAdjustment`: the job that moves the surface of a result until its limits just hold. |
 | `struts.ts` | `createStrutReading`, `createStrutDesign`: the jobs that read struts off a result and make a part of them. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
-| `step-save.ts` | `brepOf` and `solidOf`: a result as a body for STEP. |
+| `step-save.ts` | `solidOf` and `cutWithPart`: a result as a body for STEP, and its cut with the original part. |
+| `step-brep.ts` | `brepOf`: triangles and true cylinders in OpenCascade's own text format. |
+| `round-holes.ts` | `withoutRoundHoles`: finds and fills the round holes of a part of triangles, which then become true cylinders in STEP. |
 | `effects.ts` | `effectsOf` unpacks what each condition does. |
 | `issue.ts` | `issue`: an error with its code. |
 
@@ -83,7 +85,7 @@ The core for the browser.
 
 | File | Task |
 |---|---|
-| `from-earlier.ts` | `fromEarlier`: goes on with runs that an earlier version has saved: for the mean or the worst of load cases up to 1.6.1, with a limited stress up to 1.10.0, for the goals of a frequency up to 1.12.0. |
+| `from-earlier.ts` | `fromEarlier`: goes on with runs that an earlier version has saved: for the mean or the worst of load cases up to 1.6.1, with a limited stress up to 1.10.0, for the goals of a frequency up to 1.13.0. |
 
 ## `module/src/vibration`
 
@@ -226,11 +228,13 @@ Parts, their files and conditions.
 | `struts/size.rs` | The lightest joints and diameters for given struts. |
 | `struts/search.rs` | The search for other struts. |
 | `struts/solid.rs` | `solid`: the struts as a smooth surface. |
+| `struts/bars.rs` | `with_bars`: the smooth surface with true cylinders along the struts and few triangles between them, for STEP. |
 | `struts/design.rs` | `Design`, the job from struts to a part; `learn`: thicker where the recalculation finds too high a stress. |
 | `surface.rs` | `examine` a surface; `Links` between its triangles, from which the faces come. |
 | `repair.rs` | `repair` a surface. |
 | `weld.rs` | `Welder`: loose triangles to shared points. |
 | `iso.rs` | `iso_surface` around the density. |
+| `fewer.rs` | `fewer`: a closed surface with fewer triangles, nowhere farther from the given one than allowed. |
 | `stl.rs` | Reads STL. |
 | `scan.rs` | `Scanner`: words and numbers of a file, errors with their place. |
 | `memory.rs` | Arrays and a `Table` that report missing memory. |
@@ -296,7 +300,7 @@ What the module calls.
 | `part.rs` | `PartProblem`: a part with its conditions, call by call; `GridPlan`, `IsoSurface`. |
 | `optimize.rs` | `OptimizationJob`, `OptimizationParameters`, `GridProblem`; what a run returns. |
 | `recalculate.rs` | `RecalculationJob`. |
-| `struts.rs` | `ReadStruts`, `StrutLayout`, `DesignJob`. |
+| `struts.rs` | `ReadStruts`, `StrutLayout`, `DesignJob`, `StrutFaces`. |
 | `adjust.rs` | `SurfaceAdjustment`. |
 | `graphics.rs` | `Graphics`: the card as an `Accelerator`. |
 | `arrays.rs` | Copies of arrays for JavaScript. |

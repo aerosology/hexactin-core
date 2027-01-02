@@ -1,5 +1,5 @@
 /**
- * Runs for load cases that were saved by version 1.6.1 or before, with `maxStress` by 1.10.0 or before, and with `vibration` by 1.12.0 or before. These
+ * Runs for load cases that were saved by version 1.6.1 or before, with `maxStress` by 1.10.0 or before, and with `vibration` by 1.13.0 or before. These
  * had an optimizer of its own for them.
  */
 import type { DesignState } from '../../../interface/protocol';

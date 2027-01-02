@@ -15,7 +15,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.13.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.14.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -95,7 +95,7 @@ From version 1.5.0 on `optimize-part` takes the fields of [cases.ts](cases.ts):
   case. See [load cases](../docs/architecture/load-cases.md).
 - **Natural frequency.** With `vibration` the slowest natural frequency becomes high, or the part light with a `leastFrequency`. `frequency` of
   the result is that of the finished part. See [natural frequency as the goal](../docs/architecture/frequency-goal.md).
-- **Several limits.** From version 1.13.0 on `maxStress`, `maxDisplacement` and `leastFrequency` can be combined, with and without `cases`. An older
+- **Several limits.** From version 1.14.0 on `maxStress`, `maxDisplacement` and `leastFrequency` can be combined, with and without `cases`. An older
   core refuses the combinations with `bad-input`. See [several limits](../docs/architecture/optimization.md#several-limits).
 
 `find-frequencies` and `find-buckling` examine a finished part given by its density, see
@@ -113,7 +113,9 @@ From version 1.9.0 on a result can be rebuilt as round struts. Input and results
 2. `design-struts` determines diameters and joints, searches for other struts on request, and returns a smooth part with its stress. With `struts` it
    starts from a layout that the user has changed.
 
-Both keep the optimization of the core, so `resume` is still possible afterwards. To save the part, its surface `around` is passed to `save-result`. The
+Both keep the optimization of the core, so `resume` is still possible afterwards. To save the part, its surface `around` is passed to `save-result`. For a
+STEP file `struts` of the result should be passed as well: from version 1.12.0 on the struts then become true cylinders, with few plane facets at the joints
+between them. An older core ignores the field and writes every triangle of `around` as a facet, which yields a file several times as large. The
 method is described in [Rebuilding a result as struts](../docs/architecture/struts.md).
 
 ### Surface

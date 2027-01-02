@@ -323,6 +323,38 @@ fn where_the_material_holds_nothing_the_whole_part_is_computed() {
     });
 }
 
+/// Before they are thick again, the cells are determined anew. What was computed shows well enough what goes where.
+#[test]
+fn struts_that_turn_thin_do_not_bring_the_whole_part_back() {
+    on(4, |cx| {
+        let mut before = PLAIN.start(cx).unwrap();
+        go(&mut before, cx, 50);
+        assert!(share(&before) < 0.65, "{}", share(&before));
+        let mut from = state(&before);
+        let computed: Vec<bool> = from.design.iter().map(|x| *x > 0.0).collect();
+        for (cell, x) in from.design.iter_mut().enumerate() {
+            if (15..20).contains(&(cell % 40)) {
+                *x = x.min(0.1);
+            }
+        }
+        let mut run = Case {
+            from: Some(from),
+            ..PLAIN
+        }
+        .start(cx)
+        .unwrap();
+        go(&mut run, cx, 51);
+        let now = state(&run).design;
+        assert!(computed.iter().zip(&now).all(|(before, x)| !before || *x > 0.0));
+        assert!(
+            share(&run) < share(&before) + 0.05,
+            "{} {}",
+            share(&run),
+            share(&before)
+        );
+    });
+}
+
 #[test]
 fn the_best_design_outlives_a_change_of_what_is_computed() {
     on(4, |cx| {

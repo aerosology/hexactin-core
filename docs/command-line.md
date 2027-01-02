@@ -93,7 +93,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 | `cases` | No | Groups of forces that do not act at the same time, see [Load cases](#load-cases) |
 | `worst` | No | `true`: the worst of the `cases` counts instead of their mean |
 | `vibration` | No | A natural frequency becomes the goal or a limit, see [Natural frequency](#natural-frequency) |
-| `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. With `"nearMaterial": 3` the small cubes are then computed only up to this distance from the material, see [Small cells near the material only](architecture/cells.md#small-cells-near-the-material-only); requires version 1.12.0. |
+| `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. With `"nearMaterial": 3` the small cubes are then computed only up to this distance from the material, see [Small cells near the material only](architecture/cells.md#small-cells-near-the-material-only); requires version 1.13.0. |
 | `struts` | For `--struts` | What the struts have to keep, see [A part made of struts](#a-part-made-of-struts) |
 | `adjust` | For `--adjust` | The limits for the surface, see [A surface moved to the limits](#a-surface-moved-to-the-limits) |
 
@@ -195,7 +195,7 @@ cases need not behave alike. Only the symmetric share of the part is computed.
 **Results.** `--evaluate` and `--recalculate` write one file for each load case, `values-1.vtu`, `values-2.vtu` and so on for `values.vtu`.
 
 The method is described in [Load cases](architecture/load-cases.md). These entries require version 1.7.0, together with
-`maxStress` version 1.11.0, together with `maxDisplacement` version 1.13.0.
+`maxStress` version 1.11.0, together with `maxDisplacement` version 1.14.0.
 
 ### Natural frequency
 
@@ -226,7 +226,7 @@ the part becomes as light as possible instead, and its lowest natural frequency 
 the program prints the frequency of the finished part.
 
 The whole part is computed, also with `symmetry`. Not available for mechanisms and forces of uncertain direction. The method is described in
-[Natural frequency as the goal](architecture/frequency-goal.md). This entry requires version 1.13.0.
+[Natural frequency as the goal](architecture/frequency-goal.md). This entry requires version 1.14.0.
 
 ### Parameters
 
@@ -249,7 +249,7 @@ All of these are required. Further parameters apply to certain problems:
 |---|---|---|
 | `maxCompliance` | Mechanisms, required; not permitted otherwise | Upper limit of the compliance |
 | `conservatism` | Forces of uncertain direction, required; without effect otherwise | Weight of the scatter of the compliance, 0 to 1 |
-| `maxDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. Together with `maxStress` it requires version 1.13.0: the part then keeps both limits. |
+| `maxDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. Together with `maxStress` it requires version 1.14.0: the part then keeps both limits. |
 | `maxStress` | Minimum weight, optional | Makes the part as light as possible with a von Mises stress of at most this value. The stress is not limited within one `filterRadius` of supports and loads; supports that hold a face only along its normal are not excepted. Single iterations can exceed the value by some percent. The same restrictions apply. |
 | `bendingModes` | Mesh files, optional | `true` improves the bending of hexahedra, so thin walls need fewer cells, see [Incompatible modes](architecture/cells.md#incompatible-modes) |
 | `solverTolerance` | All, optional | Relative residual at which the solver ends in each iteration, $`10^{-10}`$ to $`10^{-5}`$, default $`10^{-8}`$. $`10^{-6}`$ saves up to a third of the time. For minimum compliance it [changes the compliance by less than 0.1 %](notes/optimization.md#accuracy-of-the-solutions). With `maxDisplacement` or `maxStress` a run that does not settle ends with another part, on average as good. Mechanisms should keep the default. Requires version 1.6.0. |

@@ -5,7 +5,7 @@
  */
 import type { AdjustSurfaceProgress, AdjustSurfaceResult, AdjustSurfaceSpec } from './adjust';
 import type { CasesOfPart, FindBucklingResult, FindBucklingSpec, FindFrequenciesResult, FindFrequenciesSpec, SearchProgress } from './cases';
-import type { DesignStrutsProgress, DesignStrutsResult, DesignStrutsSpec, ReadStrutsResult, ReadStrutsSpec } from './struts';
+import type { DesignStrutsProgress, DesignStrutsResult, DesignStrutsSpec, ReadStrutsResult, ReadStrutsSpec, Struts } from './struts';
 
 /** Rises with every change that a page or a core written for the number before would not understand: not before version 2.0 of the core. */
 export const INTERFACE = 3;
@@ -215,13 +215,13 @@ export interface OptimizeParameters {
   /**
    * The part then becomes as light as possible, and the finished part moves nowhere farther than this length; a run that ends early may
    * still be off. If even the full part moves farther, `bad-input` says by how much; with a `body-force` nothing does, and the part may end
-   * beyond the limit, see `Iteration`. Not for mechanisms and forces of uncertain direction. From version 1.13.0 on it goes with `maxStress`, with
+   * beyond the limit, see `Iteration`. Not for mechanisms and forces of uncertain direction. From version 1.14.0 on it goes with `maxStress`, with
    * the `leastFrequency` of a `vibration` and with several `cases`: the part then keeps all limits in every one of them.
    */
   readonly maxDisplacement?: number;
   /**
    * The part becomes as light as possible, and the von Mises stress of the finished part comes close to this value from below, unless another limit
-   * keeps it lower. Up to version 1.12.0 not together with `maxDisplacement`. The place of the highest stress jumps, so single iterations, also the last one, may be some percent above it. In a
+   * keeps it lower. Up to version 1.13.0 not together with `maxDisplacement`. The place of the highest stress jumps, so single iterations, also the last one, may be some percent above it. In a
    * part it does not count closer than one `filterRadius` to the faces of supports, springs, bolts and forces: at their edges the stress has
    * no value of its own and grows with every smaller cell. Faces that a support holds along their normal only are no such places, and in an
    * example of blocks it counts everywhere. If even the full part has more, the run ends with nearly all of the material and without an
@@ -241,14 +241,14 @@ export interface OptimizeParameters {
    * the stiffest part, 1e-6 saves up to a third of the time and shifts the compliance by less than 0.1 %. With `maxDisplacement` and
    * `maxStress` it saves as much; where the material still swings at the end of a run, every value leads to another part, on average as good.
    * A mechanism should keep the default: nobody has examined what a larger one does to it. The evaluation at the end always uses 1e-8.
-   * Ignored up to version 1.12.0 with `vibration`, up to version 1.10.0 with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
+   * Ignored up to version 1.13.0 with `vibration`, up to version 1.10.0 with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
    */
   readonly solverTolerance?: number;
   /**
    * From version 1.8.0 on, only with `maxDisplacement`, `maxStress` or `leastFrequency`; off when left out. The result is then not the last design but the
    * lightest one whose finished part meets all limits, see `OptimizeResult.kept`: where struts are about as thin as the cells, the last one may be far off
    * by chance. Only designs with the largest β that has one count, from β = 8 on, and with `continuation` only those of the small cells. The
-   * run itself stays the same. Without effect up to version 1.12.0 with `vibration`, and up to version 1.10.0 with `cases` and `maxStress`: there such a
+   * run itself stays the same. Without effect up to version 1.13.0 with `vibration`, and up to version 1.10.0 with `cases` and `maxStress`: there such a
    * run took up to 30 iterations more than `maxIterations` until its part met the limit, which a later version leaves to this option.
    */
   readonly keepsBest?: boolean;
@@ -263,7 +263,7 @@ export interface MeshContinuation {
    */
   readonly coarseIterations: number;
   /**
-   * From version 1.12.0 on, earlier ones ignore it. After the large cells only the small ones up to this distance from the material are computed,
+   * From version 1.13.0 on, earlier ones ignore it. After the large cells only the small ones up to this distance from the material are computed,
    * in the length unit of the part, at least `filterRadius`. They move along with the material: every 10 iterations it is determined anew which
    * ones they are. A thin part in a large space takes less time and memory; the result changes slightly. What the large cells show only faintly
    * is lost, so they need enough iterations to form all struts; as long as the material does not join every load with a support, all cells are
@@ -287,7 +287,7 @@ export interface DesignState {
    * With `maxDisplacement`: how many times as far as the design the finished part is taken to move. With `maxStress`: how many times the mean
    * stress of the design its highest one is taken to be. With `leastFrequency`: how many times 1 / frequency² of the design that of the finished
    * part is taken to be. 1 when left out. From version 1.11.0 on with several `cases` and `maxStress` one number for each of them. With several limits,
-   * from version 1.13.0 on, for each case one of the displacement and one of the stress, and at the end that of the frequency. Below 0 as long as the finished
+   * from version 1.14.0 on, for each case one of the displacement and one of the stress, and at the end that of the frequency. Below 0 as long as the finished
    * part does not carry the load or a mass, except with `maxDisplacement` alone.
    */
   readonly finished?: number | readonly number[];
@@ -682,7 +682,7 @@ export interface Iteration {
   readonly stress?: number;
   /** With `vibration`: the slowest natural frequency of the design. */
   readonly frequency?: number;
-  /** From version 1.13.0 on, with `leastFrequency`: that of the finished part, estimated and left out as `stress`. */
+  /** From version 1.14.0 on, with `leastFrequency`: that of the finished part, estimated and left out as `stress`. */
   readonly finishedFrequency?: number;
   readonly volume: number;
   readonly change: number;
@@ -781,6 +781,11 @@ export interface SaveResultSpec {
   readonly level: number;
   /** From version 1.9.0 on. A closed surface instead of the one around the dense parts, such as that of `design-struts`; it is cut in the same way. */
   readonly around?: Surface;
+  /**
+   * From version 1.12.0 on, for the format `step`: the struts of which `design-struts` made `around`. Their straight parts become true cylinders, and
+   * the joints between them few flat faces, for which `deviation` has to be above zero. About a thirtieth of the thinnest diameter is a good one.
+   */
+  readonly struts?: Struts;
   /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */
   readonly deviation: number;
   /** Triangles with a support, and with a force. Without any force every body at a support is kept, without a support all are. */
@@ -799,7 +804,7 @@ export interface SaveResultSpec {
 export interface SaveResultResult {
   readonly kind: 'save-result';
   readonly bytes: Uint8Array;
-  /** Flat faces left of the surface of the result, and triangles of the part. */
+  /** Flat faces left of the surface of the result, and triangles of the part. With `struts` all faces of the file count as those of the result. */
   readonly faces: { readonly ofResult: number; readonly ofPart: number };
   readonly volume: number;
   readonly bodies: number;

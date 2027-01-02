@@ -28,8 +28,8 @@ export interface Swinging {
 
 /**
  * What `optimize-part` takes in addition. Without `cases` all forces act together. `cases` and `vibration` go neither with an `output` nor with an
- * `aim`. Up to version 1.12.0 they did not go with `maxDisplacement`; from which version on they go with `continuation`: `cases` from 1.7.0 on, with
- * `maxStress` from 1.11.0 on, `vibration` from 1.13.0 on.
+ * `aim`. Up to version 1.13.0 they did not go with `maxDisplacement`; from which version on they go with `continuation`: `cases` from 1.7.0 on, with
+ * `maxStress` from 1.11.0 on, `vibration` from 1.14.0 on.
  */
 export interface CasesOfPart {
   /**
@@ -43,9 +43,9 @@ export interface CasesOfPart {
   readonly mirrorEach?: boolean;
   /**
    * The slowest natural frequency is to become high, or the part light with at least `leastFrequency` once it is finished; `volumeFraction` is then
-   * without effect. From version 1.13.0 on `leastFrequency` goes together with `maxStress` and `maxDisplacement`, and the part keeps all limits
+   * without effect. From version 1.14.0 on `leastFrequency` goes together with `maxStress` and `maxDisplacement`, and the part keeps all limits
    * in every one of the `cases`. Without such a limit the `cases` are only looked at, and without them no force acts: `deformation` is then
-   * `not-carried`. All of a symmetric part is computed, whatever `mirrorEach` says. Up to version 1.12.0 not with `mirrorEach` or a `mesh`.
+   * `not-carried`. All of a symmetric part is computed, whatever `mirrorEach` says. Up to version 1.13.0 not with `mirrorEach` or a `mesh`.
    */
   readonly vibration?: Swinging & { readonly leastFrequency?: number };
 }
