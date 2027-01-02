@@ -228,6 +228,7 @@ Parts, their files and conditions.
 | `struts/linear.rs` | Linear programs whose limits may be broken at a price. |
 | `struts/size.rs` | The lightest joints and diameters for given struts. |
 | `struts/search.rs` | The search for other struts. |
+| `struts/tangled.rs` | `price` of struts that overlap, `joined` gives two of them a joint in common. |
 | `struts/shape.rs` | `Shape`: the formula of the struts and the joints between them; `images` across the planes of symmetry. |
 | `struts/solid.rs` | `solid`: the struts as a smooth surface. |
 | `struts/form.rs` | `Form`: what a part of struts is made of, as numbers that a page keeps. |

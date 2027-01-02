@@ -4,7 +4,8 @@
 use super::dense::random;
 use super::frame::{Case, Layout};
 use super::size::{Effort, Settings, Sized, size};
-use crate::vector::{Vec3, add, dot, length, scale, sub};
+use super::tangled::passing;
+use crate::vector::{Vec3, add, length, scale, sub};
 use topo_core::job::Context;
 use topo_core::math::exp;
 
@@ -26,9 +27,6 @@ const LONGER: Effort = Effort {
 /// How much worse a design may be after the short look, and in the end at the start of the search, in merit
 const WORSE: f64 = 0.05;
 const WARM: f64 = 0.012;
-/// Cosine of the least angle between struts that a change may make, 20 degrees. At a smaller one they lie within each other for more than three
-/// diameters, where the frame counts what they share twice.
-const SHARPEST: f64 = 0.94;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -38,12 +36,13 @@ enum Kind {
     Less,
     Straight,
     Merge,
+    Join,
 }
 
 /// How often a kind of change is tried
 fn weight(kind: Kind) -> f64 {
     match kind {
-        Kind::Brace | Kind::Across => 3.0,
+        Kind::Brace | Kind::Across | Kind::Join => 3.0,
         Kind::Less => 2.5,
         Kind::Straight | Kind::Merge => 1.0,
         // There is one for every slender bar, and few of them help.
@@ -154,28 +153,6 @@ impl Layout {
     }
 }
 
-/// The cosine of the smallest angle at which struts meet, also with their images
-fn sharpest(case: &Case, layout: &Layout) -> f64 {
-    let mut most = -1.0f64;
-    for (j, p) in layout.joints.iter().enumerate() {
-        let mut ways: Vec<Vec3> = vec![];
-        for (_, other) in layout.others(j) {
-            let way = sub(layout.joints[other], *p);
-            let way = scale(way, 1.0 / length(way).max(f64::MIN_POSITIVE));
-            for across in 0..8 {
-                // Within a plane a strut is its own image, and only those of a joint on a plane meet there.
-                let is_other = |d: usize| case.planes[d] && p[d] == 0.0 && way[d] != 0.0;
-                if (0..3).all(|d| across >> d & 1 == 0 || is_other(d)) {
-                    let image = [0, 1, 2].map(|d| if across >> d & 1 == 1 { -way[d] } else { way[d] });
-                    most = ways.iter().fold(most, |most, way| most.max(dot(*way, image)));
-                    ways.push(image);
-                }
-            }
-        }
-    }
-    most
-}
-
 /// Every change of the struts that makes sense
 fn changes(case: &Case, settings: &Settings, layout: &Layout) -> Vec<(Kind, Layout)> {
     let mut all = vec![];
@@ -205,6 +182,12 @@ fn changes(case: &Case, settings: &Settings, layout: &Layout) -> Vec<(Kind, Layo
             }
         }
     }
+    let joined = passing(case, layout, settings.least);
+    all.extend(
+        joined
+            .iter()
+            .filter_map(|both| Some((Kind::Join, layout.joined(both)?))),
+    );
     let is_free = |from: Vec3, to: Vec3, pads: [Option<usize>; 2]| {
         length(sub(from, to)) > 0.6 * settings.far
             && case.space.around(from, to, pads, settings.thick).0 > -0.3 * settings.far
@@ -298,6 +281,7 @@ impl Search {
             Kind::Less,
             Kind::Straight,
             Kind::Merge,
+            Kind::Join,
         ];
         let there: Vec<Kind> = kinds
             .into_iter()
@@ -338,9 +322,6 @@ impl Search {
         let Some(found) = size(case, &short.layout, &short.shares, settings, effort, cx) else {
             return;
         };
-        if sharpest(case, &found.layout) > SHARPEST.max(sharpest(case, &self.now.layout)) {
-            return;
-        }
         let worse = found.merit - self.now.merit;
         if worse < -1e-4 || luck < exp(-worse / warm.max(1e-7)) {
             self.now = found;
@@ -352,11 +333,11 @@ impl Search {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::struts::space::Space;
 
-    fn case(planes: [bool; 3]) -> Case {
+    pub fn case(planes: [bool; 3]) -> Case {
         Case {
             planes,
             pads: vec![],
@@ -403,25 +384,5 @@ mod tests {
         assert_eq!(left(&[[0, 1], [0, 2]]), 1, "both ends on one pad");
         assert_eq!(left(&[[0, 1], [0, 4]]), 2, "its image goes on");
         assert_eq!(left(&[[0, 1], [0, 4], [4, 5]]), 2, "in the plane nothing goes on");
-    }
-
-    #[test]
-    fn the_smallest_angle_is_found_also_to_an_image() {
-        let of = |joints: &[Vec3], bars: &[[usize; 2]], planes: [bool; 3]| {
-            let mut layout = Layout {
-                joints: joints.to_vec(),
-                pads: vec![None; joints.len()],
-                ..Layout::default()
-            };
-            bars.iter().for_each(|ends| layout.add_bar(*ends, 1.0, true));
-            sharpest(&case(planes), &layout)
-        };
-        let joints = [[0.0; 3], [3.0, 4.0, 0.0], [0.0, 5.0, 0.0], [3.0, 9.0, 0.0]];
-        let none = [false; 3];
-        assert_eq!(of(&joints, &[[0, 1]], none), -1.0);
-        assert!((of(&joints, &[[0, 1], [2, 0]], none) - 0.8).abs() < 1e-12);
-        assert!((of(&joints, &[[0, 1]], [true, false, false]) - 0.28).abs() < 1e-12);
-        assert_eq!(of(&joints, &[[0, 2]], [true, false, false]), -1.0, "in the plane");
-        assert_eq!(of(&joints, &[[1, 3]], [true, false, false]), -1.0, "beside the plane");
     }
 }
