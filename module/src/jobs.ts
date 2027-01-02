@@ -630,7 +630,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       case 'save-result':
         return createSaving(
           spec, () => surfaceAround(id, spec), (around, struts) => facesOfStruts(api, id, around, struts, spec.deviation), (shape) => smoothStruts(api, id, shape),
-          (cut) => smoothFacesOf(api, id, cut, spec.surface, spec.pockets ?? [], Math.max(...spec.grid.size), spec.deviation),
+          (cut, deviation) => smoothFacesOf(api, id, cut, spec.surface, spec.pockets ?? [], Math.max(...spec.grid.size), deviation),
         );
       case 'save-mesh':
         return saveMesh(id, spec);

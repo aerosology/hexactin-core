@@ -788,13 +788,14 @@ export interface SaveResultSpec {
   readonly struts?: Struts;
   /**
    * From version 1.15.0 on, with `struts`: `shape` of `design-struts`. All faces are then smooth: true cylinders, and a few curved ones at each joint. Where
-   * that fails, the joints have flat faces as without it, see `smooth` of the result.
+   * that fails, from version 1.16.0 on many curved faces follow `around` as with `smooth`, and only where that fails as well the joints have flat faces as
+   * without it, see `smooth` of the result.
    */
   readonly shape?: Float64Array;
   /**
    * From version 1.16.0 on, for the format `step` and without `struts`: the surface of the result becomes few curved faces. `deviation` has to be above
-   * zero, and a few places may be up to three quarters of a cell off. What cannot be followed that closely is refused. A result that fills the part is
-   * written as without `smooth`.
+   * zero, about a fifth of a cell is a good one. A few places may be farther off, up to three quarters of a cell or 3.75 times `deviation`. What cannot
+   * be followed that closely is refused. A result that fills the part is written as without `smooth`.
    */
   readonly smooth?: boolean;
   /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */
@@ -824,7 +825,7 @@ export interface SaveResultResult {
   readonly joined: boolean;
   /** From version 1.15.0 on, for struts in the format `step`: whether the file has smooth faces instead of flat ones at the joints. True also for curved faces. */
   readonly smooth?: boolean;
-  /** With `smooth` of `SaveResultSpec`: the farthest that the curved faces are from the surface of the result. */
+  /** From version 1.16.0 on, for curved faces as with `smooth` of `SaveResultSpec`: the farthest that they are from the surface of the result. */
   readonly farthest?: number;
 }
 

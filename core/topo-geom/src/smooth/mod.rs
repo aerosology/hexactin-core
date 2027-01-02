@@ -116,6 +116,8 @@ pub struct Skin {
 
 /// Sides of a patch in cells of the optimization. Smaller ones follow the steps between the cells.
 const SIDE: f64 = 2.0;
+/// A smoothed surface has no such steps, and its cells may be finer than it needs: cells of at least so many times the allowed deviation will do.
+const WIDEST: f64 = 5.0;
 /// Thin walls and sharp edges need shorter sides: tried one after the other until one is good.
 const FINER: [f64; 3] = [1.0, 0.7, 0.5];
 /// How far the surface goes on beyond the part, in sides of a patch
@@ -142,6 +144,7 @@ pub fn smooth(shape: &Shape<'_>, uncut: &Surface, deviation: f64, cx: &Context<'
     if !(shape.cell.is_finite() && shape.cell > 0.0 && deviation.is_finite() && deviation > 0.0) {
         return bad("smooth faces need a size of the cells and a deviation above zero");
     }
+    let cell = shape.cell.max(WIDEST * deviation);
     let sheet = sheet(shape, [0.0; 3], cx)?;
     let free = shape
         .surface
@@ -163,18 +166,18 @@ pub fn smooth(shape: &Shape<'_>, uncut: &Surface, deviation: f64, cx: &Context<'
     let result = Cut {
         free,
         part,
-        cell: shape.cell,
+        cell,
         deviation,
     };
     let mut best: Option<(Skin, usize)> = None;
     for finer in FINER {
-        let (side, cell) = (finer * SIDE * shape.cell, finer * shape.cell);
-        let around = beyond::surface(&result.free, &uncut, &result.part, BEYOND * side, cell, cx)?;
+        let side = finer * SIDE * cell;
+        let around = beyond::surface(&result.free, &uncut, &result.part, BEYOND * side, finer * cell, cx)?;
         let (mut skin, mut folds) = (Skin::default(), Some(0));
         let mut all = vec![];
         for shell in beyond::shells(&around)? {
             // The others are around loose bodies, or crumbs beyond the part.
-            let is_real = |p: &Vec3| result.part.contains(*p) && result.free.within(*p, 0.25 * shape.cell);
+            let is_real = |p: &Vec3| result.part.contains(*p) && result.free.within(*p, 0.25 * cell);
             if shell.points.iter().any(is_real) {
                 let own = skin.add(&shell, &result, side, &mut all, cx)?;
                 folds = folds.zip(own).map(|(all, own)| all + own);
@@ -189,15 +192,15 @@ pub fn smooth(shape: &Shape<'_>, uncut: &Surface, deviation: f64, cx: &Context<'
             .into_iter()
             .zip(&result.free.corners)
         {
-            if off > skin.farthest && !result.part.within(middle([*a, *b, *c]).0, SPLINTER * shape.cell) {
+            if off > skin.farthest && !result.part.within(middle([*a, *b, *c]).0, SPLINTER * cell) {
                 skin.farthest = off;
             }
             skin.more += 0.5 * out * length(cross(sub(*b, *a), sub(*c, *a)));
         }
         let is_good = folds == 0 && skin.farthest <= GOOD * deviation;
-        let rank = |skin: &Skin, folds: usize| (skin.farthest > FAR * shape.cell, folds, skin.farthest);
+        let rank = |skin: &Skin, folds: usize| (skin.farthest > FAR * cell, folds, skin.farthest);
         let is_better = |(known, its): &(Skin, usize)| rank(&skin, folds) < rank(known, *its);
-        if skin.farthest <= MOST * shape.cell && best.as_ref().is_none_or(is_better) {
+        if skin.farthest <= MOST * cell && best.as_ref().is_none_or(is_better) {
             best = Some((skin, folds));
         }
         if is_good {

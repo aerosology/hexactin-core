@@ -180,6 +180,19 @@ fn a_ball_with_a_hollow_is_round_whatever_its_unit_and_its_cells() {
     });
 }
 
+/// As after smoothing, whose cells are finer than those of the optimization
+#[test]
+fn finer_cells_take_no_more_faces_for_the_same_deviation() {
+    with_threads(2, |cx| {
+        let outside =
+            |finer: f64| move |p: Vec3| distance(p, [16.2 * finer, 15.1 * finer, 15.4 * finer]) - 12.0 * finer;
+        let coarse = faces([32, 30, 31], 1.0, &outside(1.0), 0.2, cx).unwrap();
+        let fine = faces([64, 60, 62], 0.5, &outside(2.0), 0.4, cx).unwrap();
+        let (coarse, fine) = (coarse.sides.len() as f64, fine.sides.len() as f64);
+        assert!((fine / coarse - 1.0).abs() < 0.2, "{fine} {coarse}");
+    });
+}
+
 #[test]
 fn any_number_of_threads_gives_the_same_faces() {
     let skins = [1, 4].map(|threads| with_threads(threads, |cx| ball(1, 1.0, cx)));

@@ -31,7 +31,8 @@ minimize the squared distance to the surface plus a price for an uneven control 
 collapse. Conversely, what lies farther from all patches than `deviation`, such as the end of a thin fin, draws the nearest place of a patch. Inside the part
 the distance is that to the triangles of the result itself, so a slender strut keeps its volume.
 
-**Choice.** A side of a patch is about two cells long. The result is accepted if no patch runs backwards and no place inside the part is farther off than twice
+**Choice.** A side of a patch is about two cells long, or ten times `deviation` if that is longer: a smoothed surface shows no steps, and its cells may be
+finer than it needs. The result is accepted if no patch runs backwards and no place inside the part is farther off than twice
 `deviation`. Otherwise a layout of slightly different size is tried, then patches with 0.7 and 0.5 times the length. The distance is measured in both
 directions, from the patches to the surface and back, so nothing can be missing unnoticed. A result that is more than three quarters of a cell off is
 refused. Splinters closer than a tenth of a cell to a side of the part are not counted.
@@ -52,6 +53,11 @@ In the cloud with four threads, native; `deviation` 0.2 cells:
 The volume of these differs by at most 0.2 % from that of the triangles, that of a round strut with a diameter of 4 cells by 0.7 %.
 
 OpenCascade then takes between 5 and 12 s, in one thread. Results are the same bit for bit with any number of threads.
+
+## Struts
+
+A part made of struts has faces of its own, see [results](results.md). Where these fail at a joint, the method on this page follows the whole surface of
+the struts with a deviation of a fifth of a cell. That takes far more patches.
 
 ## Limits
 

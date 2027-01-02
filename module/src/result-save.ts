@@ -14,6 +14,9 @@ import { uncutShape, type StrutShape } from './strut-shape';
 const MOST = { faces: 170_000, triangles: 700_000 };
 const tooLarge = () => issue('bad-input', 'the file would become too large. Allow a larger deviation, or save as STL');
 
+/** In cells: what curved faces may deviate from struts of which they follow the surface. */
+const CURVED = 0.2;
+
 /** What a cut leaves at a side of the part is no body but a crumb if it is smaller than that. */
 const leastBodyOf = ({ diameters }: Struts) => (diameters.reduce((a, b) => Math.min(a, b), Infinity) / 3) ** 3;
 
@@ -21,7 +24,7 @@ const leastBodyOf = ({ diameters }: Struts) => (diameters.reduce((a, b) => Math.
 export async function createSaving(
   { format, surface: part, grid, deviation, held, loaded, moved, pockets = [], bytes: original, struts, shape, smooth = false }: SaveResultSpec,
   resultOf: () => Surface, facesOf: (around: Surface, struts: Struts) => StrutFaces, smoothOf: (shape: Float64Array) => StrutShape | null,
-  curvedOf: (cut: CutResult) => SmoothFaces,
+  curvedOf: (cut: CutResult, deviation: number) => SmoothFaces,
 ): Promise<RunningJob> {
   const isCurved = format === 'step' && !struts && smooth;
   if (isCurved && !(deviation > 0)) throw issue('bad-input', 'curved faces need a largest deviation above zero');
@@ -30,7 +33,7 @@ export async function createSaving(
   let fraction = 0;
   let result: SaveResultResult | undefined;
 
-  function* solidOfStruts(kernel: OcctKernel, around: Surface, struts: Struts, cut: CutResult): Generator<number, { readonly solid: Shape; readonly isSmooth: boolean }> {
+  function* solidOfStruts(kernel: OcctKernel, around: Surface, struts: Struts, cut: CutResult): Generator<number, { readonly solid: Shape; readonly isSmooth: boolean; readonly farthest?: number }> {
     const whole = partInStep(kernel, original ?? part, pockets);
     yield 0.2;
     const smooth = shape ? smoothOf(shape) : null;
@@ -39,6 +42,14 @@ export async function createSaving(
         const uncut = uncutShape(kernel, smooth, cut, leastBodyOf(struts));
         yield 0.35;
         return { solid: yield* cutWithPart(kernel, whole, uncut, cut), isSmooth: true };
+      } catch {
+        // Other smooth faces may do.
+      }
+    }
+    if (shape) {
+      try {
+        const faces = curvedOf(cut, CURVED * Math.max(...grid.size));
+        return { solid: yield* solidOfCurves(kernel, faces, cut), isSmooth: true, farthest: faces.farthest };
       } catch {
         // Flat facets are a file all the same.
       }
@@ -81,18 +92,18 @@ export async function createSaving(
     const about = { kind: 'save-result', volume: kept.reduce((sum, { volume }) => sum + volume, 0), bodies: kept.length, loose: loose.length, joined, faces } as const;
     if (!kernel) return { ...about, bytes: new Uint8Array(stlOf(tidy(surface, kept.flatMap(({ shells }) => shells.flat())))) };
     yield 0.1;
-    const made = isCurved ? curvedOf(cut) : null;
+    const made = isCurved ? curvedOf(cut, deviation) : null;
     // A result that fills the part has nothing to smooth.
     const curved = made && made.bodies.patches.length > 0 ? made : null;
-    const { solid, isSmooth } = ofStruts ? yield* solidOfStruts(kernel, around, ofStruts, cut)
-      : curved ? { solid: yield* solidOfCurves(kernel, curved, cut), isSmooth: true }
-      : { solid: yield* solidOfResult(kernel, cut), isSmooth: false };
+    const { solid, isSmooth, farthest } = ofStruts ? yield* solidOfStruts(kernel, around, ofStruts, cut)
+      : curved ? { solid: yield* solidOfCurves(kernel, curved, cut), isSmooth: true, farthest: curved.farthest }
+      : { solid: yield* solidOfResult(kernel, cut), isSmooth: false, farthest: undefined };
     // A body may have kept all its triangles.
     const count = kernel.subShapeCount(solid, 'face');
     if (count > MOST.faces) throw tooLarge();
     yield 0.9;
     const ofSolid = { faces: { ofResult: count, ofPart: 0 }, bodies: kernel.subShapeCount(solid, 'solid'), smooth: isSmooth };
-    return { ...about, ...((ofStruts ?? curved) && ofSolid), ...(curved && { volume: kernel.getVolume(solid), farthest: curved.farthest }), bytes: new TextEncoder().encode(kernel.exportStep(solid)) };
+    return { ...about, ...((ofStruts ?? curved) && ofSolid), ...(farthest !== undefined && { volume: kernel.getVolume(solid), farthest }), bytes: new TextEncoder().encode(kernel.exportStep(solid)) };
   }
 
   const steps = work();
