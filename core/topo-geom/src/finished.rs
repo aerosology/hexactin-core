@@ -3,7 +3,10 @@
 
 mod around;
 
-use crate::place::{Allowed, Placed, Together, masses_fall_onto_themselves, place, symmetries, symmetry, turns};
+use crate::place::{
+    Allowed, FaceCondition, Placed, Together, is_load, masses_fall_onto_themselves, place, refuse_loads, symmetries,
+    symmetry, turns,
+};
 use crate::run::PartInGrid;
 use crate::scan::bad;
 use around::Around;
@@ -75,6 +78,28 @@ impl FinishedPart {
         if self.load >= self.part.together.len().max(1) {
             return bad(&format!("there is no load {}", self.load));
         }
+        Ok(())
+    }
+
+    /// Of several loads only the chosen one stays. What acts in the others alone becomes a force of 0, and every condition keeps its number.
+    fn leave_out_others(&mut self) -> Result<(), JobError> {
+        let PartInGrid {
+            conditions, together, ..
+        } = &mut self.part;
+        let is_weight = |n: usize| matches!(conditions.get(n), Some(FaceCondition::BodyForce { .. }));
+        refuse_loads(
+            conditions.len(),
+            |n| conditions.get(n).is_some_and(is_load),
+            is_weight,
+            together,
+        )?;
+        let Some(chosen) = together.get(self.load).cloned() else {
+            return Ok(());
+        };
+        for other in together.iter().flatten().filter(|n| !chosen.contains(n)) {
+            conditions[*other] = FaceCondition::BodyForce { force: [0.0; 3] };
+        }
+        *together = vec![chosen];
         Ok(())
     }
 
@@ -185,13 +210,13 @@ impl FinishedPart {
     ) -> Result<Find<Buckling>, JobError> {
         self.check()?;
         self.part.swinging = None;
-        let load = self.part.together.get(self.load).cloned();
+        self.leave_out_others()?;
         let Share {
             job,
             grid,
             density,
             symmetry,
-        } = self.share(&Vec::from_iter(load), false, card, cx)?;
+        } = self.share(&self.part.together, false, card, cx)?;
         let on = (grid, self.part.material);
         Ok(Find {
             search: Buckling::new(cx, job, on, (density, self.level), BUCKLINGS)?,

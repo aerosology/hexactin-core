@@ -5,7 +5,7 @@ pub mod vibrations;
 
 use crate::at_part::AtPart;
 use crate::discretization::Grid;
-use crate::eigen::{Part, Start, smooth_of_all_kinds};
+use crate::eigen::{Found, Part, Search, Start, smooth_of_all_kinds};
 use crate::grid::corners;
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::opt::{Optimization, Rough};
@@ -60,6 +60,25 @@ impl<A> Moving<A> {
     fn smooth(&self, grid: &Grid) -> Result<Vec<Start>, JobError> {
         let places = try_collect(self.at.nodes.iter().map(|node| grid.place_of(*node as usize)))?;
         smooth_of_all_kinds(&places, self.job.kinds().len())
+    }
+}
+
+impl<A: Acts> Moving<A> {
+    /// Goes on with the `search`, and refuses a part that its supports do not hold. Those found at the end
+    fn step(&mut self, cx: &Context<'_>, search: &mut Search) -> Result<Option<Vec<Found>>, JobError> {
+        let found = match search.step(cx, self) {
+            Err(JobError::NotConverged { .. }) => return Err(loose()),
+            found => found?,
+        };
+        if let Some(Found { kind, shape, .. }) = search.doubtful(cx)? {
+            let force = self.acts.on(cx, kind, &shape)?;
+            drop(shape);
+            let force = self.of_all(cx, &force)?;
+            self.job
+                .displace(cx, self.number(kind), &force, false)?
+                .ok_or_else(loose)?;
+        }
+        Ok(found)
     }
 }
 

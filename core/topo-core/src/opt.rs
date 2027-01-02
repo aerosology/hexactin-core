@@ -826,7 +826,7 @@ impl Optimization {
     }
 
     /// Takes a finished part instead of a design: solid where `density`, one value per node, exceeds `level`. Bodies
-    /// that join no load with a support are left out of the volumes, as if they were void. Finds for each load which contacts hold.
+    /// that join no load with a support are left out, as if they were void. Finds for each load which contacts hold.
     pub fn place_density(&mut self, cx: &Context<'_>, density: Vec<f64>, level: f64) -> Result<Volumes, JobError> {
         if density.len() != self.on.nodes() || !density.iter().all(|x| x.is_finite()) || !level.is_finite() {
             return Err(JobError::BadInput(
@@ -874,8 +874,8 @@ impl Optimization {
         self.placed = None;
         self.evaluated = Evaluated::None;
         self.physical = density;
-        for (rho, share) in self.physical.iter_mut().zip(self.on.volume_shares()) {
-            *rho = if *share > 0.0 { *rho } else { 0.0 };
+        for ((rho, share), idle) in self.physical.iter_mut().zip(self.on.volume_shares()).zip(&volumes.idle) {
+            *rho = if *share > 0.0 && !idle { *rho } else { 0.0 };
         }
         let pieces = self.search.as_ref().map_or(self.state.contact.len(), |s| s.holds.len());
         if pieces > 0 {

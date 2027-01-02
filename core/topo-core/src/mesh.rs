@@ -843,18 +843,15 @@ impl Discretization for Free {
     }
 
     fn node_volumes(&self) -> Result<Vec<f64>, JobError> {
-        solid::volumes(self, &try_vec(1.0, self.nodes())?, 0.5, None)
+        Ok(solid::volumes(self, &try_vec(1.0, self.nodes())?, 0.5, None)?.of_nodes)
     }
 
     fn solid_node_volumes(&self, physical: &[f64], level: f64) -> Result<Vec<f64>, JobError> {
-        solid::volumes(self, physical, level, None)
+        Ok(solid::volumes(self, physical, level, None)?.of_nodes)
     }
 
     fn solid_volumes(&self, physical: &[f64], level: f64, load: &[f64]) -> Result<Volumes, JobError> {
-        Ok(Volumes {
-            of_nodes: solid::volumes(self, physical, level, Some(load))?,
-            in_cells: vec![],
-        })
+        solid::volumes(self, physical, level, Some(load))
     }
 
     fn around_bodies(&self, physical: &[f64], level: f64, at: &dyn Fn(usize) -> bool) -> Result<Vec<bool>, JobError> {

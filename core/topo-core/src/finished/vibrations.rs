@@ -85,7 +85,7 @@ impl Vibrations {
 
     /// Solves for one force. Those found at the end, the slowest first
     pub fn step(&mut self, cx: &Context<'_>) -> Result<Option<Vec<Vibration>>, JobError> {
-        let Some(found) = self.search.step(cx, &mut self.part)? else {
+        let Some(found) = self.part.step(cx, &mut self.search)? else {
             return Ok(None);
         };
         let first = found.first().map_or(0.0, |one| one.value);

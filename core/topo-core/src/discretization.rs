@@ -133,6 +133,8 @@ pub struct Volumes {
     pub of_nodes: Vec<f64>,
     /// For each cell of a grid the share of each of its eighths, numbered as its corners; empty for a free mesh
     pub in_cells: Vec<[f64; 8]>,
+    /// Which nodes belong to bodies that are left out
+    pub idle: Vec<bool>,
 }
 
 /// Of the design, at the quadrature points. At a density ρ the stress σ of solid material under the same strain counts as √ρ σ:
@@ -176,7 +178,7 @@ pub trait Discretization {
     fn set_solid(&mut self, cx: &Context<'_>, physical: &[f64], level: f64) -> Result<(), JobError>;
 
     /// What is solid as in [`Discretization::set_solid`]. Bodies that join no node with a `load`, three values per node,
-    /// with a support count as void.
+    /// with a support are left out, as if they were void.
     fn solid_volumes(&self, physical: &[f64], level: f64, load: &[f64]) -> Result<Volumes, JobError>;
 
     /// The integral of the shape function of each node over the part: how much of a force per volume it carries. 0 for what

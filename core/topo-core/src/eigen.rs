@@ -31,6 +31,8 @@ use vectors::{add, combine, empty, products, replace};
 /// Vectors that are asked for together. Two struts that are alike, or vibrations of the same frequency, as of a square rod, need as many.
 const BLOCK: usize = 3;
 const MOST_ROUNDS: usize = 300;
+/// Without an exact movement after so many rounds, something may be wrong with the part. Most searches are over by then.
+const DOUBTFUL: usize = 30;
 /// What is still wrong with a movement, relative to its value: that is off by less, by about the square of this without close neighbors. Of
 /// many values within a few percent of each other more could take a mixture for one of them.
 const EXACT: f64 = 0.003;
@@ -348,6 +350,18 @@ impl Search {
     /// If the search [among many](Search::among_many) was given up before the next value was exact: this is about it, or less than it.
     pub fn open(&self) -> Option<f64> {
         self.open
+    }
+
+    /// If no movement is exact after many rounds, once the one with the largest value: where nothing holds the part, it is none of a vibration, and
+    /// the search would not end.
+    pub fn doubtful(&self, cx: &Context<'_>) -> Result<Option<Found>, JobError> {
+        let is_new = self.moved.iter().all(Option::is_none);
+        let wrong = self
+            .wrong
+            .as_ref()
+            .filter(|wrong| self.rounds == DOUBTFUL && is_new && wrong.from == 0);
+        let first = wrong.map(|wrong| self.end(cx.pool, &wrong.best, 1)).transpose()?;
+        Ok(first.into_iter().flatten().next())
     }
 
     /// Solves for one force. Those found at the end, the largest first

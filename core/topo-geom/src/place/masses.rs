@@ -46,7 +46,7 @@ pub(crate) struct Together<'a> {
     pub swinging: Option<&'a Swinging>,
 }
 
-fn is_load(condition: &FaceCondition) -> bool {
+pub(crate) fn is_load(condition: &FaceCondition) -> bool {
     match condition {
         FaceCondition::Within { condition, .. } => is_load(condition),
         FaceCondition::Force { force, .. } | FaceCondition::ForceAt { force, .. } => *force != [0.0; 3],
