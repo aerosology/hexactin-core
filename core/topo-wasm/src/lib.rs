@@ -11,6 +11,7 @@ mod memory;
 mod optimize;
 mod part;
 mod recalculate;
+mod smooth;
 mod struts;
 
 use std::sync::{Mutex, PoisonError};

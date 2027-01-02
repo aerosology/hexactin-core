@@ -83,6 +83,9 @@ function box([from, to]: readonly [Vec3, Vec3], scale: number): Surface {
   return { points, triangles: Uint32Array.from(sides.flatMap(([a, b, c, d]) => [a, b, c, a, c, d])) };
 }
 
+/** Too coarse for curved faces that follow the surface */
+const COARSE = { cells: [1, 1, 1], size: [5, 5, 5], origin: [0, 0, 0] } as const;
+
 let id = 10;
 async function save(scale = 1, more: Partial<JobSpec<'save-result'>> = {}): Promise<SaveResultResult> {
   const none = new Uint32Array();
@@ -189,12 +192,18 @@ describe('a STEP file of struts', () => {
     }
   });
 
-  it('has flat facets at the joints if smooth faces do not fit', async () => {
+  it('has curved faces that follow its surface if those of the joints do not fit, and flat facets if these do not either', async () => {
     // A joint cannot be seen from its middle if its zone is a thin needle.
     const needle = [1, 0, 0.3, 7, 0, 0.3, 8, 0.01, 0.01, 0, 0, 0];
-    const { smooth, bytes } = await save(1, { ...formed(1), shape: shapeOf(1, [[needle]]) });
-    expect(smooth).toBe(false);
-    expect(read(bytes)).toMatchObject({ isValid: true, solids: 1 });
+    const broken = { ...formed(1), shape: shapeOf(1, [[needle]]) };
+    const curved = await save(1, broken);
+    expect(curved.smooth).toBe(true);
+    expect(curved.farthest).toBeLessThan(0.75);
+    expect(read(curved.bytes)).toMatchObject({ isValid: true, solids: 1 });
+    const flat = await save(1, { ...broken, grid: COARSE });
+    expect(flat.smooth).toBe(false);
+    expect(flat.farthest).toBeUndefined();
+    expect(read(flat.bytes)).toMatchObject({ isValid: true, solids: 1 });
   });
 
   it('has flat facets with numbers that are no shape, or that have another body', async () => {
@@ -203,7 +212,7 @@ describe('a STEP file of struts', () => {
     // A ball of its own in a corner, as a zone
     const beside = shapeOf(1, [[[1, 6, 3, 2, 6, 3, 2.5, 0.2, 0.2, 0, 0, 0]]]);
     for (const other of [newer, new Float64Array(), shape.with(7, 99), beside]) {
-      const { smooth, bytes, bodies } = await save(1, { ...formed(1), shape: other });
+      const { smooth, bytes, bodies } = await save(1, { ...formed(1), shape: other, grid: COARSE });
       expect([smooth, bodies]).toEqual([false, 1]);
       expect(read(bytes)).toMatchObject({ isValid: true, solids: 1 });
     }

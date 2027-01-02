@@ -67,3 +67,18 @@ fn what_does_not_fit_together_is_refused() {
     assert!(OpenFile::from_step(&corners, &[[0, 1, 2]], vec![0]).is_err());
     assert!(OpenFile::from_step(&corners[..2], &[[0, 1, 2]], vec![0]).is_err());
 }
+
+#[test]
+fn two_faces_that_skip_points_of_their_edge_with_the_same_chord_stay_closed() {
+    // A wedge whose lower edge bends a little. Both sides beside it skip one of its two inner points, and then both of them, with the same chords.
+    let [a, p, q, b] = [[0.0, 0.0, 0.0], [1.0, 0.0, -1e-3], [2.0, 0.0, -1e-3], [3.0, 0.0, 0.0]];
+    let [c, d] = [[1.5, 1.0, 2.0], [1.5, -1.0, 2.0]];
+    let front = [[a, p, q], [a, q, b], [a, b, c]].map(|[x, y, z]| [y, x, z]);
+    let back = [[a, p, q], [a, q, b], [a, b, d]];
+    let ends = [[a, d, c], [b, c, d]].map(|[x, y, z]| [x, z, y]);
+    let triangles = [front.as_slice(), &back, &ends].concat();
+    let part = read(&triangles, vec![0, 0, 0, 1, 1, 1, 2, 3]).unwrap();
+    assert_eq!((part.report.crowded_edges.len(), part.surface.triangles.len()), (0, 12));
+    let volume = part.report.volume.unwrap();
+    assert!((volume - 2.0).abs() < 1e-12, "{volume}");
+}

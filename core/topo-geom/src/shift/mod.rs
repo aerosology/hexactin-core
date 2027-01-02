@@ -5,6 +5,7 @@ mod field;
 mod search;
 mod thickness;
 
+pub(crate) use field::sheet;
 pub use field::{Shape, Shifting};
 pub use search::{Adjustment, Learned, Limit, Limits, Tried, check};
 

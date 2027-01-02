@@ -225,7 +225,7 @@ the part becomes as light as possible instead, and its lowest natural frequency 
 **Output of the program.** Each iteration shows the lowest frequency of the partly dense design, with `leastFrequency` that of the finished part. At the end
 the program prints the frequency of the finished part.
 
-**Symmetry.** Mirror planes normal to an axis divide what is computed if they also map the devices onto each other; up to version 1.15.0 the whole
+**Symmetry.** Mirror planes normal to an axis divide what is computed if they also map the devices onto each other; up to version 1.16.0 the whole
 part was computed.
 
 Not available for mechanisms and forces of uncertain direction. The method is described in

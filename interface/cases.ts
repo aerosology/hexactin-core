@@ -45,7 +45,7 @@ export interface CasesOfPart {
    * The slowest natural frequency is to become high, or the part light with at least `leastFrequency` once it is finished; `volumeFraction` is then
    * without effect. From version 1.14.0 on `leastFrequency` goes together with `maxStress` and `maxDisplacement`, and the part keeps all limits
    * in every one of the `cases`. Without such a limit the `cases` are only looked at, and without them no force acts: `deformation` is then
-   * `not-carried`. Up to version 1.15.0 all of a symmetric part was computed, whatever `mirrorEach` said. Up to version 1.13.0 not with `mirrorEach` or a `mesh`.
+   * `not-carried`. Up to version 1.16.0 all of a symmetric part was computed, whatever `mirrorEach` said. Up to version 1.13.0 not with `mirrorEach` or a `mesh`.
    */
   readonly vibration?: Swinging & { readonly leastFrequency?: number };
 }
