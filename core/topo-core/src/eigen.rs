@@ -7,6 +7,9 @@
 //! over, so K u is known all the same, and nothing wrong gets into the values. Only the way to them could be longer; with a tenth of the
 //! movement missing it is not.
 //!
+//! Of a symmetric part a share is enough. Its movements are of several kinds, each kept or reversed at each of the planes, and neither K nor G
+//! joins two kinds. One search goes through all of them, so that only the largest values of the whole part are made exact, not those of each kind.
+//!
 //! All vectors are in double precision: a movement without its share of all others is small, and with less precision its forces no longer
 //! belong to it. On slender struts that put values up to 20 % off.
 
@@ -68,22 +71,31 @@ pub fn eigen(matrix: &[Vec<f64>]) -> Vec<(f64, Vec<f64>)> {
 
 /// What the search asks for, with three values per node each
 pub trait Part {
-    /// The movement under a force without what is left of it, of which about `tolerance` may be missing
-    fn displace(&mut self, cx: &Context<'_>, force: &[f64], tolerance: f64) -> Result<Rough, JobError>;
+    /// Of how many kinds the movements are that have nothing to do with each other. They count from 0.
+    fn kinds(&self) -> usize {
+        1
+    }
+    /// The movement under a force of this kind without what is left of it, of which about `tolerance` may be missing
+    fn displace(&mut self, cx: &Context<'_>, kind: usize, force: &[f64], tolerance: f64) -> Result<Rough, JobError>;
     /// G u
-    fn forces(&self, cx: &Context<'_>, u: &[f64]) -> Result<Vec<f64>, JobError>;
+    fn forces(&self, cx: &Context<'_>, kind: usize, u: &[f64]) -> Result<Vec<f64>, JobError>;
 }
+
+/// With its kind
+pub type Start = (usize, Vec<f64>);
 
 #[derive(Clone, Debug)]
 pub struct Found {
     pub value: f64,
+    pub kind: usize,
     pub shape: Vec<f64>,
 }
 
 struct Movement {
     value: f64,
+    kind: usize,
     shape: Vec<f64>,
-    /// Of each vector
+    /// Of each vector of its kind
     shares: Vec<f64>,
 }
 
@@ -105,16 +117,25 @@ pub struct Search {
     /// So many vectors are kept, each with its forces; then the best `kept` of them are, and the search goes on.
     most: usize,
     kept: usize,
+    kinds: Vec<Kind>,
+    asked: Vec<Start>,
+    /// What each of them does, once it is known
+    moved: Vec<Option<Rough>>,
+    /// That of the force solved for last: another one costs the solver some work.
+    last: usize,
+    wrong: Option<Wrong>,
+    rounds: usize,
+}
+
+/// What is known of the movements of one kind
+#[derive(Default)]
+struct Kind {
     /// `vectors[i]` · `held[j]` is 1 for i = j, otherwise 0.
     vectors: Vec<Vec<f64>>,
     /// K times each
     held: Vec<Vec<f64>>,
     /// `vectors[i]` · G `vectors[j]`
     matrix: Vec<Vec<f64>>,
-    asked: Vec<Vec<f64>>,
-    moved: Vec<Rough>,
-    wrong: Option<Wrong>,
-    rounds: usize,
 }
 
 /// `to` += `factor` `x`
@@ -134,9 +155,9 @@ fn made(pool: &Pool, vectors: &[Vec<f64>], shares: &[f64]) -> Result<Vec<f64>, J
     Ok(sum)
 }
 
-/// Smooth movements of the whole part that share no symmetry, so that nothing that is looked for is missing in them. They depend on the place
+/// Smooth movements of all places that share no symmetry, so that nothing that is looked for is missing in them. They depend on the place
 /// only, not on the mesh.
-pub fn smooth_movements(places: &[[f64; 3]]) -> Result<Vec<Vec<f64>>, JobError> {
+fn smooth_movements(places: &[[f64; 3]]) -> Result<Vec<Vec<f64>>, JobError> {
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for p in places {
         low = std::array::from_fn(|d| low[d].min(p[d]));
@@ -162,22 +183,31 @@ pub fn smooth_movements(places: &[[f64; 3]]) -> Result<Vec<Vec<f64>>, JobError> 
     Ok(all)
 }
 
+/// Those for the movements of each of so many kinds
+pub fn smooth_of_all_kinds(places: &[[f64; 3]], kinds: usize) -> Result<Vec<Start>, JobError> {
+    let of = |kind| Ok(smooth_movements(places)?.into_iter().map(move |one| (kind, one)));
+    let all = (0..kinds).map(of).collect::<Result<Vec<_>, JobError>>()?;
+    Ok(all.into_iter().flatten().collect())
+}
+
 impl Search {
-    /// The `wanted` largest values that are not below `least`. `places` of the nodes. `from`: movements to begin with beside those without
-    /// symmetry, those of a part that is nearly the same.
+    /// The `wanted` largest values of all kinds that are not below `least`. `places` of the nodes. `from`: movements to begin with beside those
+    /// without symmetry, those of a part that is nearly the same.
     pub fn new(
         cx: &Context<'_>,
         part: &dyn Part,
         places: &[[f64; 3]],
         wanted: usize,
         least: f64,
-        mut from: Vec<Vec<f64>>,
+        mut from: Vec<Start>,
     ) -> Result<Self, JobError> {
-        let fits = |movement: &Vec<f64>| movement.len() == 3 * places.len() && movement.iter().all(|x| x.is_finite());
+        let fits = |(kind, movement): &Start| {
+            *kind < part.kinds() && movement.len() == 3 * places.len() && movement.iter().all(|x| x.is_finite())
+        };
         if !from.iter().all(fits) {
             return Err(JobError::BadInput("a movement needs three values for each node".into()));
         }
-        from.extend(smooth_movements(places)?);
+        from.extend(smooth_of_all_kinds(places, part.kinds())?);
         Self::only_from(cx, part, wanted, least, &from)
     }
 
@@ -187,10 +217,12 @@ impl Search {
         part: &dyn Part,
         wanted: usize,
         least: f64,
-        from: &[Vec<f64>],
+        from: &[Start],
     ) -> Result<Self, JobError> {
-        let asked = from.iter().map(|movement| part.forces(cx, movement));
-        let asked = asked.collect::<Result<Vec<_>, _>>()?;
+        let asked = from
+            .iter()
+            .map(|(kind, movement)| Ok((*kind, part.forces(cx, *kind, movement)?)));
+        let asked = asked.collect::<Result<Vec<_>, JobError>>()?;
         let kept = wanted + 2 * BLOCK;
         Ok(Self {
             wanted,
@@ -199,11 +231,10 @@ impl Search {
             counts: None,
             most: 4 * kept,
             kept,
-            vectors: vec![],
-            held: vec![],
-            matrix: vec![],
+            kinds: (0..part.kinds()).map(|_| Kind::default()).collect(),
+            moved: asked.iter().map(|_| None).collect(),
             asked,
-            moved: vec![],
+            last: 0,
             wrong: None,
             rounds: 0,
         })
@@ -222,18 +253,24 @@ impl Search {
     /// Solves for one force. Those found at the end, the largest first
     pub fn step(&mut self, cx: &Context<'_>, part: &mut dyn Part) -> Result<Option<Vec<Found>>, JobError> {
         cx.check_cancelled()?;
-        if let Some(force) = self.asked.get(self.moved.len()) {
-            self.moved.push(part.displace(cx, force, TOLERANCE)?);
+        let open = |n: &usize| self.moved[*n].is_none();
+        let all = 0..self.asked.len();
+        let same = all.clone().filter(open).find(|n| self.asked[*n].0 == self.last);
+        if let Some(next) = same.or_else(|| all.clone().find(open)) {
+            let (kind, force) = &self.asked[next];
+            self.moved[next] = Some(part.displace(cx, *kind, force, TOLERANCE)?);
+            self.last = *kind;
         }
-        if self.moved.len() < self.asked.len() {
+        if self.moved.iter().any(Option::is_none) {
             return Ok(None);
         }
         self.rounds += 1;
-        let (asked, moved) = (std::mem::take(&mut self.asked), std::mem::take(&mut self.moved));
+        let asked = std::mem::take(&mut self.asked);
+        let moved: Vec<Rough> = std::mem::take(&mut self.moved).into_iter().flatten().collect();
         let mut found = 0;
         let before = self.wrong.take();
         if let Some(Wrong { best, from }) = &before {
-            let is_exact = |(i, (force, moved)): (usize, (&Vec<f64>, &Rough))| {
+            let is_exact = |(i, ((_, force), moved)): (usize, (&Start, &Rough))| {
                 let value = best[from + i].value;
                 // Below 0 only where the solver stopped far too early to tell.
                 let off = dot(cx.pool, &moved.displacement, force).sqrt();
@@ -258,12 +295,12 @@ impl Search {
                 });
             }
         }
-        if self.vectors.len() + moved.len() > self.most {
+        if self.kinds.iter().map(|kind| kind.vectors.len()).sum::<usize>() + moved.len() > self.most {
             self.restart(cx.pool)?;
         }
-        for (mut force, moved) in asked.into_iter().zip(moved) {
+        for ((kind, mut force), moved) in asked.into_iter().zip(moved) {
             add(cx.pool, -1.0, &moved.left, &mut force);
-            self.add(cx, part, moved.displacement, force)?;
+            self.kinds[kind].add(cx, (part, kind), moved.displacement, force)?;
         }
         let best = self.best(cx.pool, self.wanted + BLOCK)?;
         if let Some(before) = before {
@@ -278,7 +315,8 @@ impl Search {
             return Ok(Some(self.end(Some(Wrong { best, from }), from)));
         }
         for movement in best[from..].iter().take(BLOCK) {
-            self.asked.push(self.left(cx, part, movement)?);
+            self.asked.push((movement.kind, self.left(cx, part, movement)?));
+            self.moved.push(None);
         }
         self.wrong = Some(Wrong { best, from });
         Ok(None)
@@ -288,19 +326,20 @@ impl Search {
         let best = wrong.map_or(vec![], |wrong| wrong.best);
         let all = best.into_iter().take(found.min(self.wanted));
         all.filter(|m| m.value > 0.0 && m.value >= ALIKE * self.least)
-            .map(|Movement { value, shape, .. }| Found { value, shape })
+            .map(|Movement { value, kind, shape, .. }| Found { value, kind, shape })
             .collect()
     }
 
     /// G u - value K u
     fn left(&self, cx: &Context<'_>, part: &dyn Part, movement: &Movement) -> Result<Vec<f64>, JobError> {
-        let mut forces = part.forces(cx, &movement.shape)?;
-        for (share, held) in movement.shares.iter().zip(&self.held) {
+        let mut forces = part.forces(cx, movement.kind, &movement.shape)?;
+        let Kind { vectors, held, .. } = &self.kinds[movement.kind];
+        for (share, held) in movement.shares.iter().zip(held) {
             add(cx.pool, -movement.value * share, held, &mut forces);
         }
         // Nothing of it acts along the vectors but what rounding leaves. On soft springs that moves the part farther than all that is wrong: the
         // search did not come to an end.
-        for (vector, held) in self.vectors.iter().zip(&self.held) {
+        for (vector, held) in vectors.iter().zip(held) {
             add(cx.pool, -dot(cx.pool, vector, &forces), held, &mut forces);
         }
         Ok(forces)
@@ -308,39 +347,48 @@ impl Search {
 
     /// The largest values that movements made of the vectors have
     fn best(&self, pool: &Pool, count: usize) -> Result<Vec<Movement>, JobError> {
-        let all = eigen(&self.matrix).into_iter().take(count).map(|(value, shares)| {
+        let all = self.largest(count).into_iter().map(|(kind, value, shares)| {
             Ok(Movement {
                 value,
-                shape: made(pool, &self.vectors, &shares)?,
+                kind,
+                shape: made(pool, &self.kinds[kind].vectors, &shares)?,
                 shares,
             })
         });
         all.collect()
     }
 
-    fn restart(&mut self, pool: &Pool) -> Result<(), JobError> {
-        let best = eigen(&self.matrix).into_iter().take(self.kept);
-        let (mut vectors, mut held, mut values) = (vec![], vec![], vec![]);
-        for (value, shares) in best {
-            vectors.push(made(pool, &self.vectors, &shares)?);
-            held.push(made(pool, &self.held, &shares)?);
-            values.push(value);
-        }
-        let row = |i: usize| {
-            (0..values.len())
-                .map(|j| if i == j { values[i] } else { 0.0 })
-                .collect()
-        };
-        self.matrix = (0..values.len()).map(row).collect();
-        (self.vectors, self.held) = (vectors, held);
-        Ok(())
+    /// The kind, the value and the shares of each vector of this kind
+    fn largest(&self, count: usize) -> Vec<(usize, f64, Vec<f64>)> {
+        let of = |(n, kind): (usize, &Kind)| eigen(&kind.matrix).into_iter().map(move |(value, v)| (n, value, v));
+        let mut all: Vec<_> = self.kinds.iter().enumerate().flat_map(of).collect();
+        all.sort_by(|a, b| b.1.total_cmp(&a.1));
+        all.truncate(count);
+        all
     }
 
+    fn restart(&mut self, pool: &Pool) -> Result<(), JobError> {
+        let mut kinds: Vec<Kind> = self.kinds.iter().map(|_| Kind::default()).collect();
+        for (n, value, shares) in self.largest(self.kept) {
+            let (from, to) = (&self.kinds[n], &mut kinds[n]);
+            to.vectors.push(made(pool, &from.vectors, &shares)?);
+            to.held.push(made(pool, &from.held, &shares)?);
+            to.matrix.iter_mut().for_each(|row| row.push(0.0));
+            let mut row = vec![0.0; to.vectors.len()];
+            row[to.vectors.len() - 1] = value;
+            to.matrix.push(row);
+        }
+        self.kinds = kinds;
+        Ok(())
+    }
+}
+
+impl Kind {
     /// Takes the other vectors out of this one, whose forces K u are these, and keeps what is left, if anything.
     fn add(
         &mut self,
         cx: &Context<'_>,
-        part: &dyn Part,
+        (part, own): (&dyn Part, usize),
         mut vector: Vec<f64>,
         mut forces: Vec<f64>,
     ) -> Result<(), JobError> {
@@ -363,7 +411,7 @@ impl Search {
                 values.iter_mut().for_each(|x| *x /= left)
             });
         }
-        let image = part.forces(cx, &vector)?;
+        let image = part.forces(cx, own, &vector)?;
         self.vectors.push(vector);
         self.held.push(forces);
         let row: Vec<f64> = self.vectors.iter().map(|other| dot(cx.pool, other, &image)).collect();
@@ -384,14 +432,21 @@ mod tests {
     /// Masses in a row between two walls, each on springs of its own along x, y and z: K = k (2, -1). Along z the springs are as along y.
     struct Row {
         masses: Vec<f64>,
+        /// K / k at the last mass, for each kind
+        last: Vec<f64>,
         springs: [f64; 3],
         solves: usize,
     }
 
     impl Part for Row {
-        fn displace(&mut self, _: &Context<'_>, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
+        fn kinds(&self) -> usize {
+            self.last.len()
+        }
+
+        fn displace(&mut self, _: &Context<'_>, kind: usize, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
             self.solves += 1;
             let n = self.masses.len();
+            let own = |i: usize| if i + 1 < n { 2.0 } else { self.last[kind] };
             let mut u = vec![0.0; 3 * n];
             // So much too far or not far enough, as symmetric as a solver is
             let rough = |i: usize| 1.0 + 0.5 * tolerance * (i as f64).sin();
@@ -404,7 +459,7 @@ mod tests {
                     } else {
                         (0.0, 0.0)
                     };
-                    let pivot = 2.0 + above;
+                    let pivot = own(i) + above;
                     upper[i] = -1.0 / pivot;
                     right[i] = (rough(3 * i + c) * force[3 * i + c] / self.springs[c] + before) / pivot;
                 }
@@ -415,19 +470,19 @@ mod tests {
             }
             u.iter_mut().enumerate().for_each(|(i, u)| *u *= rough(i));
             let at = |i: usize, c: usize| if i < n { u[3 * i + c] } else { 0.0 };
-            let held = |i: usize, c: usize| 2.0 * at(i, c) - at(i + 1, c) - at(i.wrapping_sub(1), c);
+            let held = |i: usize, c: usize| own(i) * at(i, c) - at(i + 1, c) - at(i.wrapping_sub(1), c);
             let left = (0..3 * n)
                 .map(|i| force[i] - self.springs[i % 3] * held(i / 3, i % 3))
                 .collect();
             Ok(Rough { displacement: u, left })
         }
 
-        fn forces(&self, _: &Context<'_>, u: &[f64]) -> Result<Vec<f64>, JobError> {
+        fn forces(&self, _: &Context<'_>, _: usize, u: &[f64]) -> Result<Vec<f64>, JobError> {
             Ok(u.iter().enumerate().map(|(i, u)| self.masses[i / 3] * u).collect())
         }
     }
 
-    fn found(row: &mut Row, wanted: usize, least: f64, from: Vec<Vec<f64>>) -> Vec<Found> {
+    fn found(row: &mut Row, wanted: usize, least: f64, from: Vec<Start>) -> Vec<Found> {
         let (pool, cancel) = (NativePool::new(2).unwrap(), CancelWord::new());
         let cx = Context {
             pool: &pool,
@@ -449,6 +504,7 @@ mod tests {
         for unit in [1.0, 1e-12, 1e9] {
             let mut row = Row {
                 masses: vec![unit; n],
+                last: vec![2.0],
                 springs: [5.0, 1.0, 1.0],
                 solves: 0,
             };
@@ -483,13 +539,48 @@ mod tests {
         let n = 200;
         let mut row = Row {
             masses: (0..n).map(|i| 1.0 + 0.5 * (i as f64).cos()).collect(),
+            last: vec![2.0],
             springs: [1.0, 1.3, 1.6],
             solves: 0,
         };
         let without = found(&mut row, 1, 0.0, vec![]);
         // One along z, where nothing of the slowest one is
         let along_z = (0..3 * n).map(|i| if i % 3 == 2 { 1.0 } else { 0.0 }).collect();
-        let with = found(&mut row, 1, 0.0, vec![along_z]);
+        let with = found(&mut row, 1, 0.0, vec![(0, along_z)]);
         assert!((with[0].value / without[0].value - 1.0).abs() < 1e-5);
+    }
+
+    /// The other half of the row moves like this one, or the other way.
+    #[test]
+    fn a_half_has_the_values_of_the_whole_in_two_kinds_of_movements() {
+        let n = 200;
+        let mass = |i: usize| 1.0 + 0.5 * (i as f64).cos();
+        let whole = (0..n).map(|i| mass(i.min(n - 1 - i))).collect();
+        let [mut whole, mut half] = [(whole, vec![2.0]), ((0..n / 2).map(mass).collect(), vec![1.0, 3.0])].map(
+            |(masses, last): (Vec<f64>, Vec<f64>)| Row {
+                masses,
+                last,
+                springs: [1.0, 1.3, 1.6],
+                solves: 0,
+            },
+        );
+        let [all, of_half] = [&mut whole, &mut half].map(|row| found(row, 6, 0.0, vec![]));
+        assert_eq!(of_half.len(), 6);
+        for (one, other) in all.iter().zip(&of_half) {
+            assert!(
+                (one.value / other.value - 1.0).abs() < 1e-4,
+                "{} {}",
+                one.value,
+                other.value
+            );
+        }
+        assert!([0, 1].iter().all(|kind| of_half.iter().any(|one| one.kind == *kind)));
+        // Each takes half the work.
+        assert!(
+            half.solves <= whole.solves + whole.solves / 2,
+            "{} {}",
+            half.solves,
+            whole.solves
+        );
     }
 }

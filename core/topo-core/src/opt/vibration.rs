@@ -14,7 +14,7 @@ use super::differentiate::Evaluated;
 use super::lightest::Largest;
 use super::{Optimization, Rough, loaded_by_any};
 use crate::discretization::Discretization;
-use crate::eigen::{Found, Part, Search, smooth_movements};
+use crate::eigen::{Found, Part, Search, Start, smooth_of_all_kinds};
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::masses::{Component, Masses};
 use crate::pool::Pool;
@@ -133,7 +133,7 @@ fn of_all(cx: &Context<'_>, own: &[u32], part: &[f64], all: &mut [f64]) {
 }
 
 impl Part for Held<'_> {
-    fn displace(&mut self, cx: &Context<'_>, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
+    fn displace(&mut self, cx: &Context<'_>, _: usize, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
         let [whole, u, left] = &mut self.whole;
         of_all(cx, self.own, force, whole);
         self.on.solve_roughly(cx, tolerance, whole, u, left)?;
@@ -143,7 +143,7 @@ impl Part for Held<'_> {
         })
     }
 
-    fn forces(&self, cx: &Context<'_>, u: &[f64]) -> Result<Vec<f64>, JobError> {
+    fn forces(&self, cx: &Context<'_>, _: usize, u: &[f64]) -> Result<Vec<f64>, JobError> {
         self.masses.on(cx.pool, u)
     }
 }
@@ -191,8 +191,11 @@ impl Vibration {
     }
 
     /// The movements found last
-    fn last(&self) -> Result<Vec<Vec<f64>>, JobError> {
-        let copies = self.shapes.iter().map(|shape| try_collect(shape.iter().copied()));
+    fn last(&self) -> Result<Vec<Start>, JobError> {
+        let copies = self
+            .shapes
+            .iter()
+            .map(|shape| Ok((0, try_collect(shape.iter().copied())?)));
         copies.collect()
     }
 
@@ -210,7 +213,7 @@ impl Vibration {
         let mut held = self.held(&mut *on, masses)?;
         let mut from = self.last()?;
         if from.is_empty() || number.is_multiple_of(AFRESH) {
-            from.extend(smooth_movements(&self.places)?);
+            from.extend(smooth_of_all_kinds(&self.places, 1)?);
         }
         let search = Search::only_from(cx, &held, COUNTED, 0.0, &from)?;
         drop(from);

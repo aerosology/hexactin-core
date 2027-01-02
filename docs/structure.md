@@ -181,7 +181,7 @@ The computations.
 | `fronts.rs` | `Fronts`: the direct solver for nodes in a plane. |
 | `banded.rs` | `Banded`: the direct solver for the coarsest level. |
 | `accelerator.rs` | `Accelerator`: what a graphics card takes over. |
-| `eigen.rs` | `Search`: the largest values of a part and their movements, after Davidson; `eigen` of a small symmetric matrix; `smooth_movements` to begin with. |
+| `eigen.rs` | `Search`: the largest values of a part and their movements, after Davidson, over all kinds of movements of a symmetric share; `eigen` of a small symmetric matrix; `smooth_of_all_kinds`: movements to begin with. |
 | `masses.rs` | `Masses` of the material and of a `Component`, which moves with its faces without stiffening them. |
 | `faces.rs` | Springs over faces and contacts. |
 | `stress.rs` | `Fit`: von Mises stress at the nodes. |
