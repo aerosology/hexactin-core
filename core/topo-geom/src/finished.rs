@@ -7,7 +7,7 @@ use crate::place::{
     Allowed, FaceCondition, Placed, Together, is_load, masses_fall_onto_themselves, place, refuse_loads, symmetries,
     symmetry, turns,
 };
-use crate::run::PartInGrid;
+use crate::run::{PartInGrid, is_centered};
 use crate::scan::bad;
 use around::Around;
 use topo_core::accelerator::Accelerator;
@@ -113,7 +113,8 @@ impl FinishedPart {
             swinging,
             ..
         } = &self.part;
-        let is_alike = |d: &usize| is_mirrored(&self.density, grid.cells, *d);
+        let centered = is_centered(surface, grid);
+        let is_alike = |d: &usize| centered[*d] && is_mirrored(&self.density, grid.cells, *d);
         let all: Vec<Turn> = (0..3).filter(is_alike).map(Turn::mirror).collect();
         if all.is_empty() {
             return Ok(all);

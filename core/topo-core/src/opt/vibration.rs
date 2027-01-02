@@ -29,8 +29,9 @@ use crate::vector::change;
 
 /// So many of the slowest count.
 const COUNTED: usize = 4;
-/// Of a movement, for the value and the derivative: they are off by about the square and by this. More where one counts less.
-const EXACT: f64 = 0.001;
+/// Of a movement, for the value and the derivative: they are off by about the square and by this. More where one counts less. With 0.001 the
+/// derivatives of a part with random densities were off by 0.03 %, for a fifth fewer forces.
+const EXACT: f64 = 1e-4;
 /// So often, in iterations, movements without symmetry are looked at beside those of the design before. From one design to the next hardly any
 /// other comes to the front. The search for a finished part always looks at them.
 const AFRESH: usize = 3;

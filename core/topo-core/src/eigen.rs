@@ -429,7 +429,10 @@ impl Search {
         // What grew is not the same movement: one that was not seen before may stand in front of those that were exact.
         let of = |one: &Movement| self.counts.map_or(1.0, |counts| counts(one.value / best[0].value));
         let is_same = |(now, before): (&Movement, &Movement)| {
-            now.kind == before.kind && (now.value - before.value) * of(now) <= NEW * before.value.abs()
+            let grown = now.value - before.value;
+            // Of those below the least it is enough that they stay there.
+            let is_small = grown * of(now) <= NEW * before.value.abs() || now.value + FAR * grown < self.least;
+            now.kind == before.kind && is_small
         };
         let pairs = best.iter().zip(before.iter().flat_map(|before| &before.best));
         settled = pairs
@@ -449,10 +452,12 @@ impl Search {
             let best = best.into_iter().enumerate();
             best.filter(|(i, _)| asked.contains(i)).map(|(_, one)| one).collect()
         });
+        let enough = self.enough(&best);
         let asked: Vec<usize> = match &open {
             Some(open) if open.contains(&true) => {
                 let kinds = (0..open.len()).filter(|kind| open[*kind]);
-                kinds.flat_map(|kind| next_of(&best, from, kind)).collect()
+                let next = kinds.flat_map(|kind| next_of(&best, enough, kind));
+                next.filter(|i| !settled[*i]).collect()
             }
             // Without others to look at only those that are wanted
             _ => {
@@ -473,6 +478,12 @@ impl Search {
             open,
         });
         Ok(None)
+    }
+
+    /// How many of the first ones are wanted
+    fn enough(&self, best: &[Movement]) -> usize {
+        let first = best.iter().take(self.wanted);
+        first.take_while(|one| one.value >= ALIKE * self.least).count()
     }
 
     /// Which ones are exact or not wanted, now that it is known what the forces `asked` for do, how many of the first ones are, and once these are
@@ -501,17 +512,16 @@ impl Search {
             };
             (0..best.len()).map(is_settled).collect::<Vec<_>>()
         };
-        let all = settled(self.least);
+        let (all, enough) = (settled(self.least), self.enough(best));
         let found = all.iter().take_while(|settled| **settled).count();
-        let (enough, least) = match found.checked_sub(1).map(|last| (last, best[last].value)) {
-            Some((last, value)) if value < ALIKE * self.least => (last, self.least),
-            Some((last, _)) if found >= self.wanted.min(best.len()) => {
-                let enough = self.wanted.min(last + 1);
-                (enough, best[enough - 1].value)
-            }
-            _ => return (all, found, None),
+        if found <= enough && found < self.wanted.min(best.len()) {
+            return (all, found, None);
+        }
+        let all = if enough < self.wanted {
+            all
+        } else {
+            settled(best[enough - 1].value)
         };
-        let all = settled(least);
         // The first vectors tell little of a kind: its largest value may look far too low.
         let was_open = |kind: usize| wrong.open.as_ref().is_none_or(|open| open[kind]);
         let is_open = |kind| self.looks && was_open(kind) && next_of(best, enough, kind).any(|i| !all[i]);

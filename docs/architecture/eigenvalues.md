@@ -9,11 +9,11 @@ available in the browser only, not yet on the command line.
 
 ## Finished part
 
-Both analyses refer to the solid part derived from the density, on a grid of cubes. They do not include smoothing. Forces of uncertain direction act
-in the direction entered. With several `loads`, buckling refers to the one named by `load`, and bolts are in contact as under this load, also for the
-natural frequencies. Pieces that do not join a load or a carried mass to a support are left out, as in the evaluation of the stress; without loads and
-masses every piece at a support counts. A part that can still move on its supports is refused. A part that was optimized on a mesh has to be
-transferred to a grid, for example with the density that `optimize-part` returns at the nodes of its grid.
+Both analyses refer to the solid part derived from the density, on a grid of cubes. They do not include smoothing. Forces of uncertain direction are
+refused: a page has to pass them without `aim`, in the direction entered. With several `loads`, buckling refers to the one named by `load`, and bolts
+are in contact as under this load, also for the natural frequencies. Pieces that do not join a load or a carried mass to a support are left out, as in
+the evaluation of the stress; without loads and masses every piece at a support counts. A part that can still move on its supports is refused. A part
+that was optimized on a mesh has to be transferred to a grid, for example with the density that `optimize-part` returns at the nodes of its grid.
 
 ## Natural frequencies
 

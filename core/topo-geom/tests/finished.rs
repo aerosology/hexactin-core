@@ -33,6 +33,8 @@ struct Case {
     density: Box<dyn Fn([f64; 3]) -> f64 + Sync>,
     /// Whether it differs a little at one corner, so that nothing is symmetric
     uneven: bool,
+    /// So many cells more on one side along y
+    beside: usize,
     threads: usize,
 }
 
@@ -53,6 +55,7 @@ fn case(surface: Surface, conditions: Vec<FaceCondition>, cell: f64) -> Case {
         }),
         density: Box::new(|_| 1.0),
         uneven: false,
+        beside: 0,
         threads: 4,
     }
 }
@@ -68,7 +71,8 @@ fn with<T>(threads: usize, run: impl FnOnce(&Context<'_>) -> T) -> T {
 
 impl Case {
     fn finished(&self, cx: &Context<'_>) -> (FinishedPart, Grid) {
-        let grid = plan(&self.surface, self.cell, &[], false, cx).unwrap().grid;
+        let mut grid = plan(&self.surface, self.cell, &[], false, cx).unwrap().grid;
+        grid.cells[1] += self.beside;
         let mut density: Vec<f64> = grid.places().unwrap().into_iter().map(&self.density).collect();
         if self.uneven {
             density[0] += 1e-3;
@@ -102,12 +106,13 @@ impl Case {
     fn buckling(&self) -> Result<Bucklings, JobError> {
         with(self.threads, |cx| {
             let mut search = self.finished(cx).0.buckling(None, cx)?;
-            loop {
+            for _ in 0..250 {
                 assert!((0.0..1.0).contains(&search.fraction()));
                 if let Some(found) = search.step(cx)? {
                     return Ok(found);
                 }
             }
+            panic!("no end")
         })
     }
 
@@ -302,6 +307,18 @@ fn a_plate_gives_way_to_its_side_as_is_known_and_as_a_whole_like_its_half() {
         half.mirrored(&half.buckling().unwrap().all[0].shape),
         [false, false, true]
     );
+}
+
+#[test]
+fn a_part_beside_the_middle_of_its_grid_is_computed_as_a_whole() {
+    let of = |uneven| Case {
+        beside: 2,
+        uneven,
+        ..strut(20.0, 10.0, 2.5)
+    };
+    let (even, uneven) = (of(false), of(true));
+    all_close(&even.frequencies(), &uneven.frequencies(), 1e-5);
+    all_close(&even.factors(), &uneven.factors(), 1e-4);
 }
 
 #[test]
