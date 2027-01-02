@@ -2,8 +2,8 @@
 
 Hexactine Core performs density-based topology optimization of linearly elastic parts. Given a design domain, supports, loads and an admissible
 amount of material, it computes the material distribution that minimizes the compliance of the part, that is, maximizes its stiffness. Further
-objectives are minimum volume under a limit on displacement or stress, maximum output displacement of a compliant mechanism, several load cases at
-once, and the lowest natural frequency. Of a finished part it determines stress and displacement, natural frequencies and buckling.
+objectives are minimum volume under limits on displacement, stress and the lowest natural frequency, the highest such frequency, maximum output
+displacement of a compliant mechanism, and several load cases at once. Of a finished part it determines stress and displacement, natural frequencies and buckling.
 
 The formulation follows FEniTop [[1]](#references); [Relation to FEniTop](architecture/fenitop.md) states what both have in common and where they
 differ. Discretization, linear solvers and mesh generation are implementations of its own in Rust, which run natively and, compiled to
@@ -82,7 +82,7 @@ flowchart TD
 | `core/topo-geom` | Readers, surface topology, faces, boundary conditions, mesh generation, surface extraction. Depends on `topo-core`, never the reverse. |
 | `core/topo-wasm` | Exports of both crates to JavaScript. |
 | `core/topo-cli` | [Command-line program](command-line.md). |
-| `module` | Workers and job control in the browser; STEP files by OpenCascade, solid modeling by Manifold; load cases, natural frequencies and buckling. |
+| `module` | Workers and job control in the browser; STEP files by OpenCascade, solid modeling by Manifold; natural frequencies and buckling of a finished part. |
 | `interface` | [Message protocol](../interface/README.md) between a page and the core, under the MIT license. |
 
 ## Design principles

@@ -92,6 +92,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 | `symmetry` | No | Symmetries that the design has to keep, see [Symmetry](#symmetry) |
 | `cases` | No | Groups of forces that do not act at the same time, see [Load cases](#load-cases) |
 | `worst` | No | `true`: the worst of the `cases` counts instead of their mean |
+| `vibration` | No | A natural frequency becomes the goal or a limit, see [Natural frequency](#natural-frequency) |
 | `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. With `"nearMaterial": 3` the small cubes are then computed only up to this distance from the material, see [Small cells near the material only](architecture/cells.md#small-cells-near-the-material-only); requires version 1.13.0. |
 | `struts` | For `--struts` | What the struts have to keep, see [A part made of struts](#a-part-made-of-struts) |
 | `adjust` | For `--adjust` | The limits for the surface, see [A surface moved to the limits](#a-surface-moved-to-the-limits) |
@@ -175,7 +176,7 @@ Without `cases` all forces act at the same time. With it they act in groups, one
 | Entry | Meaning |
 |---|---|
 | `forces` | The numbers of the forces of this load case in `conditions`, counted from 0. A force can be in several load cases and has to be in one. |
-| `weight` | Above 0. The optimization minimizes the weighted mean of the compliances; only the ratios of the weights matter. Without effect with `maxStress`. |
+| `weight` | Above 0. The optimization minimizes the weighted mean of the compliances; only the ratios of the weights matter. Without effect with a limit (`maxDisplacement`, `maxStress`, `leastFrequency`) and with `vibration`. |
 
 With `"worst": true` beside `cases` the optimization minimizes the highest compliance instead, each multiplied by its weight. The mean can hide a load
 case in which the part is much less stiff than in the others. The program prints the compliance of the worst load case without its weight. With
@@ -186,7 +187,7 @@ all of them.
 
 Supports and zones belong to every load case, and so does a body force unless one of the load cases names it: then it acts only in those that do.
 Twice the force already counts four times as much at equal weight, because the compliance is proportional to its square. Load cases are not available
-for mechanisms, forces of uncertain direction and `maxDisplacement`.
+for mechanisms and forces of uncertain direction.
 
 **Symmetry.** A mirror plane has to keep or to reverse each load case as a whole; a pull across the plane, for example, is reversed by it. The load
 cases need not behave alike. Only the symmetric share of the part is computed.
@@ -194,7 +195,38 @@ cases need not behave alike. Only the symmetric share of the part is computed.
 **Results.** `--evaluate` and `--recalculate` write one file for each load case, `values-1.vtu`, `values-2.vtu` and so on for `values.vtu`.
 
 The method is described in [Load cases](architecture/load-cases.md). These entries require version 1.7.0, together with
-`maxStress` version 1.11.0.
+`maxStress` version 1.11.0, together with `maxDisplacement` version 1.14.0.
+
+### Natural frequency
+
+With `vibration` the lowest natural frequency of the part becomes as high as its amount of material, `volumeFraction`, allows. With `leastFrequency`
+the part becomes as light as possible instead, and its lowest natural frequency is at least this value:
+
+```json
+"vibration": {
+  "massDensity": 7.85e-9,
+  "leastFrequency": 150,
+  "masses": [{ "faces": [1], "mass": 0.002, "at": [100, 10, 20] }]
+}
+```
+
+| Entry | Meaning |
+|---|---|
+| `massDensity` | Mass per volume of the material |
+| `masses` | Optional, devices that the part carries on these `faces`: the `mass` and the center of gravity `at`, which may lie beside the part. A device swings along without stiffening the faces. `within` restricts it to a [part of a face](#conditions). |
+| `leastFrequency` | Optional, in vibrations per unit of time. `volumeFraction` then has to be 1. |
+
+**Units.** The mass has to fit force and length: with millimeters, newtons and seconds it is given in tonnes. The example is steel with a device of
+2 kg and 150 Hz.
+
+**Forces and load cases.** They have no influence on the shape and can be left out. With `leastFrequency` the parameters `maxStress` and
+`maxDisplacement` can be added in any combination; the part then keeps all limits under each [load case](#load-cases).
+
+**Output of the program.** Each iteration shows the lowest frequency of the partly dense design, with `leastFrequency` that of the finished part. At the end
+the program prints the frequency of the finished part.
+
+The whole part is computed, also with `symmetry`. Not available for mechanisms and forces of uncertain direction. The method is described in
+[Natural frequency as the goal](architecture/frequency-goal.md). This entry requires version 1.14.0.
 
 ### Parameters
 
@@ -209,7 +241,7 @@ The methods behind these parameters are described in [Optimization](architecture
 | `moveLimit` | Largest change of a density per iteration |
 | `betaInterval`, `betaMax` | The projection parameter $`\beta`$ starts at 1 and doubles after this number of iterations, up to the maximum. |
 | `maxIterations` | Maximum number of iterations |
-| `tolerance` | The run ends when no density changes by more than this value; with a limit on displacement or stress [not in every iteration](architecture/optimization.md#update-of-the-design). |
+| `tolerance` | The run ends when no density changes by more than this value; with a limit [not in every iteration](architecture/optimization.md#update-of-the-design). |
 
 All of these are required. Further parameters apply to certain problems:
 
@@ -217,11 +249,11 @@ All of these are required. Further parameters apply to certain problems:
 |---|---|---|
 | `maxCompliance` | Mechanisms, required; not permitted otherwise | Upper limit of the compliance |
 | `conservatism` | Forces of uncertain direction, required; without effect otherwise | Weight of the scatter of the compliance, 0 to 1 |
-| `maxDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. |
-| `maxStress` | Minimum weight, optional, instead of `maxDisplacement` | Makes the part as light as possible with a von Mises stress of at most this value. The stress is not limited within one `filterRadius` of supports and loads; supports that hold a face only along its normal are not excepted. Single iterations can exceed the value by some percent. The same restrictions apply. |
+| `maxDisplacement` | Minimum weight, optional | Makes the part as light as possible while no point moves farther than this length. `volumeFraction` then has to be 1. Not available for mechanisms and forces of uncertain direction. Together with `maxStress` it requires version 1.14.0: the part then keeps both limits. |
+| `maxStress` | Minimum weight, optional | Makes the part as light as possible with a von Mises stress of at most this value. The stress is not limited within one `filterRadius` of supports and loads; supports that hold a face only along its normal are not excepted. Single iterations can exceed the value by some percent. The same restrictions apply. |
 | `bendingModes` | Mesh files, optional | `true` improves the bending of hexahedra, so thin walls need fewer cells, see [Incompatible modes](architecture/cells.md#incompatible-modes) |
 | `solverTolerance` | All, optional | Relative residual at which the solver ends in each iteration, $`10^{-10}`$ to $`10^{-5}`$, default $`10^{-8}`$. $`10^{-6}`$ saves up to a third of the time. For minimum compliance it [changes the compliance by less than 0.1 %](notes/optimization.md#accuracy-of-the-solutions). With `maxDisplacement` or `maxStress` a run that does not settle ends with another part, on average as good. Mechanisms should keep the default. Requires version 1.6.0. |
-| `keepsBest` | `maxDisplacement` or `maxStress`, optional | With `true` the result is the lightest design that meets the limit, not the last one, see [Best design of a run](architecture/optimization.md#best-design-of-a-run-with-a-limit). The program then prints its iteration. The checksum is still that of the last design. Requires version 1.8.0. |
+| `keepsBest` | `maxDisplacement`, `maxStress` or [`leastFrequency`](#natural-frequency), optional | With `true` the result is the lightest design that meets all limits, not the last one, see [Best design of a run](architecture/optimization.md#best-design-of-a-run-with-a-limit). The program then prints its iteration. The checksum is still that of the last design. Requires version 1.8.0. |
 
 ### Symmetry
 
@@ -353,7 +385,7 @@ The method is described in [Body-fitted meshes](architecture/cells.md#body-fitte
 The following functions are only available in the module for the browser:
 
 - Reading and writing of STEP files
-- A natural frequency as the goal, natural frequencies and buckling of a finished part
+- Several natural frequencies of a finished part and their shapes, and buckling
 - Rotation of a part in steps of 90° when it is opened
 - Trimming of the STL file exactly at the original surface of the part. The STL file from the command line can extend beyond the part by up to one
   cell where material lies at its boundary. A recalculation uses the trimmed shape.

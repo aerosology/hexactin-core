@@ -2,7 +2,8 @@
 
 use super::analysis::Analysis;
 use super::asymptotes::{Curvature, Goal};
-use super::lightest::{Followed, Largest, Limit};
+use super::lightest::{Followed, Largest};
+use super::vibration::Swung;
 use super::{FORMED, Optimization, State, asymptotes, criteria};
 use crate::job::{Context, JobError, try_vec};
 use crate::math::tanh;
@@ -19,7 +20,7 @@ const AIM: f64 = SHRINKS * SHRINKS;
 const VOLUME_AT_ONCE: f64 = 0.05;
 /// …and falls at most by this share of the full part: with much material left, struts that are needed later would vanish with the others.
 const FALLS_AT_ONCE: f64 = 0.01;
-/// While the finished part does not carry its loads, its stress is not known, and it grows by so much.
+/// While the finished part does not carry its loads and masses, its values are not known, and it grows by so much.
 const GROWS_APART: f64 = 0.1;
 /// The most by which the stress may rise or has to fall in one iteration, by its limit. The place of the highest one jumps, and a design that
 /// had to follow it at once would never settle.
@@ -33,7 +34,7 @@ impl Optimization {
     pub(super) fn move_limit(&self, beta: f64) -> f64 {
         let most = self.parameters.move_limit;
         match &self.lightest {
-            Some(lightest) if matches!(lightest.limit, Limit::Stress(_)) => most.min(STEP / beta),
+            Some(lightest) if !lightest.is_displacement_alone(self.loads()) => most.min(STEP / beta),
             _ => most,
         }
     }
@@ -46,7 +47,7 @@ impl Optimization {
             beta_max,
             ..
         } = self.parameters;
-        let is_known = beta >= FORMED.min(beta_max) && finished.is_measured && finished.highest.is_some();
+        let is_known = beta >= FORMED.min(beta_max) && finished.is_measured && finished.values.is_some();
         change * (move_limit / self.move_limit(beta)) <= tolerance && (self.lightest.is_none() || is_known)
     }
 
@@ -68,8 +69,10 @@ impl Optimization {
             volume_change,
             movement,
             largest,
+            swung,
             ..
         } = analysis;
+        let loads = self.loads();
         let anew = beta != self.state.beta;
         let carries = self.state.finished.iter().all(|factor| *factor > 0.0);
         let State { design, asymptotes, .. } = &mut self.state;
@@ -78,20 +81,22 @@ impl Optimization {
                 values.iter_mut().for_each(|x| *x *= factor);
             });
         };
-        if (self.worst || self.weight.is_some()) && self.mechanism.is_none() && self.lightest.is_none() {
-            // The optimality criteria can treat neither several goals nor more material that makes a part less stiff, as it may if
-            // that carries itself. The second limit is none.
+        let by_criteria = !self.worst && self.weight.is_none() && swung.is_none();
+        if !by_criteria && self.mechanism.is_none() && self.lightest.is_none() {
+            // The optimality criteria can treat neither several goals nor more material that makes a part less stiff or swing more slowly, as it
+            // may if that carries itself. The second limit is none.
             let none = try_vec(0.0, design.len())?;
             // Of the whole part, as a later version may compute another share of it.
             let whole = self.copies;
             compliances.iter_mut().for_each(|(_, change)| scale(change, whole));
-            let goals: Vec<Goal> = compliances
-                .iter()
-                .map(|(value, change)| Goal {
-                    value: whole * value,
-                    change,
-                })
-                .collect();
+            let of_loads = compliances.iter().map(|(value, change)| Goal {
+                value: whole * value,
+                change,
+            });
+            let goals: Vec<Goal> = match swung {
+                Some(Swung { level, change, .. }) => vec![Goal { value: *level, change }],
+                None => of_loads.collect(),
+            };
             return asymptotes::Update {
                 goals: &goals,
                 limited: &[volume_change, &none],
@@ -105,17 +110,35 @@ impl Optimization {
         }
         let (compliance, compliance_change) = &mut compliances[0];
         if let Some(lightest) = &self.lightest {
-            let most = lightest.limit.most();
-            let mut shares = vec![];
-            for (Largest { value, .. }, value_change) in &mut *largest {
-                shares.push(*value / most);
-                scale(value_change, *value / most);
+            let shares = largest.iter().zip(lightest.limits(loads));
+            let shares: Vec<f64> = shares
+                .map(|((Largest { value, .. }, _), limit)| value / limit.most())
+                .collect();
+            if let (Some(_), Some((_, swing)), Some((of_swing, of_loads))) =
+                (lightest.of_swing, largest.last(), shares.split_last())
+            {
+                // A percent less is worth the same under each load and for the vibration. But what is stiffest against its own weight alone is
+                // a lump beside the supports, which carries no mass well: that counts only as far as the weight comes close to a limit.
+                if !compliance_change.is_empty() && self.load.iter().all(|f| *f == 0.0) {
+                    scale(
+                        compliance_change,
+                        (largest_of(of_loads.iter().copied()) / of_swing).min(1.0),
+                    );
+                }
+                let share = 1.0 / loads as f64;
+                compliance_change.resize(swing.len(), 0.0);
+                change(cx.pool, [compliance_change], |piece, [to]| {
+                    to.iter_mut().zip(&swing[piece]).for_each(|(to, x)| *to += share * x);
+                });
+            }
+            for ((_, value_change), share) in largest.iter_mut().zip(&shares) {
+                scale(value_change, *share);
             }
             let mut limited: Vec<&[f64]> = vec![volume_change];
             limited.extend(largest.iter().map(|(_, change)| &change[..]));
-            if let Limit::Stress(_) = lightest.limit {
+            if !lightest.is_displacement_alone(loads) {
                 // As stiff as possible for its volume, or struts with little stress would vanish that hold others in place. The
-                // volume follows the stress of the finished part.
+                // volume follows that value of the finished part that is the closest to its limit, or the farthest above.
                 let shares = shares.iter().map(|share| share / AIM);
                 let highest = largest_of(shares.clone());
                 let least = (1.0 - VOLUME_AT_ONCE).max(1.0 - FALLS_AT_ONCE / *volume);

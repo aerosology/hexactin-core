@@ -85,18 +85,10 @@ class Carried {
 
 export class Masses {
   private readonly carried: readonly Carried[];
-  /** Of the material alone. */
-  private own: Float64Array;
 
-  /** `own`: one per node. `places`: x, y, z of each. */
-  constructor(own: Float64Array, places: Float32Array, components: readonly Component[] = []) {
-    this.own = own;
+  /** `own`: of the material alone, one per node. `places`: x, y, z of each. */
+  constructor(private readonly own: Float64Array, places: Float32Array, components: readonly Component[] = []) {
     this.carried = components.filter(({ mass }) => mass > 0).map((one) => new Carried(one.mass, one, places));
-  }
-
-  /** Other material, with the same components. */
-  set(own: Float64Array): void {
-    this.own = own;
   }
 
   get total(): number {

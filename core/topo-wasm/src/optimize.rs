@@ -142,6 +142,8 @@ pub struct OptimizationParameters {
     pub max_displacement: Option<f64>,
     /// The same with the von Mises stress, except close to supports and loads of a part.
     pub max_stress: Option<f64>,
+    /// The same with the slowest natural frequency, which is then at least this. Needs `PartProblem::swinging`.
+    pub least_frequency: Option<f64>,
     /// With forces of uncertain direction only, and needed there.
     pub conservatism: Option<f64>,
     /// For a free mesh only.
@@ -154,7 +156,7 @@ pub struct OptimizationParameters {
     pub near_material: Option<f64>,
     /// For a part whose designs come from outside, to `evaluate`
     pub for_evaluation: bool,
-    /// With a limited displacement or stress only: as `Optimization::keep_best`
+    /// With a limited displacement, stress or frequency only: as `Optimization::keep_best`
     pub keeps_best: bool,
     from: Option<State>,
     kept: Option<Kept>,
@@ -225,6 +227,7 @@ impl OptimizationParameters {
             max_compliance: self.max_compliance,
             max_displacement: self.max_displacement,
             max_stress: self.max_stress,
+            least_frequency: self.least_frequency,
             conservatism: self.conservatism,
             bending_modes: self.bending_modes,
             solver_tolerance: self.solver_tolerance,
@@ -330,6 +333,8 @@ pub struct OptimizationIteration {
     pub output: Option<f64>,
     pub displacement: Option<f64>,
     pub stress: Option<f64>,
+    pub frequency: Option<f64>,
+    pub finished_frequency: Option<f64>,
     pub volume: f64,
     pub change: f64,
     pub beta: f64,
@@ -353,6 +358,8 @@ impl From<&Iteration> for OptimizationIteration {
             output: i.output,
             displacement: i.displacement,
             stress: i.stress,
+            frequency: i.frequency,
+            finished_frequency: i.finished_frequency,
             volume: i.volume,
             change: i.change,
             beta: i.beta,
@@ -369,6 +376,8 @@ impl From<&OptimizationIteration> for Iteration {
             output: i.output,
             displacement: i.displacement,
             stress: i.stress,
+            frequency: i.frequency,
+            finished_frequency: i.finished_frequency,
             volume: i.volume,
             change: i.change,
             beta: i.beta,
@@ -519,6 +528,12 @@ impl OptimizationJob {
         let cx = context(self.id);
         let found = self.running_mut()?.job_mut().finished_stress(&cx)?;
         Ok(found.into_iter().map(|stress| stress.unwrap_or(f64::NAN)).collect())
+    }
+
+    /// As `Optimization::finished_frequency`
+    pub fn finished_frequency(&mut self, level: f64) -> Result<Option<f64>, Failure> {
+        let cx = context(self.id);
+        Ok(self.running_mut()?.job_mut().finished_frequency(&cx, level)?)
     }
 
     /// As `Optimization::place_density`

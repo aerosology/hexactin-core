@@ -3,13 +3,13 @@ import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
 import {
-  shownFrom, SYMMETRIES, type EvaluatedStress, type FindSymmetryResult, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
-  type FitMeshResult, type OptimizeParameters, type OptimizeResult, type OptimizeSpec, type Surface, type Symmetry,
+  shownFrom, SYMMETRIES, type EvaluatedStress, type FaceCondition, type FindSymmetryResult, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
+  type FitMeshResult, type OptimizeParameters, type OptimizePartSpec, type OptimizeResult, type OptimizeSpec, type Surface, type Symmetry,
 } from '../../interface/protocol';
 import { fromEarlier } from './load-cases/from-earlier';
 import { describe, facesOf, gridOf, holesOf, meshOf, surfaceOf, type GridPlan, type OpenPart } from './opened-part';
 import { upToPockets } from './pockets';
-import { actTogether, add, badInput, counts, onGrid, onMesh, onPart, whole, withoutWeight } from './problem';
+import { actTogether, add, badInput, counts, onGrid, onMasses, onMesh, onPart, whole, withoutWeight } from './problem';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
 import { createStrutDesign, createStrutReading, facesOfStruts, smoothStruts } from './struts';
@@ -69,7 +69,7 @@ const createOptimization = (api: Api, id: JobId, spec: OptimizeSpec): Optimizati
   const p = parametersOf(api, parameters);
   try {
     if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
-    if (from) goOn(api, p, from);
+    if (from) goOn(api, p, 1, from);
     return new api.OptimizationJob(id, problem, p);
   } finally {
     p.free();
@@ -86,7 +86,8 @@ const isHalf = (half: HalfPart | undefined): boolean => half?.some((like) => lik
 /** An analysis does not use them, so they only have to be allowed. */
 const OF_NO_ANALYSIS = { volumeFraction: 1, moveLimit: 1, betaInterval: 1, betaMax: 1, maxIterations: 1, tolerance: 1 };
 
-function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, material, conditions, symmetry, parameters, ...spec }: JobSpec<'optimize-part'> | JobSpec<'analyze-part'>): OptimizationJob {
+function createPartOptimization(api: Api, id: JobId, spec: JobSpec<'optimize-part'> | JobSpec<'analyze-part'>): OptimizationJob {
+  const { surface, grid, mesh, material, conditions, symmetry, parameters } = spec;
   const problem = new api.PartProblem(
     surface.points, surface.triangles, counts(grid.cells), Float64Array.from(grid.size), Float64Array.from(grid.origin),
     material.young, material.poisson,
@@ -94,22 +95,30 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
   const p = parametersOf(api, { ...OF_NO_ANALYSIS, ...parameters });
   try {
     if (mesh) onMesh(problem, mesh);
-    for (const condition of conditions) add(problem, condition);
+    const withForces = spec.kind === 'analyze-part' || actForces(spec);
+    for (const condition of conditions) if (withForces || !isForce(condition)) add(problem, condition);
     if (symmetry) problem.keep_symmetric(numbersOf(symmetry));
     if (spec.kind === 'analyze-part') {
       actTogether(problem, withoutWeight(spec.loads));
       if (spec.half) problem.half(Uint8Array.from(spec.half, (like) => HALVES.indexOf(like)));
       p.for_evaluation = !isHalf(spec.half);
     } else {
-      if (spec.cases?.length === 0) throw badInput('there is no load case');
+      const { vibration } = spec;
+      if (spec.cases?.length === 0 && !vibration) throw badInput('there is no load case');
       if (spec.cases && !spec.cases.every(({ weight }) => weight > 0)) throw badInput('the weight of a load case must be above 0');
       actTogether(problem, spec.cases);
       if (spec.worst && spec.cases) problem.worst();
+      if (vibration) {
+        onMasses(api, material, vibration.masses, (masses, pulls) => { problem.swinging(vibration.massDensity, masses, pulls); });
+        p.least_frequency = vibration.leastFrequency;
+        // The core takes no other one, and has nothing to keep without a limit.
+        if (vibration.leastFrequency !== undefined) p.volume_fraction = 1;
+        else p.keeps_best = false;
+      }
       p.coarse_iterations = spec.continuation?.coarseIterations;
       p.near_material = spec.continuation?.nearMaterial;
-      const derivatives = (spec.cases?.length ?? 0) + (p.max_stress === undefined ? 0 : 1);
-      const weighs = conditions.some(({ type }) => type === 'body-force');
-      if (spec.from) goOn(api, p, spec.cases ? fromEarlier(spec.from, spec.worst || p.max_stress !== undefined ? derivatives : 1, weighs) : spec.from);
+      const loads = Math.max(1, spec.cases?.length ?? 1);
+      if (spec.from) goOn(api, p, loads, isOfEarlier(spec) ? fromEarlier(spec.from, derivativesOf(spec), remembers(spec)) : spec.from);
     }
     if (spec.mirrorEach) problem.mirror_each();
     return api.OptimizationJob.on_part(id, problem, p);
@@ -119,11 +128,43 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
   }
 }
 
+const isForce = ({ type }: FaceCondition): boolean => type === 'force' || type === 'body-force';
+
+/** With `vibration` alone they do only if a case names them. */
+const actForces = ({ cases, vibration, parameters: { maxStress, maxDisplacement } }: OptimizePartSpec): boolean =>
+  !vibration || !!cases?.length || maxStress !== undefined || maxDisplacement !== undefined;
+
+/** The number of load cases, `null` if all forces act at the same time */
+function countOf(spec: OptimizePartSpec): number | null {
+  if (!actForces(spec)) return 0;
+  return spec.cases && spec.cases.length > 0 ? spec.cases.length : null;
+}
+
+/** Whether an earlier version may have saved a run for it that `fromEarlier` has to convert */
+const isOfEarlier = ({ cases, vibration, continuation, parameters }: OptimizePartSpec): boolean =>
+  !!(cases ?? vibration) && parameters.maxDisplacement === undefined && !continuation?.nearMaterial;
+/** As `fromEarlier` takes them */
+function derivativesOf({ cases = [], worst, vibration, parameters: { maxStress } }: OptimizePartSpec): number {
+  if (vibration) return vibration.leastFrequency === undefined ? 1 : 2;
+  return maxStress !== undefined ? cases.length + 1 : worst ? cases.length : 1;
+}
+const remembers = ({ conditions, vibration }: OptimizePartSpec): boolean => !!vibration || conditions.some(({ type }) => type === 'body-force');
+
 /** Left out when memory runs out: the design must not be lost for it. */
 function meshDensityOf(job: OptimizationJob): Pick<OptimizeResult, 'meshDensity'> {
   try {
     const meshDensity = job.mesh_density();
     return meshDensity ? { meshDensity } : {};
+  } catch (e) {
+    if (e instanceof Error && e.name === 'out-of-memory') return {};
+    throw e;
+  }
+}
+
+/** The same */
+function frequencyOf(job: OptimizationJob, level: number): Pick<OptimizeResult, 'frequency'> {
+  try {
+    return { frequency: job.finished_frequency(level) ?? null };
   } catch (e) {
     if (e instanceof Error && e.name === 'out-of-memory') return {};
     throw e;
@@ -153,7 +194,7 @@ const BESIDES_WITH_STRESS = 8;
 export function createJobs({ api, memory, graphics, threads, mostThreads }: LoadedCore): (id: JobId, spec: JobSpec) => RunningJob | Promise<RunningJob> {
   let part: OpenPart | null = null;
   /** With the number of its load cases, null if it has none. */
-  let kept: { readonly job: OptimizationJob; readonly cases: number | null } | null = null;
+  let kept: { readonly job: OptimizationJob; readonly cases: number | null; readonly swings: boolean } | null = null;
   /** For `evaluate` and `deform`, with the level of the design evaluated last. Never beside `kept`. */
   let analysis: { readonly job: OptimizationJob; readonly loads: number; readonly isHalf: boolean; readonly onMesh: boolean; level: number | null } | null = null;
   /** For the last optimization, also when that goes on. Each one starts anew, as the best number depends on its size. */
@@ -497,7 +538,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     return { kind: 'differentiate', derivative: job.differentiate(number, Float64Array.from(weights), all, byDensity) };
   });
 
-  function optimization({ job, cases }: NonNullable<typeof kept>): RunningJob {
+  function optimization({ job, cases, swings }: NonNullable<typeof kept>): RunningJob {
     const { set_threads } = api;
     if (choice) set_threads(choice.inUse);
     let done = false;
@@ -542,6 +583,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         const best = showKept(job);
         const density = copy(show());
         const level = shownFrom(density);
+        // In the order of the command line, so that both agree in every digit
+        const frequency = swings && frequencyOf(job, level);
         const deformations = Array.from({ length: cases ?? 1 }, (_, load) => deformationOf(job, level, load));
         return {
           kind: 'optimize',
@@ -549,6 +592,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
           iterations: takeFresh(),
           density,
           ...meshDensityOf(job),
+          ...frequency,
           ...(best && { kept: best }),
           state: stateOf(job),
           deformation: deformations[0] ?? 'not-carried',
@@ -599,7 +643,9 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       case 'optimize':
       case 'optimize-part':
         release(); // first, so that there is room for the next one
-        kept = spec.kind === 'optimize' ? { job: createOptimization(api, id, spec), cases: null } : { job: createPartOptimization(api, id, spec), cases: spec.cases?.length ?? null };
+        kept = spec.kind === 'optimize'
+          ? { job: createOptimization(api, id, spec), cases: null, swings: false }
+          : { job: createPartOptimization(api, id, spec), cases: countOf(spec), swings: !!spec.vibration };
         if (graphics) kept.job.accelerate(graphics.set, graphics.solve);
         choice = newChoice();
         coarse = spec.kind === 'optimize-part' ? (spec.continuation?.coarseIterations ?? 0) : 0;

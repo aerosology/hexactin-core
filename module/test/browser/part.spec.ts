@@ -163,7 +163,7 @@ test('the bracket ends with the same best design here and natively, and with the
   const file = join(await mkdtemp(join(tmpdir(), 'hexactine-')), 'best.json');
   await writeFile(file, JSON.stringify({ ...job, file: join(path('fixtures/jobs'), job.file), parameters: { ...job.parameters, maxIterations: 24, keepsBest: true } }));
   const { stdout } = await promisify(execFile)('cargo', ['run', '--quiet', '--profile', 'test', '--package', 'topo-cli', '--', 'optimize', file, `${file}.stl`], { cwd: path('core') });
-  expect(stdout).toContain(`the result is iteration ${String(seen.kept?.number)}, the lightest that meets the limit`);
+  expect(stdout).toContain(`the result is iteration ${String(seen.kept?.number)}, the lightest that meets its limits`);
 });
 
 for (const inCases of [false, true]) test(`the bracket as light as safe ${inCases ? 'in each of two load cases ' : ''}is the same here and natively, and says where the stress may be higher`, async ({ page }) => {

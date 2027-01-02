@@ -9,7 +9,8 @@ use topo_core::mesh::{Match, turns_of};
 use topo_core::problem::{Aim, Material, Zone};
 use topo_core::symmetry::{Loads, Turn};
 use topo_geom::place::{
-    Allowed, Body, FaceCondition, Hole, Per, Plan, Spot, cubes, holes, plan, plan_layer, symmetries, turns,
+    Allowed, Body, FaceCondition, Hole, Mass, Per, Plan, Spot, Swinging, cubes, holes, plan, plan_layer, symmetries,
+    turns,
 };
 use topo_geom::run::PartInGrid;
 use topo_geom::{AtNodes, Surface, Volume, iso_surface, msh, vtu};
@@ -239,6 +240,7 @@ impl PartProblem {
             together: Vec::new(),
             weights: Vec::new(),
             worst: false,
+            swinging: None,
             chosen: Vec::new(),
             mirror_each: false,
             half: [None; 3],
@@ -293,6 +295,12 @@ impl PartProblem {
     /// The highest compliance of these loads, each times its weight, is to become small instead of their mean.
     pub fn worst(&mut self) -> Result<(), Failure> {
         self.0.as_mut().ok_or_else(taken)?.worst = true;
+        Ok(())
+    }
+
+    /// The natural frequencies count. `masses`: mass, x, y and z of each, for which `pulls` has a total force of 1 along x on its faces
+    pub fn swinging(&mut self, density: f64, masses: &[f64], pulls: &mut PartProblem) -> Result<(), Failure> {
+        self.0.as_mut().ok_or_else(taken)?.swinging = Some(swinging_of(density, masses, pulls)?);
         Ok(())
     }
 
@@ -589,4 +597,22 @@ fn zone_of(solid: bool) -> Zone {
 
 fn taken() -> Failure {
     bad("another job has taken this part")
+}
+
+/// `masses`: mass, x, y and z of each, for which `pulls` has a total force of 1 along x on its faces
+pub fn swinging_of(density: f64, masses: &[f64], pulls: &mut PartProblem) -> Result<Swinging, Failure> {
+    let (masses, rest) = masses.as_chunks::<4>();
+    let pulls = pulls.take()?.conditions;
+    if !rest.is_empty() || pulls.len() != masses.len() {
+        return Err(bad("each mass needs its place and its faces"));
+    }
+    let masses = masses.iter().zip(pulls).map(|([mass, x, y, z], pull)| Mass {
+        mass: *mass,
+        at: [*x, *y, *z],
+        pull,
+    });
+    Ok(Swinging {
+        density,
+        masses: masses.collect(),
+    })
 }

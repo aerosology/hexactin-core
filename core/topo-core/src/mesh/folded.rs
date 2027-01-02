@@ -4,7 +4,7 @@ use super::sorted::{NONE, used};
 use crate::discretization::Mesh;
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::problem::{Contact, FaceSpring, Problem, Zone};
-use crate::symmetry::{Image, Images, Loads, Turn, of_load};
+use crate::symmetry::{Image, Images, Loads, Turn, needs_whole, of_load};
 
 /// Two nodes closer than this share of the diagonal are the same: files may have been written with few digits.
 const SAME: f64 = 1e-4;
@@ -454,6 +454,13 @@ impl Folded {
             ));
         }
         problem.zones = self.joined(&problem.zones)?;
+        if let Some(swinging) = &mut problem.swinging {
+            if self.copies > 1 {
+                return Err(needs_whole());
+            }
+            let all = swinging.carried.iter_mut().flat_map(|one| &mut one.shares);
+            all.for_each(|(node, _)| *node = self.computed_node(*node));
+        }
 
         let nodes = self.mesh.points.len();
         let mut all = room_for(problem.load.len())?;

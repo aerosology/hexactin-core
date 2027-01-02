@@ -1,7 +1,7 @@
 //! Where a problem is computed, on a grid of cubes or on a free mesh, behind one interface for the optimizer.
 
 use crate::accelerator::Accelerator;
-use crate::job::{Context, JobError};
+use crate::job::{Context, JobError, try_collect};
 
 /// Cells and nodes are numbered x first, then y, then z.
 ///
@@ -39,6 +39,16 @@ impl Grid {
 
     pub fn node_count(&self) -> usize {
         self.cells.iter().map(|c| c + 1).product()
+    }
+
+    /// Of each node
+    pub fn places(&self) -> Result<Vec<[f64; 3]>, JobError> {
+        let count = self.cells.map(|c| c + 1);
+        let of = |node| {
+            let at = place(count, node);
+            std::array::from_fn(|d| self.origin[d] + at[d] as f64 * self.size[d])
+        };
+        try_collect((0..self.node_count()).map(of))
     }
 }
 

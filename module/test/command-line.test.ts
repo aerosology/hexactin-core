@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LoadCase } from '../../interface/cases';
+import type { CarriedMass, CasesOfPart, LoadCase } from '../../interface/cases';
 import { shownFrom, type FaceCondition, type JobKind, type JobResult, type JobSpec, type OptimizeParameters, type Pocket, type Symmetry } from '../../interface/protocol';
 import * as api from '../src/wasm/single/topo_wasm';
+import { box, conditions as onBox, stl } from './support/box-job';
 import { startEngine } from './support/start-engine';
 
 vi.setConfig({ testTimeout: 180_000, hookTimeout: 300_000 }); // builds the command line if it is not there yet
@@ -29,6 +30,7 @@ interface Job {
   readonly parameters: OptimizeParameters;
   readonly cases?: readonly LoadCase[];
   readonly worst?: boolean;
+  readonly vibration?: Omit<NonNullable<CasesOfPart['vibration']>, 'masses'> & { readonly masses: readonly (Omit<CarriedMass, 'triangles'> & { readonly faces: readonly number[] })[] };
 }
 
 let folder: string;
@@ -106,6 +108,14 @@ const jobs: readonly (readonly [string, Job])[] = [
       { type: 'force', faces: [0], force: [0, 40, 0], per: 'total' },
     ], cases: [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }],
   }, 5)],
+  ['safe in each load case and as fast as asked for with a device', coarse({
+    ...symmetric, parameters: { ...symmetric.parameters, volumeFraction: 1, maxStress: 2, betaInterval: 3, keepsBest: true }, conditions: [
+      { type: 'fixed', faces: [8, 9], components: [true, true, true] },
+      { type: 'force', faces: [0], force: [100, 0, 20], per: 'total' },
+      { type: 'force', faces: [0], force: [0, 40, 0], per: 'total' },
+    ], cases: [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }],
+    vibration: { massDensity: 1.2e-9, leastFrequency: 60, masses: [{ faces: [0], mass: 2e-4, at: [70, 25, 85] }] },
+  }, 5)],
 ];
 
 /** Of a file with values: each load case has its own */
@@ -134,8 +144,10 @@ describe('a job', () => {
     const { grid } = await run({ kind: 'plan-grid', cellSize: job.cellSize, symmetry });
     const conditions = job.conditions.map((c) => ('body' in c && c.body.kind === 'file' ? { ...c, body: { kind: 'surface', ...inFile } } : 'faces' in c ? (({ faces, ...rest }) => ({ ...rest, triangles: trianglesOf(faces) }))(c) : c)) as FaceCondition[];
     const { material, parameters, cases, worst } = job;
-    const { density, deformation, deformations = [deformation] } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters, ...(cases && { cases, mirrorEach: true }), ...(worst && { worst }) });
-    await natively;
+    const vibration = job.vibration && { ...job.vibration, masses: job.vibration.masses.map(({ faces, ...mass }) => ({ ...mass, triangles: trianglesOf(faces) })) };
+    const { density, frequency, deformation, deformations = [deformation] } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters, ...(cases && { cases }), ...(cases && !vibration && { mirrorEach: true }), ...(worst && { worst }), ...(vibration && { vibration }) });
+    const { stdout } = await natively;
+    if (vibration) expect(stdout).toContain(`slowest natural frequency of the finished part ${frequency?.toFixed(6) ?? ''}\n`);
     expect(deformations).toHaveLength(cases?.length ?? 1);
     for (const [load, found] of deformations.entries()) {
       if (typeof found !== 'object') throw new Error(found);
@@ -164,4 +176,16 @@ describe('a job', () => {
       expect(Buffer.compare(alongSurface.bytes, bytesOf(ofLoad(recalculated, load, job)))).toBe(0);
     }
   });
+});
+
+it('a part under all forces together has its deformation also with an empty list of load cases', async () => {
+  const { surface } = await run({ kind: 'open-file', name: 'box.stl', bytes: new Uint8Array(stl(box)).buffer, angle: 30 });
+  const { grid } = await run({ kind: 'plan-grid', cellSize: 4, symmetry: [] });
+  const { material, parameters } = symmetric;
+  const result = await run({
+    kind: 'optimize-part', surface, grid, material, conditions: onBox as unknown as FaceCondition[], symmetry: [], parameters: { ...parameters, maxIterations: 1, filterRadius: 6, maxStress: 20 },
+    cases: [], vibration: { massDensity: 1e-9, masses: [], leastFrequency: 50 },
+  });
+  expect(result).toMatchObject({ deformation: { stress: {}, displacement: {} } });
+  expect(result).not.toHaveProperty('deformations');
 });

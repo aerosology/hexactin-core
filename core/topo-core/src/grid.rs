@@ -15,7 +15,7 @@ mod tests;
 use crate::accelerator::Accelerator;
 use crate::discretization::{Discretization, Grid, StressMean, VOID, Volumes, number, place, stiffness_above};
 use crate::faces::{Face, Layers, Place};
-use crate::gradients::{Gradients, LIMIT, Preconditioner};
+use crate::gradients::{Gradients, LIMIT, Preconditioner, RAISED, RAISES};
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::math;
 use crate::pool::Pool;
@@ -361,7 +361,6 @@ impl Cubes {
 
     /// Solves for `gradients.b` from the start vector in `gradients.x`. Returns the number of iterations.
     fn solve_padded(&mut self, cx: &Context<'_>, tolerance: f64) -> Result<usize, JobError> {
-        let pool = cx.pool;
         self.held.clear(&mut self.gradients.x);
         self.held.clear(&mut self.gradients.b);
         if self.sheet.is_some() {
@@ -371,6 +370,20 @@ impl Cubes {
                 done => return done,
             }
         }
+        let mut done = 0;
+        for _ in 0..RAISES {
+            match self.solve_on_grids(cx, Preconditioner::Estimated, tolerance) {
+                Err(JobError::NotConverged { iterations }) if iterations < LIMIT => done += iterations,
+                solved => return Ok(done + solved?),
+            }
+            self.multigrid.scale_estimates(RAISED);
+            self.on_grids = false;
+        }
+        Ok(done + self.solve_on_grids(cx, Preconditioner::Rough, tolerance)?)
+    }
+
+    fn solve_on_grids(&mut self, cx: &Context<'_>, kind: Preconditioner, tolerance: f64) -> Result<usize, JobError> {
+        let pool = cx.pool;
         if !self.on_grids {
             self.update_grids(cx)?;
         }
@@ -400,12 +413,11 @@ impl Cubes {
         {
             return Ok(iterations);
         }
-        self.gradients
-            .solve(cx, Preconditioner::Rough, tolerance, LIMIT, multiply, |r, z| {
-                let size = to_single(pool, slices(r), slices_mut(&mut self.r32));
-                let solution = self.multigrid.solve(pool, &self.density32, &self.r32);
-                convert(pool, slices(solution), slices_mut(z), |z| f64::from(z) * size);
-            })
+        self.gradients.solve(cx, kind, tolerance, LIMIT, multiply, |r, z| {
+            let size = to_single(pool, slices(r), slices_mut(&mut self.r32));
+            let solution = self.multigrid.solve(pool, &self.density32, &self.r32);
+            convert(pool, slices(solution), slices_mut(z), |z| f64::from(z) * size);
+        })
     }
 
     /// `NotConverged` if the work of the loads differs from that of the forces in the part. In a part about a thousand times as
