@@ -3,12 +3,16 @@
 
 use super::frame::{Case, Layout};
 use super::shape::turned;
+use super::space::Space;
 use crate::vector::{Vec3, add, dot, length, scale, sub};
 
 /// Cosine of the least angle at which struts should meet, 20 degrees: at a smaller one they lie within each other for more than three diameters.
 const SHARPEST: f64 = 0.94;
-/// How long a strut should be at least, in its diameters
+/// How long a strut should be at least, in its diameters. Where it still touches a solid zone or a plate does not count.
 const SHORTEST: f64 = 1.5;
+/// Steps to where a strut comes clear of them, and the least one, in its diameters
+const STEPS: usize = 32;
+const LEAST_STEP: f64 = 0.01;
 /// Between two struts without a joint in common, in diameters of the thinnest one that is allowed
 const ROOM: f64 = 0.5;
 /// What each such place costs, as a share of the volume of a good design, and how much more if nothing is left of what should be there
@@ -39,6 +43,33 @@ fn apart([a, b]: [Vec3; 2], [c, d]: [Vec3; 2]) -> (f64, [f64; 2]) {
     (length(between), [t, u])
 }
 
+/// The length of a strut between the places where it comes clear of what stays solid at its ends
+fn clear(space: &Space, [from, to]: [Vec3; 2], thick: f64) -> f64 {
+    let long = length(sub(to, from));
+    let solid = || {
+        space
+            .solid
+            .iter()
+            .map(|zone| &**zone)
+            .chain(space.plates.iter().map(|plate| &plate.region))
+    };
+    let mut rest = long;
+    for (start, way) in [(from, sub(to, from)), (to, sub(from, to))] {
+        let mut along = 0.0;
+        for _ in 0..STEPS {
+            let p = add(start, scale(way, along / long));
+            let touching = 0.5 * thick - solid().map(|region| region.outside(p).0).fold(f64::INFINITY, f64::min);
+            if touching <= 0.0 || along >= long {
+                break;
+            }
+            // No distance changes faster than the way there.
+            along += touching.max(LEAST_STEP * thick);
+        }
+        rest -= along;
+    }
+    rest.max(0.0)
+}
+
 /// What of the least is missing, from 0 to 1. `None` if nothing is
 fn missing(is: f64, least: f64) -> Option<f64> {
     (is < least).then(|| (1.0 - is / least).min(1.0))
@@ -50,7 +81,7 @@ fn each(case: &Case, layout: &Layout, least: f64, mut found: impl FnMut(f64, Opt
     let turns = |j: usize, across: usize| (0..3).any(|d| across >> d & 1 == 1 && place(j)[d] != 0.0);
     for (n, (own, thick)) in layout.bars.iter().zip(&layout.diameters).enumerate() {
         let line = own.map(place);
-        if let Some(much) = missing(length(sub(line[1], line[0])), SHORTEST * thick) {
+        if let Some(much) = missing(clear(&case.space, line, *thick), SHORTEST * thick) {
             found(much, None);
         }
         for (m, (other, second)) in layout.bars.iter().zip(&layout.diameters).enumerate().take(n + 1) {
@@ -137,8 +168,11 @@ impl Layout {
 
 #[cfg(test)]
 mod tests {
+    use super::super::region::Region;
     use super::super::search::tests::case;
     use super::*;
+    use crate::place::Body;
+    use std::sync::Arc;
 
     fn layout(joints: &[Vec3], bars: &[[usize; 2]]) -> Layout {
         let mut layout = Layout {
@@ -201,6 +235,26 @@ mod tests {
         assert_eq!(price(&[[6, 7]], [true, false, false]), 0.0);
         assert_eq!(price(&[[4, 5]], [false, true, false]), 0.0);
         near(price(&[[9, 10]], [false, true, false]), EACH + MORE * 0.2);
+    }
+
+    #[test]
+    fn what_touches_a_solid_zone_is_not_part_of_the_length_of_a_strut() {
+        let mut case = case([false; 3]);
+        let block = Body::Box {
+            min: [-9.0, -9.0, -9.0],
+            max: [3.0, 9.0, 0.0],
+        };
+        case.space.solid.push(Arc::new(Region::Body(block)));
+        let clear = |from: Vec3, to: Vec3| super::clear(&case.space, [from, to], 1.0);
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 0.03, "{a} instead of {b}");
+        near(clear([0.0; 3], [0.0, 0.0, 8.0]), 7.5);
+        near(clear([0.0, 0.0, 8.0], [0.0; 3]), 7.5);
+        // At 30 degrees to the top
+        near(clear([-6.0, 0.0, 0.0], [-6.0 + 75f64.sqrt(), 0.0, 5.0]), 9.0);
+        // Along the top until its side
+        near(clear([0.0, 0.0, 0.1], [10.0, 0.0, 0.1]), 6.5 + 0.5 - 0.24f64.sqrt());
+        assert_eq!(clear([-5.0, 0.0, -2.0], [2.0, 0.0, -1.0]), 0.0);
+        near(clear([9.0, 0.0, 0.0], [5.0, 0.0, 0.0]), 4.0);
     }
 
     #[test]
