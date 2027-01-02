@@ -9,11 +9,11 @@ import { tidy } from './result-tidy';
 type RecalculationJob = InstanceType<LoadedCore['api']['RecalculationJob']>;
 type Values = NonNullable<ReturnType<RecalculationJob['take']>>;
 
-function resultOf(values: Values): RecalculateResult {
+/** What is known of every part that was calculated on its surface. */
+export function onBothMeshes(values: Values): Omit<RecalculateResult, 'kind' | 'stressInGrid' | 'displacementInGrid'> {
   const [cellSize, cells, stress, effects] = [values.larger_size(), values.larger_cells(), values.larger_stress(), values.larger_effects()];
   const near = values.near();
   return {
-    kind: 'recalculate',
     surface: { points: values.points(), triangles: values.triangles() },
     stress: values.stress(),
     displacement: values.displacement(),
@@ -23,8 +23,6 @@ function resultOf(values: Values): RecalculateResult {
       stress: values.stress_at_nodes(),
       displacement: values.moved_at_nodes(),
     },
-    stressInGrid: values.in_grid(),
-    displacementInGrid: values.moved_in_grid(),
     values: { cellSize: values.size(), cells: values.cells(), effects: effectsOf(values.effects()) },
     larger: cellSize && cells && stress && effects ? { cellSize, cells, stress, effects: effectsOf(effects) } : null,
   };
@@ -53,7 +51,7 @@ export async function createRecalculation(
       const values = job?.take();
       if (!values) throw new Error('there are no values');
       try {
-        return resultOf(values);
+        return { kind: 'recalculate', ...onBothMeshes(values), stressInGrid: values.in_grid(), displacementInGrid: values.moved_in_grid() };
       } finally {
         values.free();
       }

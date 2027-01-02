@@ -8,6 +8,7 @@ This folder is under the MIT license.
 |---|---|
 | [protocol.ts](protocol.ts) | Types of all messages and jobs, and the version number `INTERFACE` |
 | [cases.ts](cases.ts) | Types for load cases, natural frequencies and buckling, used by `protocol.ts` |
+| [adjust.ts](adjust.ts), [check.ts](check.ts), [struts.ts](struts.ts) | Types of single jobs |
 | [client.ts](client.ts) | `EngineClient`, a ready-to-use implementation of the page's side. A page can use its own instead. |
 
 ## Getting started
@@ -15,7 +16,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.18.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.19.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -75,6 +76,7 @@ with the code `bad-input`.
 | Optimize | `optimize-part`, `resume`; `optimize` for a problem that is already discretized |
 | Evaluate and save | `recalculate`, `save-result`, `save-mesh` |
 | Examine a finished part | `find-frequencies`, `find-buckling` |
+| Calculate a finished part, for example from a STEP file | `check-part` |
 | Rebuild a result as struts | `read-struts`, `design-struts` |
 | Move the surface of a result to its limits | `adjust-surface` |
 | Analyze designs for an optimizer of the page | `analyze-part`, `evaluate`, `deform` |
@@ -132,6 +134,13 @@ From version 1.16.0 on `save-result` with `smooth` writes a STEP file whose free
 far these may be from the surface of the result and has to be above zero; a fifth of a cell is a good value. A few places can be farther off, and `farthest`
 of the result tells how far. Thin struts can gain or lose some volume, and `more` tells how much. An older core ignores the field and writes plane facets, so the page has to check `capabilities.version`. The method is
 described in [Curved faces for STEP](../docs/architecture/smooth.md).
+
+### Finished part
+
+From version 1.17.0 on `check-part` calculates stress, displacement and the slowest natural frequency of a finished part whose surface is given, for
+example a STEP file that was saved before. Input and result are defined in [check.ts](check.ts). It finds the size of the cells itself and states which
+points lie at a sharp inner edge, where the stress has no final value. To open the file, `open-file` with `repair` and `roundness: 6` is sufficient.
+See [Recalculation on a body-fitted mesh](../docs/architecture/results.md#recalculation-on-a-body-fitted-mesh).
 
 ### Using an optimizer of the page
 

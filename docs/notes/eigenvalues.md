@@ -72,10 +72,10 @@ not move.
 ## Computing times
 
 Measured in Chromium in a cloud environment with 4 processors, for the example bracket with cells of 1.25 mm and 15 % of the material, symmetric with
-respect to one plane. The memory is what the browser process needs beyond the 150 MB of the test page. Up to version 1.17.0 the search was written in
+respect to one plane. The memory is what the browser process needs beyond the 150 MB of the test page. Up to version 1.18.0 the search was written in
 TypeScript, a second core computed the other kind of shapes, and a part with bolts was computed as a whole.
 
-| Case | Up to 1.17.0 | Now |
+| Case | Up to 1.18.0 | Now |
 |---|--:|--:|
 | Natural frequencies | 9.2 s, 320 MB | 0.8 s, 60 MB |
 | Buckling | 10.9 s, 340 MB | 1.5 s, 60 MB |
