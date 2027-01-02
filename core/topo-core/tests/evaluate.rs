@@ -452,6 +452,7 @@ fn the_volume_of_a_finished_part_ends_where_its_density_does() {
         let Volumes {
             of_nodes: volumes,
             in_cells,
+            ..
         } = placed(&mut job, &density, 0.5);
         close(volumes.iter().sum(), 4.0 * 10.0 * 2.8 * unit.powi(3), 2e-3 / n as f64);
         assert!(density.iter().zip(&volumes).all(|(rho, v)| (*rho > 0.5) == (*v > 0.0)));
@@ -485,8 +486,8 @@ fn bodies_that_join_no_load_with_a_support_are_left_out() {
     let bodies = |more: f64| {
         nodal(&grid, move |[x, y, z]| match z {
             _ if z < 2.5 => 1.0,
-            // On the support, and in the middle of nothing
-            _ if z > 4.5 && (x < 2.5 || (4.5..6.5).contains(&x) && y > 1.5) => more,
+            // On the support, and in the middle of nothing, with a single void node below
+            _ if z > 3.5 && (x < 2.5 || (4.5..6.5).contains(&x) && y > 1.5) => more,
             _ => 0.0,
         })
     };
@@ -494,6 +495,17 @@ fn bodies_that_join_no_load_with_a_support_are_left_out() {
     assert_eq!(alone.of_nodes, with_others.of_nodes);
     assert_eq!(alone.in_cells, with_others.in_cells);
     close(alone.of_nodes.iter().sum(), 12.0 * 4.0 * 2.5, 1e-12);
+    // Nor do they stiffen it.
+    let mut force = beam(&grid, &[DOWN]).load;
+    let at_part = 3 * 13 * 5 * 3;
+    force[at_part..].fill(0.0);
+    let mut moved = |more| {
+        placed(&mut job, &bodies(more), 0.5);
+        with(4, |cx| job.displace(cx, 0, &force, false)).unwrap().unwrap()
+    };
+    let (alone, with_others) = (moved(0.0), moved(1.0));
+    let off = alone[..at_part].iter().zip(&with_others).map(|(a, b)| (a - b).abs());
+    assert!(off.fold(0.0, f64::max) < 1e-6 * alone[at_part - 1].abs());
 
     let refused = |job: &mut Optimization, density: Vec<f64>| {
         with(4, |cx| job.place_density(cx, density, 0.5))

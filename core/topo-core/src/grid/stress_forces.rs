@@ -249,7 +249,7 @@ impl StressForces {
                 }
             }
             let [xx, yy, zz, xy, yz, zx] = e;
-            let apart = ((xx - yy).powi(2) + (yy - zz).powi(2) + (zz - xx).powi(2)) / 2.0;
+            let apart = [xx - yy, yy - zz, zz - xx].iter().map(|x| x * x).sum::<f64>() / 2.0;
             let squares = apart + 3.0 * (xy * xy + yz * yz + zx * zx);
             if whole > 0.0 {
                 (2.0 / 3.0 * squares.sqrt() / whole) as f32
@@ -359,8 +359,7 @@ fn excess_rows(gradients: &[[[f64; 3]; 8]; 8], size: [f64; 3], material: Materia
             lower[i][j] = if i == j { left.sqrt() } else { left / lower[j][j] };
         }
     }
-    let mut rows = [[0.0; 24]; WITHIN];
-    for k in 0..24 {
+    let columns: [[f64; WITHIN]; 24] = std::array::from_fn(|k| {
         let (corner, c) = (k / 3, k % 3);
         let mut found = [0.0; WITHIN];
         for row in 0..WITHIN {
@@ -372,10 +371,10 @@ fn excess_rows(gradients: &[[[f64; 3]; 8]; 8], size: [f64; 3], material: Materia
             };
             let left = (0..8).map(of).sum::<f64>() - (0..row).map(|n| lower[row][n] * found[n]).sum::<f64>();
             found[row] = left / lower[row][row];
-            rows[row][k] = found[row];
         }
-    }
-    rows
+        found
+    });
+    std::array::from_fn(|row| std::array::from_fn(|k| columns[k][row]))
 }
 
 #[cfg(test)]

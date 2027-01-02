@@ -34,8 +34,7 @@ test('a beam swings nearly as fast as the published one', async ({ page }) => {
       ],
     } as const;
     const { result } = await engine.run({
-      // With y as well it ends at another shape, 502 rad/s, of which `find-frequencies` gives up after the first of six vibrations.
-      ...part, kind: 'optimize-part', symmetry: ['x'],
+      ...part, kind: 'optimize-part', symmetry: ['x', 'y'],
       cases: [{ weight: 1, forces: [2] }], worst: false, vibration: { masses: [], massDensity: 1 },
       parameters: { volumeFraction: 0.5, penalty: 3, epsilon: 1e-6, filterRadius: 0.1, moveLimit: 0.05, betaInterval: 30, betaMax: 64, maxIterations: 200, tolerance: 1e-4 },
     }, { onProgress: add });

@@ -688,7 +688,17 @@ fn what_only_its_plane_holds_is_loose() {
             .iter()
             .flat_map(|x| [0.0, f64::from(x[0] == at), 0.0])
             .collect();
-        let volumes = on.solid_volumes(&physical, 0.5, &load).unwrap().of_nodes;
+        let Volumes {
+            of_nodes: volumes,
+            idle,
+            ..
+        } = on.solid_volumes(&physical, 0.5, &load).unwrap();
+        let left_out: Vec<bool> = volumes
+            .iter()
+            .zip(&physical)
+            .map(|(v, rho)| *v == 0.0 && *rho > 0.5)
+            .collect();
+        assert_eq!(idle, left_out);
         let of = |right: bool| {
             mesh.points
                 .iter()

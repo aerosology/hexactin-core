@@ -76,7 +76,7 @@ impl FinishedPart {
             return bad("the density does not fit the grid");
         }
         if self.load >= self.part.together.len().max(1) {
-            return bad(&format!("there is no load {}", self.load));
+            return bad(format!("there is no load {}", self.load));
         }
         Ok(())
     }

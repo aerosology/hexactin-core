@@ -193,9 +193,9 @@ fn all_close(found: &[f64], known: &[f64], by: f64) {
     }
 }
 
-/// Bending across `height`, with a free end
-fn known(width: f64, height: f64, poisson: f64) -> f64 {
-    let euler = PI.powi(2) / 4.0 * YOUNG * width * height.powi(3) / 12.0 / LENGTH.powi(2);
+/// Bending across `height`: so many `quarters` of a wave, an odd number as one end is free
+fn known(width: f64, height: f64, poisson: f64, quarters: f64) -> f64 {
+    let euler = (quarters * PI).powi(2) / 4.0 * YOUNG * width * height.powi(3) / 12.0 / LENGTH.powi(2);
     euler / (1.0 + euler * 2.0 * (1.0 + poisson) / (YOUNG * width * height * 5.0 / 6.0)) / FORCE
 }
 
@@ -205,7 +205,7 @@ fn a_strut_buckles_first_across_its_thin_side_and_as_a_whole_like_its_quarter() 
     let found = quarter.buckling().unwrap();
     all_close(
         &quarter.factors()[..2],
-        &[known(20.0, 10.0, 0.0), known(10.0, 20.0, 0.0)],
+        &[known(20.0, 10.0, 0.0, 1.0), known(10.0, 20.0, 0.0, 1.0)],
         0.015,
     );
     assert!(found.at_most.is_none());
@@ -224,6 +224,22 @@ fn a_strut_buckles_first_across_its_thin_side_and_as_a_whole_like_its_quarter() 
     assert!(most.unwrap() % 41 <= 1);
     let farthest = first.shape.iter().map(|u| u[2].abs()).fold(0.0, f32::max);
     assert!(farthest > 0.99 && first.shape[40][2].abs() > 0.99);
+}
+
+#[test]
+fn a_strut_buckles_as_is_known_even_with_a_single_layer_of_cells() {
+    for cell in [10.0, 5.0, 2.5, 1.25] {
+        let mut strut = strut(10.0, 10.0, cell);
+        strut.material.poisson = 0.3;
+        let found = strut.buckling().unwrap().all;
+        assert_eq!(found.len(), 3);
+        // Both ways alike
+        let once = known(10.0, 10.0, 0.3, 1.0);
+        all_close(&[found[0].factor, found[1].factor], &[once; 2], 0.015);
+        let by = if cell == 10.0 { 0.05 } else { 0.02 };
+        all_close(&[found[2].factor], &[known(10.0, 10.0, 0.3, 3.0)], by);
+        assert!(found[0].thickness.is_none(), "it ends on the borders of cells");
+    }
 }
 
 /// Its borders cut through cells, of which only the share in the strut counts.
@@ -254,7 +270,7 @@ fn a_strut_askew_in_the_grid_buckles_at_nearly_the_same_load() {
         ..case(surface, conditions, 2.5)
     };
     let first = &askew.buckling().unwrap().all[0];
-    all_close(&[first.factor], &[known(10.0, 10.0, 0.3)], 0.03);
+    all_close(&[first.factor], &[known(10.0, 10.0, 0.3, 1.0)], 0.03);
     // Its four cells count along the axes of the grid, and across them as well.
     let thick = first.thickness.unwrap();
     assert!((2.0..4.5).contains(&thick), "{thick}");

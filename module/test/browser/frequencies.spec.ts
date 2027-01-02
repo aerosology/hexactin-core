@@ -61,11 +61,16 @@ test('a part that can still move is refused, and all that can be the reason is n
     const engine = topo.client();
     const { surface, faces: { ofTriangle } } = (await engine.run({ kind: 'open-file', name: 'plate.stl', bytes: topo.box([20, 10, 10]), angle: 30 })).result;
     const { grid } = (await engine.run({ kind: 'plan-grid', cellSize: 2.5, symmetry: [] })).result;
-    const at = (x: number) => Uint32Array.from([...ofTriangle.keys()].filter((t) => [0, 1, 2].every((c) => surface.points[3 * (surface.triangles[3 * t + c] ?? NaN)] === x)));
+    const at = (x: number, axis = 0) => Uint32Array.from([...ofTriangle.keys()].filter((t) => [0, 1, 2].every((c) => surface.points[3 * (surface.triangles[3 * t + c] ?? NaN) + axis] === x)));
+    // With the second supports it turns about the lower edge of its end.
+    const supports = [
+      [{ type: 'fixed', triangles: at(0), components: [true, true, true] }],
+      [{ type: 'fixed', triangles: at(0), components: [false, true, true] }, { type: 'fixed', triangles: at(0, 2), components: [true, false, false] }],
+    ] as const;
     const density = new Float32Array((grid.cells[0] + 1) * (grid.cells[1] + 1) * (grid.cells[2] + 1)).fill(1);
-    return Promise.all([[true, true, true] as const, [true, false, true] as const].map((components) => topo.client().run({
+    return Promise.all(supports.map((held) => topo.client().run({
       kind: 'find-frequencies', surface, grid, material: { young: 210_000, poisson: 0.3 }, density, level: 0.5, load: 0, massDensity: 7.85e-9, masses: [],
-      conditions: [{ type: 'fixed', triangles: at(0), components }, { type: 'force', triangles: at(20), force: [1, 0, 0], per: 'total' }],
+      conditions: [...held, { type: 'force', triangles: at(20), force: [1, 0, 0], per: 'total' }],
     }).then(() => null, (e: unknown) => String(e))));
   });
   expect(refusals[0]).toBeNull();

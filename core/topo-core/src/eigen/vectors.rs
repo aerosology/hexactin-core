@@ -50,17 +50,17 @@ pub fn products(pool: &Pool, vectors: &[Vec<f64>], to: &[Vec<f64>]) -> Vec<Vec<f
 /// Makes the vectors those that have these shares of them, of which there are not more.
 pub fn replace(pool: &Pool, vectors: &mut Vec<Vec<f64>>, shares: &[Vec<f64>]) {
     change_all(pool, vectors, |piece, vectors| {
-        let mut made = vec![0.0; TILE * shares.len()];
+        let mut made = vec![[0.0; TILE]; shares.len()];
         for start in (0..piece.len()).step_by(TILE) {
             let tile = start..piece.len().min(start + TILE);
-            made.fill(0.0);
+            made.fill([0.0; TILE]);
             for (i, vector) in vectors.iter().enumerate() {
-                for (made, shares) in made.chunks_exact_mut(TILE).zip(shares) {
+                for (made, shares) in made.iter_mut().zip(shares) {
                     let made = made.iter_mut().zip(&vector[tile.clone()]);
                     made.for_each(|(to, x)| *to += shares[i] * x);
                 }
             }
-            for (vector, made) in vectors.iter_mut().zip(made.chunks_exact(TILE)) {
+            for (vector, made) in vectors.iter_mut().zip(&made) {
                 vector[tile.clone()].copy_from_slice(&made[..tile.len()]);
             }
         }
