@@ -60,6 +60,7 @@ flowchart TD
 | [Symmetry](architecture/symmetry.md) | Detection of symmetries, reduced models |
 | [Evaluation and export](architecture/results.md) | Solid part, stress recovery, recalculation, file formats |
 | [Rebuilding a result as struts](architecture/struts.md) | Round struts read from a result, their diameters, cross braces, smooth joints |
+| [Adjusting the surface](architecture/adjust.md) | Moving the surface of a result until the strictest limit just holds |
 | [Natural frequencies and buckling](architecture/eigenvalues.md) | Both for a finished part, their common solution method |
 | [Execution in the browser](architecture/how-it-runs.md) | Workers, shared memory, cancellation, reproducibility |
 | [Relation to FEniTop](architecture/fenitop.md) | Common formulation, differences, agreement of the results |

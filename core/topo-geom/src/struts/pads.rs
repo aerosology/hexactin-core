@@ -68,7 +68,7 @@ impl Solid {
 }
 
 /// Parts of a condition: what it is, its triangles, and where on them it acts
-pub(super) fn faces(condition: &FaceCondition) -> (&FaceCondition, &[u32], Option<Spot>) {
+pub fn faces(condition: &FaceCondition) -> (&FaceCondition, &[u32], Option<Spot>) {
     match condition {
         FaceCondition::Within { spot, condition } => {
             let (condition, triangles, _) = faces(condition);
@@ -193,6 +193,66 @@ fn hanging_together(surface: &Surface, own: &[u32]) -> Result<Vec<(u32, u32)>, J
     Ok(pieces)
 }
 
+/// What a condition acts on, seen from `middle`
+fn pieces(surface: &Surface, own: &[u32], spot: Option<&Spot>, middle: Vec3) -> Vec<Piece> {
+    let pieces = own.iter().flat_map(|t| {
+        let corners = surface.triangles[*t as usize].map(|p| surface.points[p as usize]);
+        let pieces: Vec<_> = match spot {
+            Some(spot) => spot.cut_out(corners).collect(),
+            None => vec![corners],
+        };
+        pieces.into_iter().map(|piece| (piece.map(|p| sub(p, middle)), *t))
+    });
+    pieces.collect()
+}
+
+fn of_pieces(pieces: &[Piece], cx: &Context<'_>) -> Result<Option<Triangles>, JobError> {
+    let (corners, numbers) = pieces.iter().copied().unzip();
+    Triangles::new(corners, numbers, cx)
+}
+
+/// What the conditions keep solid and empty, seen from `middle`
+pub fn zones(
+    surface: &Surface,
+    conditions: &[FaceCondition],
+    middle: Vec3,
+    cx: &Context<'_>,
+) -> Result<Zones, JobError> {
+    let largest = surface.points.as_flattened().iter().fold(0.0f64, |a, x| a.max(x.abs()));
+    let mut zones = Zones {
+        touching: 4.0 * SINGLE * largest,
+        ..Zones::default()
+    };
+    for condition in conditions {
+        let (condition, own, spot) = faces(condition);
+        match condition {
+            FaceCondition::Zone {
+                depth, zone, straight, ..
+            } => {
+                let Some(triangles) = of_pieces(&pieces(surface, own, spot.as_ref(), middle), cx)? else {
+                    continue;
+                };
+                let region = if *straight {
+                    Region::straight(&triangles, *depth, largest, cx)?
+                } else {
+                    Region::Behind(Arc::new(triangles), *depth)
+                };
+                zones.add(region, *zone);
+            }
+            FaceCondition::ZoneIn { body, zone } => {
+                zones.add(Region::Body(body.moved(scale(middle, -1.0))), *zone);
+            }
+            FaceCondition::ZoneInside { surface, zone } => {
+                if let Some(triangles) = Triangles::closed(surface, middle, cx)? {
+                    zones.add(Region::Inside(triangles), *zone);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(zones)
+}
+
 /// What the struts of a part have to do, and the cubes of its result. The middle of the part is the origin of both.
 pub(super) fn find(part: &Part<'_>, cx: &Context<'_>) -> Result<(Case, Solid, Vec3), JobError> {
     part.grid.check()?;
@@ -242,51 +302,12 @@ pub(super) fn find(part: &Part<'_>, cx: &Context<'_>) -> Result<(Case, Solid, Ve
     let is_border = |n: usize| (0..3).any(|d| shape.place(n)[d] == 0 || shape.place(n)[d] + 1 == count[d]);
 
     let largest = min.iter().chain(&max).fold(0.0f64, |a, x| a.max(x.abs()));
-    let touching = 4.0 * SINGLE * largest;
     let mut contacts: Vec<Contact> = vec![];
-    let mut zones = Zones {
-        touching,
-        ..Zones::default()
-    };
+    let mut zones = zones(part.surface, part.conditions, middle, cx)?;
     for (n, condition) in part.conditions.iter().enumerate() {
         let (condition, own, spot) = faces(condition);
-        let pieces = own.iter().flat_map(|t| {
-            let corners = part.surface.triangles[*t as usize].map(|p| part.surface.points[p as usize]);
-            let pieces: Vec<_> = match &spot {
-                Some(spot) => spot.cut_out(corners).collect(),
-                None => vec![corners],
-            };
-            pieces.into_iter().map(|piece| (piece.map(|p| sub(p, middle)), *t))
-        });
-        let pieces: Vec<Piece> = pieces.collect();
-        let triangles = |pieces: &[Piece]| {
-            let (corners, numbers) = pieces.iter().copied().unzip();
-            Triangles::new(corners, numbers, cx)
-        };
+        let pieces = pieces(part.surface, own, spot.as_ref(), middle);
         let of_contact = match condition {
-            FaceCondition::Zone {
-                depth, zone, straight, ..
-            } => {
-                if let Some(triangles) = triangles(&pieces)? {
-                    let region = if *straight {
-                        Region::straight(&triangles, *depth, largest, cx)?
-                    } else {
-                        Region::Behind(Arc::new(triangles), *depth)
-                    };
-                    zones.add(region, *zone);
-                }
-                vec![]
-            }
-            FaceCondition::ZoneIn { body, zone } => {
-                zones.add(Region::Body(body.moved(scale(middle, -1.0))), *zone);
-                vec![]
-            }
-            FaceCondition::ZoneInside { surface, zone } => {
-                if let Some(triangles) = Triangles::closed(surface, middle, cx)? {
-                    zones.add(Region::Inside(triangles), *zone);
-                }
-                vec![]
-            }
             FaceCondition::Bolt { .. } => {
                 let all = by_hole(part, (own, spot.as_ref()), middle, &pieces, cx)?;
                 all.into_iter().map(|(hole, own)| (Some(hole), own)).collect()
@@ -302,7 +323,9 @@ pub(super) fn find(part: &Part<'_>, cx: &Context<'_>) -> Result<(Case, Solid, Ve
             Arc::new(hanging_together(part.surface, own)?)
         };
         for (hole, pieces) in of_contact {
-            let Some(triangles) = triangles(&pieces)? else { continue };
+            let Some(triangles) = of_pieces(&pieces, cx)? else {
+                continue;
+            };
             let is_loaded = matches!(condition, FaceCondition::Force { .. } | FaceCondition::ForceAt { .. });
             let same = |c: &Contact| {
                 let (_, triangles, there) = faces(&part.conditions[c.condition]);
@@ -327,7 +350,7 @@ pub(super) fn find(part: &Part<'_>, cx: &Context<'_>) -> Result<(Case, Solid, Ve
     for d in (0..3).filter(|d| planes[*d]) {
         zones.mirror(d, 0.01 * edge, cx)?;
     }
-    let Zones { solid, empty, .. } = zones;
+    let Zones { solid, empty, touching } = zones;
     let is_in_part = |p: Vec3| all.as_ref().is_none_or(|all| all.contains(p));
     let is_open = |p: Vec3| is_in_part(p) && !empty.iter().any(|zone| zone.outside(p).0 <= 0.0);
     let is_dense = |p: Vec3| {

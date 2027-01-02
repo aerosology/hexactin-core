@@ -25,8 +25,9 @@ pub fn supported(
     Ok(all)
 }
 
-/// Of the bodies that are held along x, y and z, so that they can carry themselves
-pub fn volumes(on: &Free, physical: &[f64], level: f64) -> Result<Vec<f64>, JobError> {
+/// Of the bodies that join a node with a `load` with a support, or without one of those that are held along x, y and z, so that they can
+/// carry themselves
+pub fn volumes(on: &Free, physical: &[f64], level: f64, load: Option<&[f64]>) -> Result<Vec<f64>, JobError> {
     let mesh = &on.mesh;
     let density = |place: u32| physical[mesh.node[place as usize] as usize];
     let solid = |cell: usize| mesh.corners(cell).iter().filter(|place| density(**place) > level);
@@ -62,12 +63,23 @@ pub fn volumes(on: &Free, physical: &[f64], level: f64) -> Result<Vec<f64>, JobE
             }
         }
     }
+    let mut loaded = try_vec(load.is_none(), mesh.node.len())?;
+    for cell in 0..mesh.cells() {
+        if let Some((load, first)) = load.zip(solid(cell).next()) {
+            let acts = |place: &u32| load[3 * mesh.node[*place as usize] as usize..][..3] != [0.0; 3];
+            loaded[bodies.root(*first as usize)] |= mesh.corners(cell).iter().any(acts);
+        }
+    }
     let mut volumes = try_vec(0.0, physical.len())?;
     let whole = powi(mesh.length, 3);
     for cell in 0..mesh.cells() {
+        let counts = |body: usize| {
+            let held = held[body];
+            loaded[body] && (held == [true; 3] || load.is_some() && held != [false; 3])
+        };
         if !solid(cell)
             .next()
-            .is_some_and(|first| held[bodies.root(*first as usize)] == [true; 3])
+            .is_some_and(|first| counts(bodies.root(*first as usize)))
         {
             continue;
         }

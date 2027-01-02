@@ -3,6 +3,7 @@
  * else passes between them. Arrays are moved, not copied, wherever the sender does not need them any more; no memory is shared.
  * README.md describes the order of the messages.
  */
+import type { AdjustSurfaceProgress, AdjustSurfaceResult, AdjustSurfaceSpec } from './adjust';
 import type { CasesOfPart, FindBucklingResult, FindBucklingSpec, FindFrequenciesResult, FindFrequenciesSpec, SearchProgress } from './cases';
 import type { DesignStrutsProgress, DesignStrutsResult, DesignStrutsSpec, ReadStrutsResult, ReadStrutsSpec } from './struts';
 
@@ -261,7 +262,7 @@ export interface MeshContinuation {
    */
   readonly coarseIterations: number;
   /**
-   * From version 1.11.0 on, earlier ones ignore it. After the large cells only the small ones up to this distance from the material are computed,
+   * From version 1.12.0 on, earlier ones ignore it. After the large cells only the small ones up to this distance from the material are computed,
    * in the length unit of the part, at least `filterRadius`. They move along with the material: every 10 iterations it is determined anew which
    * ones they are. A thin part in a large space takes less time and memory; the result changes slightly. What the large cells show only faintly
    * is lost, so they need enough iterations to form all struts; as long as the material does not join every load with a support, all cells are
@@ -284,7 +285,7 @@ export interface DesignState {
   /**
    * With `maxDisplacement`: how many times as far as the design the finished part is taken to move. With `maxStress`: how many times the mean
    * stress of the design its highest one is taken to be. With `leastFrequency`: how many times 1 / frequency² of the design that of the finished
-   * part is taken to be. 1 when left out. From version 1.10.0 on with several `cases` and `maxStress` one number for each of them, and with
+   * part is taken to be. 1 when left out. From version 1.11.0 on with several `cases` and `maxStress` one number for each of them, and with
    * `maxStress` below 0 as long as the finished part does not carry the load.
    */
   readonly finished?: number | readonly number[];
@@ -673,7 +674,7 @@ export interface Iteration {
    */
   readonly displacement?: number;
   /**
-   * With `maxStress`: the highest stress where it counts, left out as `displacement`. An estimate before β has reached 8 and, from version 1.10.0 on
+   * With `maxStress`: the highest stress where it counts, left out as `displacement`. An estimate before β has reached 8 and, from version 1.11.0 on
    * (with `cases` always), in two of three iterations after that; the last iteration looks at the finished part, unless the run was stopped.
    */
   readonly stress?: number;
@@ -977,6 +978,7 @@ export interface Jobs {
   readonly 'find-buckling': { readonly spec: FindBucklingSpec; readonly progress: SearchProgress; readonly result: FindBucklingResult };
   readonly 'read-struts': { readonly spec: ReadStrutsSpec; readonly progress: never; readonly result: ReadStrutsResult };
   readonly 'design-struts': { readonly spec: DesignStrutsSpec; readonly progress: DesignStrutsProgress; readonly result: DesignStrutsResult };
+  readonly 'adjust-surface': { readonly spec: AdjustSurfaceSpec; readonly progress: AdjustSurfaceProgress; readonly result: AdjustSurfaceResult };
   readonly resume: { readonly spec: ResumeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
 }
 export type JobKind = keyof Jobs;
@@ -1029,8 +1031,8 @@ export type ToEngine =
   | { readonly type: 'start'; readonly id: JobId; readonly spec: JobSpec }
   | { readonly type: 'cancel'; readonly id: JobId }
   /**
-   * Ends an optimization after the running iteration with a `done`, at the earliest after its first one, and `design-struts` with the best part so
-   * far. Other jobs ignore it.
+   * Ends an optimization after the running iteration with a `done`, at the earliest after its first one, and `design-struts` and `adjust-surface`
+   * with the best part so far. Other jobs ignore it.
    */
   | { readonly type: 'stop'; readonly id: JobId }
   /** The page took the last density of the job. Until then the core sends null instead of the next one, so none pile up. */

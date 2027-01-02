@@ -15,6 +15,7 @@ still right is for whoever changes the file and for the review.
 | load cases | `core/topo-core/src/opt/analysis.rs`, `Problem::weights` and `Problem::worst` in `core/topo-core/src/problem.rs`; the worst of them also `core/topo-core/src/opt/multipliers.rs`; a limited stress also in `core/topo-core/src/opt/lightest.rs` and `core/topo-core/src/opt/update.rs`; for the command line `core/topo-cli/src/job_file.rs` and `core/topo-cli/src/part.rs` |
 | the goals of a frequency | `module/src/conducted.ts`; `module/src/load-cases/optimizer.ts`; `interface/cases.ts` |
 | struts of a result | `core/topo-geom/src/struts/design.rs` and the files beside it; their way in: `interface/struts.ts`, `module/src/struts.ts`, `core/topo-wasm/src/struts.rs`, `core/topo-cli/src/struts.rs` |
+| the surface moved to its limits | `core/topo-geom/src/shift/search.rs` and the files beside it; its way in: `interface/adjust.ts`, `module/src/adjust.ts`, `core/topo-wasm/src/adjust.rs`, `core/topo-cli/src/adjust.rs` |
 | natural frequencies, buckling | `module/src/vibration/frequencies.ts`, `module/src/buckling/factors.ts`; the search of both: `module/src/vibration/search.ts` |
 | the solver for grids of cubes | `core/topo-core/src/grid.rs`; its preconditioner `core/topo-core/src/grid/multigrid.rs` |
 | the solver for free meshes | `core/topo-core/src/mesh.rs`; its preconditioner `core/topo-core/src/mesh/multigrid.rs` |
@@ -37,6 +38,7 @@ still right is for whoever changes the file and for the review.
 | `protocol.ts` | Every message and every kind of job with what it takes and returns: `Jobs`, `JobSpec`, `INTERFACE`. |
 | `cases.ts` | Load cases, natural frequencies and buckling: what their jobs take and return. |
 | `struts.ts` | Struts of a result: what their jobs take and return. |
+| `adjust.ts` | The surface moved to its limits: what its job takes and returns. |
 | `client.ts` | The page's side, `EngineClient`: runs jobs and replaces a core that crashed or hangs. |
 
 ## `module/src`
@@ -70,6 +72,7 @@ The core for the browser.
 | `pockets.ts` | The way out behind a head inside of its hole: as a body to cut with (`pocketIn`, `pocketInStep`), and the density beside it (`upToPockets`). |
 | `result-tidy.ts` | `tidy` keeps a surface closed when points fall together in a file. |
 | `result-recalculate.ts` | `createRecalculation`: the job that recalculates a result. |
+| `adjust.ts` | `createSurfaceAdjustment`: the job that moves the surface of a result until its limits just hold. |
 | `struts.ts` | `createStrutReading`, `createStrutDesign`: the jobs that read struts off a result and make a part of them. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
 | `step-save.ts` | `brepOf` and `solidOf`: a result as a body for STEP. |
@@ -137,6 +140,8 @@ The computations.
 | `lib.rs` | The modules. |
 | `bodies.rs` | `Bodies`: what hangs together; `around`: which nodes are at the bodies that something acts on. |
 | `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
+| `eigen.rs` | `Search`: the smallest or largest eigenvalues of a large problem; `eigen` of a small matrix. |
+| `masses.rs` | `Masses`: lumped masses and those of carried components. |
 | `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
 | `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
 | `opt/analysis.rs` | `analyze`: densities, displacement, compliance and volume of the current design, with derivatives; `Analysis`. |
@@ -203,7 +208,13 @@ Parts, their files and conditions.
 | `run/refined.rs` | From large cubes to small ones, for mesh continuation. |
 | `recalculate.rs` | `Recalculation`: analyzes a result again, on two meshes along its surface. |
 | `recalculate/bolted.rs` | `Bolted`: finds the holes of a bolt on the mesh of a result. |
+| `recalculate/swinging.rs` | `Swinging`, `Mass`, `Swing`: the lowest natural frequency on that mesh, with what the part carries. |
 | `recalculate/conditions.rs` | `On`: the conditions on the triangles of that mesh; `by_load`; `is_mirrored`: whether both halves have the same. |
+| `shift/mod.rs` | The modules. |
+| `shift/field.rs` | `Shape`; `Shifting`: distances to the free surface of a result, and the surface moved by a shift. |
+| `shift/thickness.rs` | `inwards`: how far each place may move inwards. |
+| `shift/search.rs` | `Limits`; `Adjustment`: the next shift from what the last ones gave; `check` for what is refused. |
+| `shift/tests.rs` | Tests of the moved surface. |
 | `struts/mod.rs` | The modules. |
 | `struts/read.rs` | `read`: struts off a result, with their `Quality`. |
 | `struts/thin.rs` | `thin`: from a solid of cubes to the lines through its middle. |
@@ -291,6 +302,7 @@ What the module calls.
 | `optimize.rs` | `OptimizationJob`, `OptimizationParameters`, `GridProblem`; what a run returns. |
 | `recalculate.rs` | `RecalculationJob`. |
 | `struts.rs` | `ReadStruts`, `StrutLayout`, `DesignJob`. |
+| `adjust.rs` | `SurfaceAdjustment`. |
 | `graphics.rs` | `Graphics`: the card as an `Accelerator`. |
 | `arrays.rs` | Copies of arrays for JavaScript. |
 | `memory.rs` | The allocator: lets the memory grow in large steps. |
@@ -304,6 +316,7 @@ What the module calls.
 | `job_file.rs` | The entries of a job file, `read`; `cases` counts its load cases. |
 | `evaluate.rs` | Stress and displacement of a result: `evaluate` on the cells of the run, `recalculate` along its surface. |
 | `struts.rs` | `rebuild`: a part made of the struts of a result, as `struts.ts` of the module. |
+| `adjust.rs` | `adjust`: the surface of a result moved to its limits, as `adjust.ts` of the module. |
 | `cut.rs` | `cut`: the surface of a result cut with the part, as `result-mesh.ts` does; `bodies_of`. |
 | `threads.rs` | `Look`: the number of threads that computes an optimization fastest. |
 | `tidy.rs` | `tidy`, as `result-tidy.ts`. |

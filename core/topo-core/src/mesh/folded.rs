@@ -427,6 +427,25 @@ impl Folded {
         Ok(joined)
     }
 
+    /// Three values for each node of the whole, laid back onto the computed share. A node on a plane has fewer images, so its share is smaller.
+    fn mean(&self, values: &[f64], back: impl Fn(u8, [f64; 3]) -> [f64; 3]) -> Result<Vec<f64>, JobError> {
+        let mut sums = try_vec([0.0; 3], self.mesh.points.len())?;
+        for (value, (node, image)) in values.as_chunks::<3>().0.iter().zip(&self.nodes) {
+            if *node != NONE {
+                let value = back(*image, *value);
+                let sum: &mut [f64; 3] = &mut sums[*node as usize];
+                (0..3).for_each(|c| sum[c] += value[c] / self.copies as f64);
+            }
+        }
+        Ok(sums.into_flattened())
+    }
+
+    /// Forces at the nodes of the whole as those on the computed share, under the load with this number
+    pub fn fold(&self, forces: &[f64], load: usize) -> Result<Vec<f64>, JobError> {
+        let images = of_load(&self.images, load);
+        self.mean(forces, |image, f| images[image as usize].back().vector(f))
+    }
+
     /// Of the whole to that of the computed share. What the shares have in common only nearly becomes their mean.
     pub(crate) fn reduce(&self, problem: &mut Problem) -> Result<(), JobError> {
         if !problem.turning.is_empty() && !self.images[0].iter().all(|image| image.turn.keeps_axes()) {
@@ -437,28 +456,14 @@ impl Folded {
         problem.zones = self.joined(&problem.zones)?;
 
         let nodes = self.mesh.points.len();
-        // Laid back onto the computed share. A node on a plane has fewer images, so its share is smaller.
-        let mean = |values: &[f64], back: &dyn Fn(u8, [f64; 3]) -> [f64; 3]| -> Result<Vec<f64>, JobError> {
-            let mut sums = try_vec([0.0; 3], if values.is_empty() { 0 } else { nodes })?;
-            for (value, (node, image)) in values.as_chunks::<3>().0.iter().zip(&self.nodes) {
-                if *node != NONE {
-                    let value = back(*image, *value);
-                    let sum: &mut [f64; 3] = &mut sums[*node as usize];
-                    (0..3).for_each(|c| sum[c] += value[c] / self.copies as f64);
-                }
-            }
-            Ok(sums.into_flattened())
-        };
         let mut all = room_for(problem.load.len())?;
-        let back = |load: usize| {
-            let images = of_load(&self.images, load);
-            move |image: u8, f| images[image as usize].back().vector(f)
-        };
         for (n, load) in problem.load.chunks_exact(3 * self.nodes.len()).enumerate() {
-            all.extend(mean(load, &back(n))?);
+            all.extend(self.fold(load, n)?);
         }
         problem.load = all;
-        problem.output = mean(&problem.output, &back(0))?;
+        if !problem.output.is_empty() {
+            problem.output = self.fold(&problem.output, 0)?;
+        }
         // One that acts with every load goes on as all of them do.
         for (n, force) in problem.body_force.iter_mut().enumerate() {
             let images = of_load(&self.images, n);
@@ -466,7 +471,9 @@ impl Folded {
             let sum = turned.fold([0.0; 3], |sum, f| std::array::from_fn(|c| sum[c] + f[c]));
             *force = sum.map(|f| f / images.len() as f64);
         }
-        problem.springs = mean(&problem.springs, &|image, k| self.turn(image).back().along_axes(k))?;
+        if !problem.springs.is_empty() {
+            problem.springs = self.mean(&problem.springs, |image, k| self.turn(image).back().along_axes(k))?;
+        }
         let mut fixed = try_vec([false; 3], nodes)?;
         for (own, (node, image)) in problem.fixed.as_chunks::<3>().0.iter().zip(&self.nodes) {
             if *node != NONE && self.turn(*image) == Turn::SAME {

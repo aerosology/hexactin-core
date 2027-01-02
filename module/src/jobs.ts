@@ -1,3 +1,4 @@
+import { createSurfaceAdjustment } from './adjust';
 import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
@@ -463,6 +464,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
   });
 
   const placeDensity = (id: JobId, { density, level }: JobSpec<'place-density'>): RunningJob => analyzed(id, (of) => {
+    if (of.onMesh) throw badInput('a density can only be placed in a grid of cubes, not on a mesh');
     of.level = null;
     const placed = of.job.place_density(density, level);
     const { volumes, filled } = placed;
@@ -590,6 +592,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return createStrutReading(api, id, spec);
       case 'design-struts':
         return createStrutDesign(api, id, spec);
+      case 'adjust-surface':
+        return createSurfaceAdjustment(api, id, spec, () => surfaceAround(id, spec));
       case 'optimize':
       case 'optimize-part':
         release(); // first, so that there is room for the next one

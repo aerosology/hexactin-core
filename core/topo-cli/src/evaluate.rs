@@ -98,17 +98,16 @@ fn in_solid(density: &[f32], values: &[f32], level: f64) -> Vec<f32> {
 pub struct Cut {
     part: Computed,
     result: Surface,
-    /// The size of the cells to begin with
     cell: f64,
 }
 
-/// `solid` is the surface of the result.
-pub fn cut_out(part: Computed, solid: Surface, cx: &Context<'_>) -> Result<Cut> {
-    let pockets = pockets_of(&part, cx)?;
+/// The surface of a result, cut where the part ends, its volume, and the size of the cells to calculate it with at first. `solid` is that
+/// around everything dense.
+pub fn cut_solid(part: &Computed, solid: Surface, pockets: &[Pocket], cx: &Context<'_>) -> Result<(Surface, f64, f64)> {
     let around = if pockets.is_empty() {
         solid
     } else {
-        let filled = up_to_pockets(&part.grid, &part.density, &pockets, part.volume.is_some());
+        let filled = up_to_pockets(&part.grid, &part.density, pockets, part.volume.is_some());
         iso_surface(&part.grid, &filled, part.level, cx)?
     };
     if around.triangles.is_empty() {
@@ -128,14 +127,21 @@ pub fn cut_out(part: Computed, solid: Surface, cx: &Context<'_>) -> Result<Cut> 
         &part.surface,
         DEVIATION * smallest,
         &faces_of(&part.conditions),
-        &pockets,
+        pockets,
     )?;
     if !cut.joined {
         return Err("the result does not join its loads with its supports yet: let it compute longer".into());
     }
     // The cut may leave crumbs at the sides of the part, which no cell fits into.
-    let bodies = cut.kept.iter().filter(|b| b.volume > cell * cell * cell);
-    let result = tidy(&cut.surface, bodies.flat_map(|b| b.shells.iter().flatten().copied()));
+    let bodies = || cut.kept.iter().filter(|b| b.volume > cell * cell * cell);
+    let result = tidy(&cut.surface, bodies().flat_map(|b| b.shells.iter().flatten().copied()));
+    Ok((result, bodies().map(|b| b.volume).sum(), cell))
+}
+
+/// `solid` as in [`cut_solid`]
+pub fn cut_out(part: Computed, solid: Surface, cx: &Context<'_>) -> Result<Cut> {
+    let pockets = pockets_of(&part, cx)?;
+    let (result, _, cell) = cut_solid(&part, solid, &pockets, cx)?;
     Ok(Cut { part, result, cell })
 }
 
@@ -275,7 +281,7 @@ fn effects_of<'a>(effects: impl Iterator<Item = (usize, &'a FaceCondition, &'a E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::part::{mesh, mesh_file, optimize, stl};
+    use crate::part::{Then, mesh, mesh_file, optimize, stl};
     use serde_json::{Value, json};
     use std::path::PathBuf;
     use topo_core::job::CancelWord;
@@ -354,7 +360,7 @@ mod tests {
         let path = folder.0.join("job.json");
         std::fs::write(&path, job.to_string()).unwrap();
         with(|cx| {
-            let mut out = optimize(&path, false, cx, None, |_| ()).unwrap();
+            let mut out = optimize(&path, Then::default(), cx, None, |_| ()).unwrap();
             let evaluated = evaluate(&mut out, load, cx).unwrap().report;
             let solid = out.part.solid(cx).unwrap();
             let cut = cut_out(out.part, solid, cx).unwrap();
@@ -490,7 +496,7 @@ mod tests {
         let path = folder.0.join("job.json");
         std::fs::write(&path, job.to_string()).unwrap();
         with(|cx| {
-            let mut out = optimize(&path, false, cx, None, |_| ()).unwrap();
+            let mut out = optimize(&path, Then::default(), cx, None, |_| ()).unwrap();
             let refused = evaluate(&mut out, 0, cx).err().expect("no values").to_string();
             assert!(refused.contains("does not carry its loads"));
             let solid = out.part.solid(cx).unwrap();

@@ -38,11 +38,13 @@ const VOLUME: f64 = 0.03;
 /// Share of the sides that may be off by more than half a cell.
 const AWAY: f64 = 0.01;
 /// How far mesh and part may be from each other, in cells, where the mesh has to be close; then the same for a few points,
-/// a share of [`FEW`], such as the tip of a sharp edge. A fold is farther away.
-const CLOSE: [f64; 2] = [0.6, 0.9];
+/// such as the tip of a sharp edge, and for even fewer. A fold is farther away.
+const CLOSE: [f64; 3] = [0.6, 0.9, 2.0];
 /// The same for a result and its image.
-const SAME: [f64; 2] = [0.1, 0.5];
-pub(crate) const FEW: f64 = 1e-3;
+const SAME: [f64; 3] = [0.1, 0.5, 0.5];
+/// Shares of the points that may be farther away than the first and than the second of these distances
+pub(crate) type Few = [f64; 2];
+pub(crate) const FEW: Few = [1e-3, 0.0];
 /// Between the faces of a result, in degrees. Its free surface is rough, and a smaller angle would cut it into many faces.
 const ANGLE_OF_RESULT: f64 = 60.0;
 /// Of the worst corner of a cell; 1 is a right angle, 0 is flat.
@@ -81,7 +83,7 @@ enum Kind {
     Any,
     /// Close to the part everywhere but for this share of the points
     Close {
-        few: f64,
+        few: Few,
     },
     /// A single layer
     Flat,
@@ -106,7 +108,7 @@ pub fn closely_fitted(
     result: &Part,
     size: f64,
     mirrors: [Option<f64>; 3],
-    few: f64,
+    few: Few,
     cx: &Context<'_>,
 ) -> Result<Fitted, JobError> {
     fit(result, ANGLE_OF_RESULT, size, Kind::Close { few }, mirrors, cx)
@@ -226,18 +228,7 @@ fn fit(
         let found = shapes(&scaled, faces, size);
         let areas = faces.areas.iter().zip(&found.widths);
         let narrow: Vec<bool> = areas.map(|(area, width)| *area == 0.0 || *width < 0.6 * size).collect();
-        let (made, sides) = overlay::mesh(
-            &scaled,
-            faces,
-            &found,
-            &narrow,
-            rows,
-            close.is_some(),
-            mirrored,
-            known,
-            size,
-            cx,
-        )?;
+        let (made, sides) = overlay::mesh(&scaled, faces, &found, &narrow, rows, close, mirrored, known, size, cx)?;
         let origin = Origin { faces, ..origin };
         origin.fitted(made, Some(&sides), &narrow, &found.widths, cx)
     };
@@ -276,8 +267,8 @@ struct Origin<'a> {
     min: Vec3,
     unit: f64,
     size: f64,
-    /// If the mesh has to be close to the part: the share of the points at which it need not
-    close: Option<f64>,
+    /// If the mesh has to be close to the part: the shares of the points at which it need not
+    close: Option<Few>,
 }
 
 impl Origin<'_> {
@@ -434,22 +425,23 @@ impl Origin<'_> {
 }
 
 /// Whether the corners and middles of all triangles of `one`, but for those to `skip`, are within `near` of the other
-/// surface: the first distance for all but a share `few`, the second for these.
+/// surface: the first distance for all but the first share of `few`, the second for all but the other share, the last for these.
 fn is_close(
     one: &Surface,
     other: &Surface,
-    near: [f64; 2],
-    few: f64,
+    near: [f64; 3],
+    few: Few,
     skip: &(dyn Fn(Vec3) -> bool + Sync),
     cx: &Context<'_>,
 ) -> Result<bool, JobError> {
     let tree = Tree::new(other.triangles.len(), &|t| corners(other, t), cx)?;
     let points = one.points.len();
     let count = points + one.triangles.len();
-    let most = (few * count as f64) as usize;
-    let off = AtomicUsize::new(0);
+    let most = few.map(|share| (share * count as f64) as usize);
+    let off = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    let is_over = || off.iter().zip(most).any(|(off, most)| off.load(Relaxed) > most);
     cx.pool.run(count, 256, &|i| {
-        if off.load(Relaxed) > most {
+        if is_over() {
             return;
         }
         let at = if i < points {
@@ -460,10 +452,13 @@ fn is_close(
         };
         let within = |limit| tree.any_within(at, limit, &|t| distance(at, corners(other, t)));
         if !skip(at) && !within(near[0]) {
-            off.fetch_add(if within(near[1]) { 1 } else { most + 1 }, Relaxed);
+            off[0].fetch_add(1, Relaxed);
+            if !within(near[1]) {
+                off[1].fetch_add(if within(near[2]) { 1 } else { most[1] + 1 }, Relaxed);
+            }
         }
     });
-    Ok(off.into_inner() <= most)
+    Ok(!is_over())
 }
 
 /// The three neighbors of each corner of a hexahedron, counterclockwise as seen from inside.
@@ -691,11 +686,17 @@ mod tests {
             cancel: &cancel,
             id: 1,
         };
-        let close = |off: &[f64]| is_close(&square(off), &square(&[]), CLOSE, FEW, &|_| false, cx).unwrap();
+        let within = |off: &[f64], few: Few| is_close(&square(off), &square(&[]), CLOSE, few, &|_| false, cx).unwrap();
+        let close = |off: &[f64]| within(off, FEW);
         assert!(close(&[0.55; 100]));
         assert!(close(&[0.8; 2]));
         assert!(!close(&[1.0]));
         assert!(!close(&[0.8; 20]));
+        let few = [1e-2, 1e-3];
+        assert!(within(&[0.8; 20], few));
+        assert!(within(&[1.2; 2], few));
+        assert!(!within(&[1.2; 20], few));
+        assert!(!within(&[2.5], few));
         let skipped = is_close(&square(&[1.0]), &square(&[]), CLOSE, FEW, &|p| p[2] > 0.9, cx);
         assert!(skipped.unwrap());
     }
