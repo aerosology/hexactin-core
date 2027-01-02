@@ -87,7 +87,7 @@ whole part: the movement of the share is continued beyond the planes, and the fo
 
 A plane only divides the part if it maps the devices onto devices of the same mass as well. The program checks that itself, since `find-symmetry` does
 not know the masses. Any other chosen symmetry only keeps the design symmetric by averaging the derivatives of equivalent cells. That also applies to
-diagonal planes and quarter turns, under which a shape need not be kept or reversed. A run that a version up to 1.14.0 has saved continues on the
+diagonal planes and quarter turns, under which a shape need not be kept or reversed. A run that a version up to 1.15.0 has saved continues on the
 whole part.
 
 ## Least frequency

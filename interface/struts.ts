@@ -77,6 +77,8 @@ export interface DesignStrutsResult {
   readonly struts: FoundStruts;
   /** Before it is cut with the part: `around` of `save-result` and `recalculate`. That one calculates a single load: with several, pass the conditions of one at a time. */
   readonly around: Surface;
+  /** From version 1.15.0 on. What `around` is made of, for `save-result`: numbers to keep as they are. Null if a zone of the part has no exact faces. */
+  readonly shape?: Float64Array | null;
   /** The part, and the highest stress of all loads at its points. */
   readonly surface: Surface;
   readonly stress: Float32Array;

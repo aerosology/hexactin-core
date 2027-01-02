@@ -7,7 +7,7 @@ import { bodiesOf, compact, cornersOf, type Body, type CutResult } from './resul
 import { brepOf, type Bar } from './step-brep';
 import { withoutRoundHoles } from './round-holes';
 
-type Shape = ReturnType<OcctKernel['importStep']>;
+export type Shape = ReturnType<OcctKernel['importStep']>;
 
 /** Flat regions become one face; sometimes that goes wrong with very small faces, and the body keeps its triangles. */
 function withFlatSides(kernel: OcctKernel, solid: Shape): Shape {
@@ -37,20 +37,15 @@ export function solidOf(kernel: OcctKernel, surface: Surface, bodies: readonly B
   return kernel.makeCompound(solids.map((solid) => withFlatSides(kernel, solid)));
 }
 
-/**
- * A larger relative difference in volume means that a cut went wrong. The expected one comes from triangles, which are slightly
- * off.
- */
-const VOLUME_OFF = 0.01;
-/** For struts: before the cut, as true cylinders have up to 2.7 % more than the triangles on them, and few triangles less than many; and after it. */
+/** For struts with flat facets: before the cut, as true cylinders have up to 2.7 % more than the triangles on them, and few triangles less than many; and after it. */
 const STRUTS_OFF = [0.05, 0.02] as const;
+/** Faces that are joined into one lie on the same surface, so the volume stays. */
+const MERGED_OFF = 1e-4;
 
 /** What the core made of a part of struts */
 export interface StrutFaces {
   readonly surface: Surface;
   readonly bars: readonly Bar[];
-  /** Less is no body but a crumb that the cut leaves at a side of the part. */
-  readonly leastVolume: number;
 }
 
 /** The bodies of a part of triangles, their round holes as true cylinders if the kernel can cut them out. */
@@ -70,39 +65,63 @@ export function roundBodiesOf(kernel: OcctKernel, part: Surface): Shape[] {
   });
 }
 
-/**
- * Cuts with the original part, or with that of triangles, so that what is left of its faces stays exact. Each step may take seconds and yields
- * how far the work is. `struts`: instead of `uncut`.
- */
-export function* cutWithPart(
-  kernel: OcctKernel, original: ArrayBuffer | Surface, { uncut, kept, loose }: CutResult, pockets: readonly Pocket[], struts: StrutFaces | null,
-): Generator<number, Shape> {
-  // Bodies that touch or overlap were computed as one.
+/** A result for OpenCascade that goes on beyond the sides of the part. */
+export interface Uncut {
+  readonly shape: Shape;
+  /** Volumes that the part cut out of it may have: others mean that the cut went wrong. */
+  readonly least: number;
+  readonly most: number;
+  /** Less is no body but a crumb that the cut leaves at a side of the part. */
+  readonly leastBody: number;
+  /** Whether pieces of the same plane or cylinder become one face. */
+  readonly joinsFaces: boolean;
+}
+
+const volumeOf = (bodies: readonly Body[]) => bodies.reduce((sum, { volume }) => sum + volume, 0);
+
+/** Every triangle is a flat face. */
+export function uncutOf(kernel: OcctKernel, { uncut, kept }: CutResult): Uncut {
+  const volume = volumeOf(kept);
+  return { shape: kernel.fromBREP(brepOf(uncut, bodiesOf(uncut))), least: 0.99 * volume, most: 1.01 * volume, leastBody: 0, joinsFaces: false };
+}
+
+/** Struts as true cylinders between flat facets */
+export function uncutStruts(kernel: OcctKernel, { surface, bars }: StrutFaces, { uncut, kept }: CutResult, leastBody: number): Uncut {
+  const shape = kernel.fromBREP(brepOf(surface, bodiesOf(surface), bars));
+  const share = kernel.getVolume(shape) / volumeOf(bodiesOf(uncut));
+  const volume = Math.abs(share - 1) < STRUTS_OFF[0] ? share * volumeOf(kept) : NaN;
+  return { shape, least: (1 - STRUTS_OFF[1]) * volume, most: (1 + STRUTS_OFF[1]) * volume, leastBody, joinsFaces: true };
+}
+
+/** The original part, or that of triangles, without its pockets. Bodies that touch or overlap are one: they were computed as one. */
+export function partInStep(kernel: OcctKernel, original: ArrayBuffer | Surface, pockets: readonly Pocket[]): Shape {
   const bodies = 'points' in original ? roundBodiesOf(kernel, original) : kernel.getSubShapes(kernel.importStep(new TextDecoder().decode(original)), 'solid');
   const whole = bodies.length > 1 ? kernel.fuseAll(bodies) : bodies[0];
   if (whole === undefined) throw issue('bad-input', 'the part has no clear inside and outside, so nothing can be cut with it');
-  const part = pockets.length ? kernel.cutAll(whole, pockets.map((pocket) => pocketInStep(kernel, pocket))) : whole;
-  yield 0.2;
-  const surface = struts?.surface ?? uncut;
-  const result = kernel.fromBREP(brepOf(surface, bodiesOf(surface), struts?.bars));
-  const share = struts ? kernel.getVolume(result) / bodiesOf(uncut).reduce((sum, { volume }) => sum + volume, 0) : 1;
-  yield 0.35;
-  const cut = kernel.common(result, part);
+  return pockets.length ? kernel.cutAll(whole, pockets.map((pocket) => pocketInStep(kernel, pocket))) : whole;
+}
+
+/** What is left of the faces of the part stays exact. May take seconds and yields how far the work is once most of it is done. */
+export function* cutWithPart(
+  kernel: OcctKernel, part: Shape, { shape, least, most, leastBody, joinsFaces }: Uncut, { kept, loose }: Pick<CutResult, 'kept' | 'loose'>,
+): Generator<number, Shape> {
+  const cut = kernel.common(shape, part);
   yield 0.8;
-  const solids = kernel.getSubShapes(cut, 'solid').filter((solid) => !struts || kernel.getVolume(solid) > struts.leastVolume);
+  const solids = kernel.getSubShapes(cut, 'solid').map((solid) => ({ solid, volume: kernel.getVolume(solid) })).filter(({ volume }) => volume > leastBody);
   // The nearest body of the same cut through the triangles tells which ones are loose.
-  const wanted = loose.length === 0 ? solids : solids.filter((solid) => {
+  const wanted = loose.length === 0 ? solids : solids.filter(({ solid, volume: own }) => {
     const { x, y, z } = kernel.getCenterOfMass(solid);
-    const size = Math.cbrt(kernel.getVolume(solid));
+    const size = Math.cbrt(own);
     const off = ({ center, volume }: Body) => Math.hypot(center[0] - x, center[1] - y, center[2] - z) + Math.abs(Math.cbrt(volume) - size);
     return Math.min(...kept.map(off)) <= Math.min(...loose.map(off));
   });
-  const joined = struts ? wanted.map((solid) => withFlatSides(kernel, solid)) : wanted;
-  const shape = joined.length === 1 && joined[0] !== undefined ? joined[0] : kernel.makeCompound(joined);
-  const expected = share * kept.reduce((sum, { volume }) => sum + volume, 0);
-  const isCut = Math.abs(share - 1) < STRUTS_OFF[0] && Math.abs(kernel.getVolume(shape) / expected - 1) < (struts ? STRUTS_OFF[1] : VOLUME_OFF);
-  if (!isCut || !kernel.isValid(shape)) {
-    throw issue('bad-input', 'the solid could not be cut cleanly. Another largest deviation may help');
-  }
-  return shape;
+  const volume = wanted.reduce((sum, { volume }) => sum + volume, 0);
+  const isWhole = volume > least && volume < most;
+  const joined = wanted.map(({ solid, volume: own }) => {
+    const merged = isWhole && joinsFaces ? kernel.unifySameDomain(solid) : solid;
+    return [merged, solid].find((of) => kernel.isValid(of) && Math.abs(kernel.getVolume(of) / own - 1) < MERGED_OFF);
+  });
+  const valid = joined.filter((solid) => solid !== undefined);
+  if (!isWhole || valid.length < joined.length) throw issue('bad-input', 'the solid could not be cut cleanly. Another largest deviation may help');
+  return valid.length === 1 && valid[0] !== undefined ? valid[0] : kernel.makeCompound(valid);
 }

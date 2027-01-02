@@ -93,7 +93,7 @@ impl PartInGrid {
         Ok(all)
     }
 
-    /// Whether the whole is computed in spite of a symmetry: up to version 1.14 it was with natural frequencies, and a run saved there goes
+    /// Whether the whole is computed in spite of a symmetry: up to version 1.15 it was with natural frequencies, and a run saved there goes
     /// on. And an optimizer outside that is made for version 1.5 or older has designs of the whole with forces of uncertain direction.
     fn needs_whole(&self, start: &Start) -> bool {
         let whole = self

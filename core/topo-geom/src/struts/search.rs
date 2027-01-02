@@ -4,6 +4,7 @@
 use super::dense::random;
 use super::frame::{Case, Layout};
 use super::size::{Effort, Settings, Sized, size};
+use super::tangled::passing;
 use crate::vector::{Vec3, add, length, scale, sub};
 use topo_core::job::Context;
 use topo_core::math::exp;
@@ -35,12 +36,13 @@ enum Kind {
     Less,
     Straight,
     Merge,
+    Join,
 }
 
 /// How often a kind of change is tried
 fn weight(kind: Kind) -> f64 {
     match kind {
-        Kind::Brace | Kind::Across => 3.0,
+        Kind::Brace | Kind::Across | Kind::Join => 3.0,
         Kind::Less => 2.5,
         Kind::Straight | Kind::Merge => 1.0,
         // There is one for every slender bar, and few of them help.
@@ -180,6 +182,12 @@ fn changes(case: &Case, settings: &Settings, layout: &Layout) -> Vec<(Kind, Layo
             }
         }
     }
+    let joined = passing(case, layout, settings.least);
+    all.extend(
+        joined
+            .iter()
+            .filter_map(|both| Some((Kind::Join, layout.joined(both, case.planes)?))),
+    );
     let is_free = |from: Vec3, to: Vec3, pads: [Option<usize>; 2]| {
         length(sub(from, to)) > 0.6 * settings.far
             && case.space.around(from, to, pads, settings.thick).0 > -0.3 * settings.far
@@ -273,6 +281,7 @@ impl Search {
             Kind::Less,
             Kind::Straight,
             Kind::Merge,
+            Kind::Join,
         ];
         let there: Vec<Kind> = kinds
             .into_iter()
@@ -324,14 +333,13 @@ impl Search {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::struts::space::Space;
 
-    #[test]
-    fn what_carries_nothing_is_left_out() {
-        let case = Case {
-            planes: [true, false, false],
+    pub fn case(planes: [bool; 3]) -> Case {
+        Case {
+            planes,
             pads: vec![],
             loads: vec![],
             poisson: 0.3,
@@ -346,7 +354,12 @@ mod tests {
                 plates: vec![],
                 faces: vec![],
             },
-        };
+        }
+    }
+
+    #[test]
+    fn what_carries_nothing_is_left_out() {
+        let case = case([true, false, false]);
         let joints = vec![
             [5.0, 0.0, 0.0],
             [5.0, 9.0, 0.0],
