@@ -135,7 +135,8 @@ As plane facets the smooth surface would yield a STEP file of 70 to 240 MB, in w
 2. **Joints.** The remaining surface is reduced to fewer, larger triangles by shrinking its edges to points, beginning where the enclosed volume changes
    least [[4]](#references). No point of the old surface lies farther than `deviation` from the new one, and no new point farther than that from the old
    one. Each triangle becomes a plane facet.
-3. **Transitions.** A cylinder ends in a circle, a facet in a straight edge. Narrow curved faces between the two close the solid without a gap.
+3. **Transitions.** A facet needs a straight edge, a cylinder has none. Flat faces lead from these edges outward at an angle of 3.8° or less, and the
+   cylinder ends in the arcs of ellipses in which they meet it.
 4. **Sides of the part.** The solid is intersected with the original part. If that was a STEP file, its faces keep their exact geometry. In a part of
    triangles the round holes are recognized and become true cylinders again: holes with at least 12 sides that are open at both ends or have a flat
    floor. A hole keeps its plane sides if its wall is interrupted or something else of the part stands in it, and all do if the CAD kernel cannot cut
@@ -146,16 +147,17 @@ A thirtieth of the thinnest diameter is a good value for `deviation`. Two parts 
 | Part | Triangles of the smooth surface | Faces in the STEP file | File size | Struts with a true cylinder |
 |---|---|---|---|---|
 | Frame, thinnest strut 5 mm | 104,000 | 6,900 | 18 MB | 16 of 28 |
-| Bracket, thinnest strut 1 mm | 585,000 | 12,500 | 40 MB | 74 of 82 |
+| Bracket, thinnest strut 1 mm | 585,000 | 12,500 | 36 MB | 74 of 82 |
 
 Struts without a cylinder are too short between the roundings of their joints. A strut that a side of the part cuts lengthwise does have one, which is cut as
 well.
 
 The file differs from the recalculated part in two respects. The cylinders are round, while the triangles on them lie within the circle; the STEP file is
-therefore up to 3 % heavier than the STL file. The joints have blunt edges between the facets, which raise the stress a little: the bracket was analyzed
-from its STEP file with another program and had at most 576 N/mm² instead of 546 N/mm². This does not include the screw seats and the sharp inner edges
-of the original part, where the stress grows without limit as the mesh is refined. They remain in the file, and `design-struts` does not evaluate the
-stress in the solid zones around them either.
+therefore up to 3 % heavier than the STL file. The joints have blunt edges between the facets, which raise the stress there by about a tenth: the bracket
+was analyzed from its STEP file with another program and had at most 607 N/mm² instead of 546 N/mm², above its limit of 587 N/mm². For a part that is
+made from the STEP file, `maxStress` should leave this reserve. The value does not include the screw seats and the sharp inner edges of the original
+part, where the stress grows without limit as the mesh is refined. They remain in the file, and `design-struts` does not evaluate the stress in the solid
+zones around them either.
 
 ## Accuracy and limits
 

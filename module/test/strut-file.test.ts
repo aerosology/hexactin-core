@@ -104,6 +104,16 @@ describe('a STEP file of struts', () => {
     }
   });
 
+  it('opens again as a closed surface', async () => {
+    const { bytes } = await save();
+    const spec = { kind: 'open-file', name: 'struts.step', bytes: Uint8Array.from(bytes).buffer, angle: 30 } as const;
+    const end = await engine.finish(++id, { type: 'start', id, spec });
+    if (end?.type !== 'done' || end.result.kind !== 'open-file') throw new Error(JSON.stringify(end));
+    const { openEdges, crowdedEdges, twistedEdges, volume } = end.result.report;
+    expect([openEdges, crowdedEdges, twistedEdges].map(({ length }) => length)).toEqual([0, 0, 0]);
+    expect(volume).toBeCloseTo(read(bytes).volume, 1);
+  });
+
   it('is saved also if no strut is round anywhere', async () => {
     const beside = designed(1, [[[-3, 0, 2], [3, 0, 2]], [[-3, 1.3, 2], [3, 1.3, 2]]]);
     const { radii, ...file } = read((await save(1, beside)).bytes);
