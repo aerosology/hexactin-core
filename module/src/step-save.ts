@@ -3,74 +3,19 @@ import { issue } from './issue';
 import type { Pocket, Surface } from '../../interface/protocol';
 import { pocketInStep } from './pockets';
 import { tidy } from './result-tidy';
-import { bodiesOf, cross, minus, pointOf, type Body, type CutResult, type Point } from './result-mesh';
+import { bodiesOf, compact, cornersOf, type Body, type CutResult } from './result-mesh';
+import { brepOf, type Bar } from './step-brep';
+import { withoutRoundHoles } from './round-holes';
 
 type Shape = ReturnType<OcctKernel['importStep']>;
 
-/** The usual tolerance of OpenCascade, in mm. */
-const TOLERANCE = '1e-07';
-
-/** Writes OpenCascade's own text format, each triangle a flat face: sewing them in the library takes over ten times as long. */
-export function brepOf(surface: Surface, bodies: readonly Body[]): string {
-  const { points, triangles } = surface;
-  const [pointCount, faceCount] = [points.length / 3, triangles.length / 3];
-  const at = (p: number) => pointOf(surface, p);
-  const unit = (a: Point): Point => {
-    const length = Math.hypot(...a);
-    return [a[0] / length, a[1] / length, a[2] / length];
-  };
-  const words = (...all: Point[]) => all.map((p) => p.join(' ')).join(' ');
-
-  /** Points per edge, smaller number first; edges per triangle, negative when it runs along them the other way. */
-  const edges: [number, number][] = [];
-  const numbers = new Map<number, number>();
-  const sides: number[] = [];
-  for (let i = 0; i < triangles.length; i++) {
-    const [a, b] = [triangles[i] ?? 0, triangles[i % 3 === 2 ? i - 2 : i + 1] ?? 0];
-    const ends: [number, number] = a < b ? [a, b] : [b, a];
-    const key = ends[0] * pointCount + ends[1];
-    let number = numbers.get(key);
-    if (number === undefined) {
-      number = edges.push(ends);
-      numbers.set(key, number);
-    }
-    sides.push(a < b ? number : -number);
-  }
-  const lengths = edges.map(([a, b]) => Math.hypot(...minus(at(b), at(a))));
-
-  const out = [
-    'DBRep_DrawableShape\n', 'CASCADE Topology V1, (c) Matra-Datavision', 'Locations 0', 'Curve2ds 0', `Curves ${String(edges.length)}`,
-    ...edges.map(([a, b]) => `1 ${words(at(a), unit(minus(at(b), at(a))))}`),
-    'Polygon3D 0', 'PolygonOnTriangulations 0', `Surfaces ${String(faceCount)}`,
-  ];
-  for (let t = 0; t < faceCount; t++) {
-    const [a, b, c] = [0, 1, 2].map((i) => at(triangles[3 * t + i] ?? 0)) as [Point, Point, Point];
-    const x = unit(minus(b, a));
-    const normal = unit(cross(x, minus(c, a)));
-    out.push(`1 ${words(a, normal, x, cross(normal, x))}`);
-  }
-  // Shapes refer to each other counted from the last one, which is 1.
-  const [edge, wire, face, shell] = [pointCount, pointCount + edges.length, pointCount + edges.length + faceCount, pointCount + edges.length + 2 * faceCount];
-  const shellCount = bodies.reduce((n, { shells }) => n + shells.length, 0);
-  const total = shell + shellCount + bodies.length + 1;
-  const shape = (number: number, forward = true) => `${forward ? '+' : '-'}${String(total - number)} 0`;
-  const list = (numbers: readonly number[], from: number) => `${numbers.map((n) => shape(from + n)).join(' ')} *`;
-  out.push('Triangulations 0', '', `TShapes ${String(total)}`);
-  for (let p = 0; p < pointCount; p++) out.push('Ve', TOLERANCE, words(at(p)), '0 0', '', '0101101', '*');
-  edges.forEach(([a, b], e) => out.push('Ed', ` ${TOLERANCE} 1 1 0`, `1  ${String(e + 1)} 0 0 ${String(lengths[e])}`, '0', '', '0101000', `${shape(a)} ${shape(b, false)} *`));
-  for (let t = 0; t < faceCount; t++) {
-    const around = sides.slice(3 * t, 3 * t + 3).map((side) => shape(edge + Math.abs(side) - 1, side > 0));
-    out.push('Wi', '', '0101100', `${around.join(' ')} *`);
-  }
-  for (let t = 0; t < faceCount; t++) out.push('Fa', `0  ${TOLERANCE} ${String(t + 1)} 0`, '', '0101000', list([t], wire));
-  for (const { shells } of bodies) for (const triangles of shells) out.push('Sh', '', '0101100', list(triangles, face));
-  let next = 0;
-  for (const { shells } of bodies) out.push('So', '', '1100000', list(shells.map(() => next++), shell));
-  out.push('Co', '', '1100000', list(bodies.map((_, b) => b), shell + shellCount), '', '+1 0 ');
-  return out.join('\n');
+/** Flat regions become one face; sometimes that goes wrong with very small faces, and the body keeps its triangles. */
+function withFlatSides(kernel: OcctKernel, solid: Shape): Shape {
+  const merged = kernel.unifySameDomain(solid);
+  return kernel.isValid(merged) ? merged : solid;
 }
 
-/** Flat regions become one face where that works; round sides stay in flat pieces. */
+/** Round sides stay in flat pieces. */
 export function solidOf(kernel: OcctKernel, surface: Surface, bodies: readonly Body[]): Shape {
   const [points, triangles]: [number[][], number[][]] = [[], []];
   let [pointCount, triangleCount] = [0, 0];
@@ -89,11 +34,7 @@ export function solidOf(kernel: OcctKernel, surface: Surface, bodies: readonly B
   })).filter(({ shells }) => shells.length > 0);
   const joined = { points: Float64Array.from(points.flat()), triangles: Uint32Array.from(triangles.flat()) };
   const solids = kernel.getSubShapes(kernel.fromBREP(brepOf(joined, cleaned)), 'solid');
-  return kernel.makeCompound(solids.map((solid) => {
-    // Sometimes goes wrong with very small faces: such a body keeps its triangles.
-    const merged = kernel.unifySameDomain(solid);
-    return kernel.isValid(merged) ? merged : solid;
-  }));
+  return kernel.makeCompound(solids.map((solid) => withFlatSides(kernel, solid)));
 }
 
 /**
@@ -101,23 +42,57 @@ export function solidOf(kernel: OcctKernel, surface: Surface, bodies: readonly B
  * off.
  */
 const VOLUME_OFF = 0.01;
+/** So much more may true cylinders have than the triangles on them: those of a strut five cells thick lack 2.7 %. */
+const ROUNDER = 0.03;
+
+/** What the core made of a part of struts */
+export interface StrutFaces {
+  readonly surface: Surface;
+  readonly bars: readonly Bar[];
+  /** Less is no body but a crumb that the cut leaves at a side of the part. */
+  readonly leastVolume: number;
+}
+
+/** A circle encloses so much more than a polygon in it with the fewest sides that still counts as round. */
+const ROUND_HOLE = 0.05;
+/** In a side that is not flat the kernel may fail when many edges end almost on the cylinder that it cuts. */
+const INWARD = [0, 0.01];
+
+/** The bodies of a part of triangles, their round holes as true cylinders if the kernel can cut them out. */
+export function roundBodiesOf(kernel: OcctKernel, part: Surface): Shape[] {
+  return bodiesOf(part).flatMap(({ shells, volume }) => {
+    const body = compact(part.points, Uint32Array.from(shells.flat().flatMap((t) => cornersOf(part, t))));
+    for (const inward of INWARD) {
+      const { surface, holes } = withoutRoundHoles(body, inward);
+      if (holes.length === 0) break;
+      const filled = bodiesOf(surface);
+      const solid = kernel.cutAll(solidOf(kernel, surface, filled), holes.map((hole) => pocketInStep(kernel, hole)));
+      const empty = filled.reduce((sum, { volume }) => sum + volume, -volume);
+      if (kernel.isValid(solid) && Math.abs(volume - kernel.getVolume(solid)) < ROUND_HOLE * empty) return kernel.getSubShapes(solid, 'solid');
+    }
+    return kernel.getSubShapes(solidOf(kernel, body, bodiesOf(body)), 'solid');
+  });
+}
 
 /**
- * Cuts with the original part, so that what is left of its faces stays exact. Each step may take seconds and yields how far the
- * work is.
+ * Cuts with the original part, or with that of triangles, so that what is left of its faces stays exact. Each step may take seconds and yields
+ * how far the work is. `struts`: instead of `uncut`.
  */
-export function* cutWithOriginal(kernel: OcctKernel, original: ArrayBuffer, { uncut, kept, loose }: CutResult, pockets: readonly Pocket[]): Generator<number, Shape> {
-  const read = kernel.importStep(new TextDecoder().decode(original));
+export function* cutWithPart(
+  kernel: OcctKernel, original: ArrayBuffer | Surface, { uncut, kept, loose }: CutResult, pockets: readonly Pocket[], struts: StrutFaces | null,
+): Generator<number, Shape> {
   // Bodies that touch or overlap were computed as one.
-  const bodies = kernel.getSubShapes(read, 'solid');
-  const whole = bodies.length > 1 ? kernel.fuseAll(bodies) : read;
+  const bodies = 'points' in original ? roundBodiesOf(kernel, original) : kernel.getSubShapes(kernel.importStep(new TextDecoder().decode(original)), 'solid');
+  const whole = bodies.length > 1 ? kernel.fuseAll(bodies) : bodies[0];
+  if (whole === undefined) throw issue('bad-input', 'the part has no clear inside and outside, so nothing can be cut with it');
   const part = pockets.length ? kernel.cutAll(whole, pockets.map((pocket) => pocketInStep(kernel, pocket))) : whole;
   yield 0.2;
-  const result = kernel.fromBREP(brepOf(uncut, bodiesOf(uncut)));
+  const surface = struts?.surface ?? uncut;
+  const result = kernel.fromBREP(brepOf(surface, bodiesOf(surface), struts?.bars));
   yield 0.35;
   const cut = kernel.common(result, part);
   yield 0.8;
-  const solids = kernel.getSubShapes(cut, 'solid');
+  const solids = kernel.getSubShapes(cut, 'solid').filter((solid) => !struts || kernel.getVolume(solid) > struts.leastVolume);
   // The nearest body of the same cut through the triangles tells which ones are loose.
   const wanted = loose.length === 0 ? solids : solids.filter((solid) => {
     const { x, y, z } = kernel.getCenterOfMass(solid);
@@ -125,9 +100,11 @@ export function* cutWithOriginal(kernel: OcctKernel, original: ArrayBuffer, { un
     const off = ({ center, volume }: Body) => Math.hypot(center[0] - x, center[1] - y, center[2] - z) + Math.abs(Math.cbrt(volume) - size);
     return Math.min(...kept.map(off)) <= Math.min(...loose.map(off));
   });
-  const shape = wanted.length === 1 && wanted[0] !== undefined ? wanted[0] : kernel.makeCompound(wanted);
+  const joined = struts ? wanted.map((solid) => withFlatSides(kernel, solid)) : wanted;
+  const shape = joined.length === 1 && joined[0] !== undefined ? joined[0] : kernel.makeCompound(joined);
   const expected = kept.reduce((sum, { volume }) => sum + volume, 0);
-  if (!kernel.isValid(shape) || Math.abs(kernel.getVolume(shape) / expected - 1) > VOLUME_OFF) {
+  const more = kernel.getVolume(shape) / expected - 1;
+  if (!kernel.isValid(shape) || more < -VOLUME_OFF || more > VOLUME_OFF + (struts ? ROUNDER : 0)) {
     throw issue('bad-input', 'the solid could not be cut cleanly. Another largest deviation may help');
   }
   return shape;

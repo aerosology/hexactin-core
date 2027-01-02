@@ -1,10 +1,11 @@
 //! The struts of a result, and the part that is made of them.
 
 use crate::arrays::{Float64Array, Uint8Array, Uint32Array, float64, uint8, uint32};
-use crate::part::{IsoSurface, PartProblem, copied, numbers};
+use crate::part::{IsoSurface, PartProblem, copied, numbers, surface};
 use crate::{Failure, bad, context, step};
 use topo_core::job::try_vec;
-use topo_geom::struts::{Design, Layout, Part, Struts, Wanted, read, whole};
+use topo_geom::Surface;
+use topo_geom::struts::{Bar, Design, Layout, Part, Strut, Struts, Wanted, read, whole, with_bars};
 use wasm_bindgen::prelude::*;
 
 /// All struts of the part, in its place
@@ -230,5 +231,52 @@ impl DesignJob {
             is_best: learned.is_best,
             is_enough: learned.is_enough,
         })
+    }
+}
+
+/// A part made of struts with few triangles, those of its straight round bars at the end
+#[wasm_bindgen]
+pub struct StrutFaces(Surface, Vec<Bar>);
+
+#[wasm_bindgen]
+impl StrutFaces {
+    /// One step that the job `id` can cancel. `points` and `triangles` are the surface that a `DesignJob` made, the struts as in `StrutLayout`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        id: u32,
+        points: &js_sys::Float64Array,
+        triangles: &js_sys::Uint32Array,
+        joints: &[f64],
+        ends: &js_sys::Uint32Array,
+        diameters: &[f64],
+        deviation: f64,
+    ) -> Result<Self, Failure> {
+        let joint = |n: u32| joints.as_chunks::<3>().0.get(n as usize).copied();
+        let ends = numbers(ends)?;
+        let bars = ends.as_chunks::<2>().0.iter().zip(diameters);
+        let struts = bars.map(|([a, b], diameter)| {
+            Some(Strut {
+                ends: [joint(*a)?, joint(*b)?],
+                diameter: *diameter,
+            })
+        });
+        let struts: Option<Vec<Strut>> = struts.collect();
+        let struts = struts.ok_or_else(|| bad("a strut ends at a joint that is not there"))?;
+        let (surface, bars) = with_bars(&surface(points, triangles)?, &struts, deviation, &context(id))?;
+        Ok(Self(surface, bars))
+    }
+
+    pub fn points(&self) -> Result<Float64Array, Failure> {
+        float64(self.0.points.as_flattened())
+    }
+
+    pub fn triangles(&self) -> Result<Uint32Array, Failure> {
+        uint32(self.0.triangles.as_flattened())
+    }
+
+    /// Of each bar its first triangle and the number of its sides, which have two triangles each
+    pub fn bars(&self) -> Result<Uint32Array, Failure> {
+        let bars: Vec<u32> = self.1.iter().flat_map(|bar| [bar.first_triangle, bar.sides]).collect();
+        uint32(&bars)
     }
 }

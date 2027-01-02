@@ -4,7 +4,7 @@
  * README.md describes the order of the messages.
  */
 import type { CasesOfPart, FindBucklingResult, FindBucklingSpec, FindFrequenciesResult, FindFrequenciesSpec, SearchProgress } from './cases';
-import type { DesignStrutsProgress, DesignStrutsResult, DesignStrutsSpec, ReadStrutsResult, ReadStrutsSpec } from './struts';
+import type { DesignStrutsProgress, DesignStrutsResult, DesignStrutsSpec, ReadStrutsResult, ReadStrutsSpec, Struts } from './struts';
 
 /** Rises with every change that a page or a core written for the number before would not understand: not before version 2.0 of the core. */
 export const INTERFACE = 3;
@@ -757,6 +757,11 @@ export interface SaveResultSpec {
   readonly level: number;
   /** From version 1.9.0 on. A closed surface instead of the one around the dense parts, such as that of `design-struts`; it is cut in the same way. */
   readonly around?: Surface;
+  /**
+   * From version 1.11.0 on, for the format `step`: the struts of which `design-struts` made `around`. Their straight parts become true cylinders, and
+   * the joints between them few flat faces, for which `deviation` has to be above zero. About a thirtieth of the thinnest diameter is a good one.
+   */
+  readonly struts?: Struts;
   /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */
   readonly deviation: number;
   /** Triangles with a support, and with a force. Without any force every body at a support is kept, without a support all are. */
@@ -775,7 +780,7 @@ export interface SaveResultSpec {
 export interface SaveResultResult {
   readonly kind: 'save-result';
   readonly bytes: Uint8Array;
-  /** Flat faces left of the surface of the result, and triangles of the part. */
+  /** Flat faces left of the surface of the result, and triangles of the part. With `struts` all faces of the file count as those of the result. */
   readonly faces: { readonly ofResult: number; readonly ofPart: number };
   readonly volume: number;
   readonly bodies: number;

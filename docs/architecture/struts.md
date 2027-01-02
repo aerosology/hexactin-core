@@ -125,6 +125,36 @@ case the stress belongs to the cut shape, and the buckling factor to whole strut
 
 The stress directly at supports and within solid zones is not evaluated: at the edge of a rigid support it depends on the mesh.
 
+## STEP file
+
+As plane facets the smooth surface would yield a STEP file of 70 to 240 MB, in which no strut can be selected or measured. For
+[saving a STEP file](results.md#export) the part is therefore composed anew:
+
+1. **Struts.** Wherever the surface is round over at least one diameter, with a distance of at most 2 % of the diameter from the ideal cylinder, this
+   section of the strut becomes a true cylinder with exactly the designed diameter.
+2. **Joints.** The remaining surface is reduced to fewer, larger triangles by shrinking its edges to points, beginning where the enclosed volume changes
+   least [[4]](#references). No point of the old surface lies farther than `deviation` from the new one, and no new point farther than that from the old
+   one. Each triangle becomes a plane facet.
+3. **Transitions.** A cylinder ends in a circle, a facet in a straight edge. Narrow curved faces between the two close the solid without a gap.
+4. **Sides of the part.** The solid is intersected with the original part. If that was a STEP file, its faces keep their exact geometry. In a part of
+   triangles the round holes are recognized and become true cylinders again: holes with at least 12 sides that are open at both ends or have a flat
+   floor. A hole whose wall is interrupted, or that the CAD kernel cannot cut, keeps its plane sides.
+
+A thirtieth of the thinnest diameter is a good value for `deviation`. Two parts computed with it:
+
+| Part | Triangles of the smooth surface | Faces in the STEP file | File size | Struts with a true cylinder |
+|---|---|---|---|---|
+| Frame, thinnest strut 5 mm | 104,000 | 6,800 | 18 MB | 16 of 28 |
+| Bracket, thinnest strut 1 mm | 585,000 | 12,300 | 39 MB | 74 of 82 |
+
+Struts without a cylinder are shorter than about two diameters between their joints, or cut by a side of the part over their length.
+
+The file differs from the recalculated part in two respects. The cylinders are round, while the triangles on them lie within the circle; the STEP file is
+therefore up to 3 % heavier than the STL file. The joints have blunt edges between the facets, which raise the stress a little: the bracket was analyzed
+from its STEP file with another program and had at most 576 N/mm² instead of 546 N/mm². This does not include the screw seats and the sharp inner edges
+of the original part, where the stress grows without limit as the mesh is refined. They remain in the file, and `design-struts` does not evaluate the
+stress in the solid zones around them either.
+
 ## Accuracy and limits
 
 - **Buckling** is calculated for the frame, not for the solid. The factor of the solid was 10 to 15 % lower on the brackets that were compared. Two
@@ -145,3 +175,5 @@ The stress directly at supports and within solid zones is not evaluated: at the 
    [doi:10.1126/science.220.4598.671](https://doi.org/10.1126/science.220.4598.671)
 3. K. Shea, J. Cagan, S. J. Fenves: A shape annealing approach to optimal truss design with dynamic grouping of members. *Journal of Mechanical Design*
    119 (1997), 388–394. [doi:10.1115/1.2826360](https://doi.org/10.1115/1.2826360)
+4. P. Lindstrom, G. Turk: Fast and memory efficient polygonal simplification. *IEEE Visualization* (1998), 279–286.
+   [doi:10.1109/VISUAL.1998.745314](https://doi.org/10.1109/VISUAL.1998.745314)
