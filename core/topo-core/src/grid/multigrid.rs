@@ -525,6 +525,11 @@ impl Multigrid {
         Ok(estimates)
     }
 
+    /// Raised if they turn out too low, so that [`Multigrid::solve`] is not positive. The next [`Multigrid::update`] starts from them.
+    pub fn scale_estimates(&mut self, by: f64) {
+        self.levels.iter_mut().for_each(|level| level.largest *= by);
+    }
+
     pub fn swap(&mut self, estimates: &mut [Estimate]) {
         for (level, (largest, probe)) in self.levels.iter_mut().zip(estimates) {
             std::mem::swap(&mut level.largest, largest);

@@ -320,6 +320,24 @@ fn a_larger_tolerance_ends_earlier_and_close_to_the_solution() {
     });
 }
 
+/// As thin struts of a finished part gave: then the method smooths too much, and no longer comes closer.
+#[test]
+fn estimates_that_are_too_low_are_raised() {
+    let grid = grid([16, 8, 8], [0.25; 3]);
+    let load = everywhere(&grid, |x| [0.0, 0.0, if x[0] == 4.0 { -1.0 } else { 0.0 }]);
+    with_threads(4, |cx| {
+        let mut on = cubes(&grid, clamped(&grid), |_| ());
+        on.set_density(cx, &vec![1.0; grid.node_count()]).unwrap();
+        let (mut before, mut after) = (vec![0.0; load.len()], vec![0.0; load.len()]);
+        let known = on.solve(cx, TOLERANCE, &load, &mut before).unwrap();
+        on.multigrid.scale_estimates(0.3);
+        let iterations = on.solve(cx, TOLERANCE, &load, &mut after).unwrap();
+        assert!(iterations <= 3 * known, "{known} {iterations}");
+        let size = largest_difference(&before, &vec![0.0; before.len()]);
+        assert!(largest_difference(&before, &after) < 1e-6 * size);
+    });
+}
+
 /// For a clamped bar of 2n × n × n cells under shear.
 fn iterations(n: usize, density: impl Fn([f64; 3]) -> f64) -> usize {
     let grid = grid([2 * n, n, n], [1.0 / n as f64; 3]);
