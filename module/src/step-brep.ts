@@ -29,6 +29,15 @@ export interface Tube {
   readonly rings: readonly [readonly number[], readonly number[]];
 }
 
+/** A closed curve around an axis in which smooth faces meet whose edges divide it at different places. */
+export interface Meeting {
+  /** On the axis */
+  readonly center: Point;
+  readonly way: Point;
+  /** Edges of the faces on both sides, as at the ends of a tube that runs along `way` and has no length. */
+  readonly rings: readonly [readonly number[], readonly number[]];
+}
+
 /** Closed bodies of smooth faces. Edges meet where the coordinates of their ends are the same. */
 export interface SmoothBodies {
   /** Of all curves and faces. There are as many spans as there are more poles than that. */
@@ -37,12 +46,15 @@ export interface SmoothBodies {
   readonly edges: readonly Float64Array[];
   readonly patches: readonly Patch[];
   readonly tubes: readonly Tube[];
+  readonly meetings?: readonly Meeting[];
 }
 
 /** The usual tolerance of OpenCascade, in mm. */
 const TOLERANCE = 1e-7;
 /** Of the curves of the ellipses on the cylinder: over a twelfth of a turn they leave them by less than 1e-8 of its radius. */
 const DEGREE = 7;
+/** Corners on both sides of a closed curve that are closer to each other are one, as an angle. */
+const SAME = 1e-4;
 
 const plus = (a: Point, b: Point, times = 1): Point => [a[0] + times * b[0], a[1] + times * b[1], a[2] + times * b[2]];
 const words = (...all: Point[]) => all.map((p) => p.join(' ')).join(' ');
@@ -76,6 +88,31 @@ function curveAt(poles: Float64Array, degree: number, t: number): Point {
     }
   }
   return at[degree] ?? nowhere;
+}
+
+/** Any direction across another one */
+function across(way: Point): Point {
+  const steepest = way.map(Math.abs);
+  const any: Point = Math.min(...steepest) === steepest[0] ? [1, 0, 0] : Math.min(...steepest) === steepest[1] ? [0, 1, 0] : [0, 0, 1];
+  return unit(cross(way, any));
+}
+
+/** From 0 to a whole turn, counterclockwise around `way` from `x` on */
+function angleOf(p: Point, center: Point, way: Point, x: Point): number {
+  const beside = minus(p, center);
+  const angle = Math.atan2(dot(beside, cross(way, x)), dot(beside, x));
+  return angle < 0 ? angle + TURN : angle;
+}
+
+/** An edge in a ring around an axis. `low`, `high`: its ends, counterclockwise. `at`: its parameter so far behind the first one, as an angle */
+interface Arc {
+  readonly edge: number;
+  readonly poles: Float64Array;
+  readonly low: Point;
+  readonly high: Point;
+  readonly start: number;
+  readonly size: number;
+  readonly at: (angle: number) => number;
 }
 
 /** Curves, surfaces and shapes refer to each other by numbers from 1 on; an edge that a face has the other way around is negative. */
@@ -173,7 +210,7 @@ class Brep {
   }
 
   /** All faces of smooth bodies, and for each body its own */
-  smooth({ degree, edges, patches, tubes }: SmoothBodies): number[][] {
+  smooth({ degree, edges, patches, tubes, meetings = [] }: SmoothBodies): number[][] {
     const numbers = new Map<string, number>();
     const pointAt = (p: Point): number => {
       const key = p.join(' ');
@@ -186,6 +223,16 @@ class Brep {
     };
     /** What each edge became, in its own direction: a curve, or parts of a circle. `from`, `to`: of its parameter, `ends`: of the curve that was written */
     const written: { readonly edge: number; readonly from: number; readonly to: number; readonly ends: string }[][] = [];
+    /** `end`: on the second circle the edges run clockwise around the axis. */
+    const arcOf = (side: number, end: number, center: Point, way: Point, x: Point): Arc => {
+      const poles = edges[Math.abs(side) - 1] ?? new Float64Array();
+      const isRising = side > 0 === (end === 0);
+      const [a, b] = [pole(poles, 0), pole(poles, poles.length / 3 - 1)];
+      const [low, high] = isRising ? [a, b] : [b, a];
+      const start = angleOf(low, center, way, x);
+      const size = (angleOf(high, center, way, x) - start + TURN) % TURN;
+      return { edge: Math.abs(side) - 1, poles, low, high, start, size, at: (angle) => (isRising ? angle : size - angle) / size };
+    };
     // Faces that share an edge belong to one body.
     const groups = edges.map((_, e) => e);
     const root = (e: number): number => {
@@ -204,16 +251,9 @@ class Brep {
     for (const { ends, radius, rings } of tubes) {
       const axis = minus(ends[1], ends[0]);
       const [way, length] = [unit(axis), Math.hypot(...axis)];
-      const steepest = way.map(Math.abs);
-      const any: Point = Math.min(...steepest) === steepest[0] ? [1, 0, 0] : Math.min(...steepest) === steepest[1] ? [0, 1, 0] : [0, 0, 1];
-      const angleOf = (p: Point, x: Point): number => {
-        const beside = minus(p, ends[0]);
-        const angle = Math.atan2(dot(beside, cross(way, x)), dot(beside, x));
-        return angle < 0 ? angle + TURN : angle;
-      };
       // The cylinder closes where it is the farthest from all corners.
-      const first = unit(cross(way, any));
-      const corners = rings.flat().map((side) => angleOf(pole(edges[Math.abs(side) - 1] ?? new Float64Array(), 0), first)).sort((a, b) => a - b);
+      const first = across(way);
+      const corners = rings.flat().map((side) => angleOf(pole(edges[Math.abs(side) - 1] ?? new Float64Array(), 0), ends[0], way, first)).sort((a, b) => a - b);
       const gaps = corners.map((angle, k) => ({ angle, wide: (corners[k + 1] ?? (corners[0] ?? 0) + TURN) - angle }));
       const { angle, wide } = gaps.reduce((a, b) => (b.wide > a.wide ? b : a), { angle: 0, wide: 0 });
       const closing = angle + wide / 2;
@@ -238,28 +278,23 @@ class Brep {
           return [edge];
         }
         const arcs = ring.flatMap((side) => {
-          const poles = edges[Math.abs(side) - 1] ?? new Float64Array();
-          // On the second circle the edges run clockwise around the axis.
-          const isRising = side > 0 === (end === 0);
-          const [a, b] = [pole(poles, 0), pole(poles, poles.length / 3 - 1)];
-          const [low, high] = isRising ? [a, b] : [b, a];
-          const [start, size] = [angleOf(low, x), (angleOf(high, x) - angleOf(low, x) + TURN) % TURN];
+          const { edge, poles, low, high, start, size, at } = arcOf(side, end, center, way, x);
           const stop = start + size;
-          const place = (angle: number) => (isRising ? (angle - start) / size : (stop - angle) / size);
           const isOff = Array.from({ length: 48 }, (_, k) => {
-            const angle = start + ((k + 0.5) / 48) * size;
-            const on = plus(plus(center, x, radius * Math.cos(angle)), y, radius * Math.sin(angle));
-            return Math.hypot(...minus(curveAt(poles, degree, place(angle)), on));
+            const angle = ((k + 0.5) / 48) * size;
+            const on = plus(plus(center, x, radius * Math.cos(start + angle)), y, radius * Math.sin(start + angle));
+            return Math.hypot(...minus(curveAt(poles, degree, at(angle)), on));
           });
           const off = Math.max(TOLERANCE, 2 * Math.max(...isOff));
+          const [from, to] = [at(0), at(size)];
           const own = stop > TURN
-            ? [{ ...arc(pointAt(low), seam, start, TURN, off), from: place(start), to: place(TURN), at: start },
-              { ...arc(seam, pointAt(high), 0, stop - TURN, off), from: place(TURN), to: place(stop), at: 0 }]
-            : [{ ...arc(pointAt(low), pointAt(high), start, stop, off), from: place(start), to: place(stop), at: start }];
-          written[Math.abs(side) - 1] = isRising ? own : own.toReversed();
+            ? [{ ...arc(pointAt(low), seam, start, TURN, off), from, to: at(TURN - start), angle: start },
+              { ...arc(seam, pointAt(high), 0, stop - TURN, off), from: at(TURN - start), to, angle: 0 }]
+            : [{ ...arc(pointAt(low), pointAt(high), start, stop, off), from, to, angle: start }];
+          written[edge] = from < to ? own : own.toReversed();
           return own;
         });
-        return arcs.sort((a, b) => a.at - b.at).map(({ edge }) => edge);
+        return arcs.sort((a, b) => a.angle - b.angle).map(({ edge }) => edge);
       });
       const [lower = [], upper = []] = around;
       const [closed, open] = [TURN, 0].map((u) => this.flatCurves.push(`1 ${String(u)} 0 0 1`));
@@ -270,10 +305,57 @@ class Brep {
       made.push(...faces.map((face) => ({ face, edge: Math.abs(all[0] ?? 1) - 1 })));
     }
 
+    const curveOf = (poles: Float64Array): number => {
+      const count = poles.length / 3;
+      return this.curves.push(`7 0 0 ${String(degree)} ${String(count)} ${String(count - degree + 1)} ${poles.join(' ')}\n${knotsOf(count, degree)}`);
+    };
+    for (const { center, way, rings } of meetings) {
+      const x = across(way);
+      const [first, second] = rings.map((ring, end) => ring.map((side) => arcOf(side, end, center, way, x)));
+      if (!first?.length || !second?.length) continue;
+      // Both sides are divided at the corners of both.
+      const corners: { readonly angle: number; readonly point: number }[] = [];
+      for (const { start: angle, low } of [...first, ...second]) {
+        const same = corners.find((corner) => Math.abs((corner.angle - angle + 1.5 * TURN) % TURN - TURN / 2) < SAME);
+        if (!same) corners.push({ angle, point: pointAt(low) });
+        else if (!numbers.has(low.join(' '))) {
+          const off = Math.hypot(...minus(low, this.at(same.point)));
+          this.around.set(same.point, Math.max(2 * off, TOLERANCE, this.around.get(same.point) ?? 0));
+          numbers.set(low.join(' '), same.point);
+        }
+      }
+      corners.sort((a, b) => a.angle - b.angle);
+      const curves = new Map(first.map((arc) => [arc, curveOf(arc.poles)]));
+      corners.forEach((low, k) => {
+        const high = corners[(k + 1) % corners.length] ?? low;
+        const size = (high.angle - low.angle + TURN) % TURN;
+        const middle = low.angle + size / 2;
+        const [one, other] = [first, second].map((ring) => {
+          const arc = ring.find(({ start, size }) => (middle - start + TURN) % TURN < size);
+          if (!arc) return null;
+          const at = (middle - arc.start + TURN) % TURN;
+          const [from = NaN, to = NaN] = [at - size / 2, at + size / 2].map((angle) => arc.at(angle < SAME ? 0 : angle > arc.size - SAME ? arc.size : angle));
+          return { arc, from, to };
+        });
+        if (!one || !other) throw new Error('the faces do not meet all around');
+        const place = ({ arc: { poles }, from, to }: typeof one, share: number) => curveAt(poles, degree, from + share * (to - from));
+        const off = Math.max(...Array.from({ length: 48 }, (_, n) => Math.hypot(...minus(place(one, (n + 0.5) / 48), place(other, (n + 0.5) / 48)))));
+        // The edge runs as the curve of the first side does.
+        const isRising = one.from < one.to;
+        const [start, stop] = isRising ? [one.from, one.to] : [one.to, one.from];
+        const ends = `${String(start)} ${String(stop)}`;
+        const edge = this.edge(...(isRising ? [low.point, high.point] as const : [high.point, low.point] as const), `1  ${String(curves.get(one.arc))} 0 ${ends}`, Math.max(TOLERANCE, 2 * off));
+        (written[one.arc.edge] ??= []).push({ edge, from: start, to: stop, ends });
+        (written[other.arc.edge] ??= []).push({ edge, from: isRising ? other.from : other.to, to: isRising ? other.to : other.from, ends });
+      });
+      for (const { edge } of [...first, ...second]) written[edge]?.sort((a, b) => a.from + a.to - b.from - b.to);
+      join(rings.flat());
+    }
+
     edges.forEach((poles, e) => {
       if (written[e]) return;
       const count = poles.length / 3;
-      const curve = this.curves.push(`7 0 0 ${String(degree)} ${String(count)} ${String(count - degree + 1)} ${poles.join(' ')}\n${knotsOf(count, degree)}`);
+      const curve = curveOf(poles);
       written[e] = [{ edge: this.edge(pointAt(pole(poles, 0)), pointAt(pole(poles, count - 1)), `1  ${String(curve)} 0 0 1`), from: 0, to: 1, ends: '0 1' }];
     });
     for (const { count: [m, n], poles, sides } of patches) {
