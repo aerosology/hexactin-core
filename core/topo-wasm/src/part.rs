@@ -104,6 +104,20 @@ pub(crate) fn surface(points: &js_sys::Float64Array, triangles: &js_sys::Uint32A
     Ok(surface)
 }
 
+/// From, to and radius of each pocket
+pub(crate) fn bodies(pockets: &[f64]) -> Result<Vec<Body>, Failure> {
+    let (pockets, rest) = pockets.as_chunks::<7>();
+    if !rest.is_empty() {
+        return Err(bad("each pocket needs two places and a radius"));
+    }
+    let pockets = pockets.iter().map(|[a, b, c, d, e, f, radius]| Body::Cylinder {
+        from: [*a, *b, *c],
+        to: [*d, *e, *f],
+        radius: *radius,
+    });
+    Ok(pockets.collect())
+}
+
 /// The round holes whose walls the triangles `wall` are, as one step that the job `id` can cancel; with `from` and
 /// `to` of that stretch of them, as in `between`. 19 numbers each: the
 /// axis (0, 1 or 2), the center, the radius, both ends along the axis, for each end 1 if a flat face lies around it,

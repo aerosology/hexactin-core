@@ -12,6 +12,7 @@ import { upToPockets } from './pockets';
 import { actTogether, add, badInput, counts, onGrid, onMesh, onPart, whole, withoutWeight } from './problem';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
+import { smoothFacesOf } from './smooth';
 import { createStrutDesign, createStrutReading, facesOfStruts, smoothStruts } from './struts';
 import { isStep, loadKernel, readStep } from './step-file';
 import { goOn, lastIteration, showKept, stateOf } from './run-state';
@@ -585,6 +586,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       case 'save-result':
         return createSaving(
           spec, () => surfaceAround(id, spec), (around, struts) => facesOfStruts(api, id, around, struts, spec.deviation), (shape) => smoothStruts(api, id, shape),
+          (cut) => smoothFacesOf(api, id, cut, spec.surface, spec.pockets ?? [], Math.max(...spec.grid.size), spec.deviation),
         );
       case 'save-mesh':
         return saveMesh(id, spec);

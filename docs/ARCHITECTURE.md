@@ -59,6 +59,7 @@ flowchart TD
 | [Linear solvers](architecture/solver.md) | Preconditioned conjugate gradients, geometric and algebraic multigrid, direct solver, graphics card |
 | [Symmetry](architecture/symmetry.md) | Detection of symmetries, reduced models |
 | [Evaluation and export](architecture/results.md) | Solid part, stress recovery, recalculation, file formats |
+| [Curved faces for STEP](architecture/smooth.md) | The surface of a result as few smooth patches that are cut exactly with the part |
 | [Rebuilding a result as struts](architecture/struts.md) | Round struts read from a result, their diameters, cross braces, smooth joints |
 | [Adjusting the surface](architecture/adjust.md) | Moving the surface of a result until the strictest limit just holds |
 | [Natural frequencies and buckling](architecture/eigenvalues.md) | Both for a finished part, their common solution method |

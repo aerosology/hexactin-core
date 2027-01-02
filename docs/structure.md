@@ -26,6 +26,7 @@ still right is for whoever changes the file and for the review.
 | stress and what a support holds | `Optimization::solid` in `core/topo-core/src/opt.rs`, `core/topo-core/src/stress.rs`; `core/topo-geom/src/place/acts.rs`; for the command line `core/topo-cli/src/evaluate.rs` |
 | cutting a result with the part | `module/src/result-mesh.ts`, `module/src/result-tidy.ts`, `module/src/pockets.ts`, and the same in Rust: `core/topo-cli/src/cut.rs`, `core/topo-cli/src/tidy.rs`, `core/topo-cli/src/pockets.rs` |
 | reading a file | `Format` and `recognize` in `core/topo-geom/src/lib.rs`; the readers `core/topo-geom/src/stl.rs` and `core/topo-geom/src/mesh/`; STEP: `module/src/step-file.ts` |
+| curved faces of a result for STEP | `core/topo-geom/src/smooth/mod.rs` and the files beside it; their way in: `smooth` in `interface/protocol.ts`, `module/src/smooth.ts`, `core/topo-wasm/src/smooth.rs` |
 | finding or mending faces | `core/topo-geom/src/surface.rs`; `core/topo-geom/src/repair.rs` |
 | meshes that follow the surface | `core/topo-geom/src/fitted/mod.rs` |
 | saving a result or a mesh | `module/src/result-save.ts`; `core/topo-geom/src/mesh/write.rs` |
@@ -73,6 +74,7 @@ The core for the browser.
 | `result-tidy.ts` | `tidy` keeps a surface closed when points fall together in a file. |
 | `result-recalculate.ts` | `createRecalculation`: the job that recalculates a result. |
 | `adjust.ts` | `createSurfaceAdjustment`: the job that moves the surface of a result until its limits just hold. |
+| `smooth.ts` | `smoothFacesOf`: the curved faces of a result from the core; `uncutSmooth`: a body of them for the cut with the part. |
 | `struts.ts` | `createStrutReading`, `createStrutDesign`: the jobs that read struts off a result and make a part of them. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
 | `step-save.ts` | `solidOf` and `cutWithPart`: a result as a body for STEP, and its cut with the original part. |
@@ -218,6 +220,10 @@ Parts, their files and conditions.
 | `shift/thickness.rs` | `inwards`: how far each place may move inwards. |
 | `shift/search.rs` | `Limits`; `Adjustment`: the next shift from what the last ones gave; `check` for what is refused. |
 | `shift/tests.rs` | Tests of the moved surface. |
+| `smooth/mod.rs` | `smooth`: the surface of a result as curved faces, the `Skin`, each a bicubic patch. |
+| `smooth/beyond.rs` | The surface of a result going on beyond the sides of the part: `surface`; `shells`. |
+| `smooth/quads.rs` | `layout`: quadrilaterals all over a closed surface. |
+| `smooth/patches.rs` | `Rules`: patches from a mesh of control points; `fitted`: the control points for a surface. |
 | `struts/mod.rs` | The modules. |
 | `struts/read.rs` | `read`: struts off a result, with their `Quality`. |
 | `struts/thin.rs` | `thin`: from a solid of cubes to the lines through its middle. |
@@ -321,6 +327,7 @@ What the module calls.
 | `recalculate.rs` | `RecalculationJob`. |
 | `struts.rs` | `ReadStruts`, `StrutLayout`, `DesignJob`, `StrutFaces`. |
 | `adjust.rs` | `SurfaceAdjustment`. |
+| `smooth.rs` | `SmoothFaces`. |
 | `graphics.rs` | `Graphics`: the card as an `Accelerator`. |
 | `arrays.rs` | Copies of arrays for JavaScript. |
 | `memory.rs` | The allocator: lets the memory grow in large steps. |

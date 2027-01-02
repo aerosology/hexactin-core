@@ -17,6 +17,7 @@ mod repair;
 pub mod run;
 mod scan;
 pub mod shift;
+pub mod smooth;
 mod stl;
 pub mod struts;
 mod surface;

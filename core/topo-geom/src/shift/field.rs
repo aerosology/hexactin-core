@@ -67,7 +67,7 @@ pub struct Shape<'a> {
 }
 
 /// The triangles that the optimization has made: those that do not lie on the part.
-fn sheet<'a>(shape: &Shape<'a>, middle: Vec3, cx: &Context<'_>) -> Result<Sheet<'a>, JobError> {
+pub(crate) fn sheet<'a>(shape: &Shape<'a>, middle: Vec3, cx: &Context<'_>) -> Result<Sheet<'a>, JobError> {
     let Surface { points, triangles } = shape.surface;
     if triangles.as_flattened().iter().any(|p| *p as usize >= points.len()) {
         return bad("a triangle has a point that does not exist");
