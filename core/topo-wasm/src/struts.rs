@@ -5,7 +5,7 @@ use crate::part::{IsoSurface, PartProblem, copied, numbers, surface};
 use crate::{Failure, bad, context, step};
 use topo_core::job::try_vec;
 use topo_geom::Surface;
-use topo_geom::struts::{Bar, Design, Layout, Part, Strut, Struts, Wanted, read, whole, with_bars};
+use topo_geom::struts::{Bar, Design, Form, Layout, Part, Strut, Struts, Wanted, read, smooth, whole, with_bars};
 use wasm_bindgen::prelude::*;
 
 /// All struts of the part, in its place
@@ -205,6 +205,11 @@ impl DesignJob {
         Ok(IsoSurface(self.job.solid(&context(self.id))?))
     }
 
+    /// What `solid` is made of, for [`smooth_struts`]. None if a zone has no exact faces
+    pub fn shape(&self) -> Result<Option<Float64Array>, Failure> {
+        self.job.form().map(|form| float64(&form.numbers())).transpose()
+    }
+
     /// In the place of `learn` if no mesh fits the part; false if another one is not worth its time.
     pub fn vary(&mut self) -> bool {
         self.job.vary()
@@ -279,4 +284,14 @@ impl StrutFaces {
         let bars: Vec<u32> = self.1.iter().flat_map(|bar| [bar.first_triangle, bar.sides]).collect();
         uint32(&bars)
     }
+}
+
+/// One step that the job `id` can cancel. A part with smooth faces from the `shape` of a [`DesignJob`], as `module/src/strut-shape.ts` reads it. None if
+/// such faces do not fit it
+#[wasm_bindgen]
+pub fn smooth_struts(id: u32, shape: &[f64]) -> Result<Option<Float64Array>, Failure> {
+    let form = Form::of_numbers(shape).ok_or_else(|| bad("the shape is none that design-struts made"))?;
+    smooth(&form, &context(id))?
+        .map(|of| float64(&of.numbers()))
+        .transpose()
 }

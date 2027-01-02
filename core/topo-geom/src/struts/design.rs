@@ -1,10 +1,13 @@
 //! From the struts of a result to a part that holds: sizing, a search for better struts, and what a calculation of the solid teaches.
 
+use super::exact::Exact;
+use super::form::{Form, in_order};
 use super::frame::Layout;
 use super::read::{Struts, from_line, keep_used_pads};
 use super::search::Search;
 use super::size::{Effort, KEPT, Settings, Sized, size};
-use super::solid::solid;
+use super::solid::{rods, solid};
+use super::space::Space;
 use crate::Surface;
 use crate::scan::bad;
 use crate::vector::{Vec3, length, sub};
@@ -44,6 +47,10 @@ const GOAL: f64 = 0.96;
 const LOWER: f64 = 0.985;
 /// When a joint is thicker than it has to be
 const IDLE: f64 = 0.85;
+/// How far zones go on beyond the part in what a CAD file is made of, in diameters of the thinnest strut
+const BEYOND: f64 = 1.5;
+/// A zone that sticks out of another one by less than this changes nothing there.
+const HIDDEN: f64 = 0.005;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wanted {
@@ -234,6 +241,35 @@ impl Design {
             .iter_mut()
             .for_each(|p| (0..3).for_each(|d| p[d] += middle[d]));
         Ok(surface)
+    }
+
+    /// What [`Self::solid`] is made of, if its zones have exact faces
+    pub fn form(&self) -> Option<Form> {
+        let case = &self.struts.case;
+        let Space {
+            part,
+            solid,
+            empty,
+            plates,
+            ..
+        } = &case.space;
+        let off = case.space.touching.max(1e-3 * self.thinnest());
+        let beyond = BEYOND * self.thinnest();
+        let mut zones = in_order(solid, empty, part.as_ref(), off, beyond)?;
+        zones.resize(zones.len().max(1), vec![]);
+        for plate in plates {
+            zones[0].extend(Exact::of(&plate.region, part.as_ref(), off, beyond)?);
+        }
+        Some(Form {
+            middle: self.struts.middle,
+            planes: case.planes,
+            struts: self.layout().bars.len(),
+            rods: rods(case, self.layout(), &self.thicker),
+            zones: zones
+                .into_iter()
+                .map(|zones| Exact::without_hidden(zones, HIDDEN * self.thinnest()))
+                .collect(),
+        })
     }
 
     /// Diameter of the thinnest strut, which decides how finely the part is cut and calculated

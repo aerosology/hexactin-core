@@ -7,6 +7,7 @@ import { actTogether, onPart, withoutWeight } from './problem';
 import { cutResult, loadCutter } from './result-mesh';
 import { tidy } from './result-tidy';
 import type { StrutFaces } from './step-save';
+import { readShape, type StrutShape } from './strut-shape';
 
 type Api = LoadedCore['api'];
 type ReadStruts = InstanceType<Api['ReadStruts']>;
@@ -61,11 +62,15 @@ export function facesOfStruts(api: Api, id: JobId, { points, triangles }: Surfac
     return {
       surface: { points: made.points(), triangles: made.triangles() },
       bars: Array.from({ length: bars.length / 2 }, (_, b) => ({ first: bars[2 * b] ?? 0, sides: bars[2 * b + 1] ?? 0 })),
-      leastVolume: (diameters.reduce((a, b) => Math.min(a, b), Infinity) / 3) ** 3,
     };
   } finally {
     made.free();
   }
+}
+
+export function smoothStruts(api: Api, id: JobId, shape: Float64Array): StrutShape | null {
+  const numbers = api.smooth_struts(id, shape);
+  return numbers ? readShape(numbers) : null;
 }
 
 /** The twin of `core/topo-cli/src/struts.rs`. */
@@ -74,7 +79,7 @@ export async function createStrutDesign(api: Api, id: JobId, spec: DesignStrutsS
   const cutter = await loadCutter();
   let design: DesignJob | undefined;
   let isSized = false;
-  let check: { readonly job: RecalculationJob; readonly volume: number; readonly about: Pick<DesignStrutsResult, 'struts' | 'around' | 'buckling'>; readonly keeps: Pick<DesignStrutsResult['holds'], 'buckling' | 'space'> } | undefined;
+  let check: { readonly job: RecalculationJob; readonly volume: number; readonly about: Pick<DesignStrutsResult, 'struts' | 'around' | 'shape' | 'buckling'>; readonly keeps: Pick<DesignStrutsResult['holds'], 'buckling' | 'space'> } | undefined;
   let best: Omit<DesignStrutsResult, 'rounds'> | undefined;
   /** Begun, and ended with values */
   let [round, calculated] = [0, 0];
@@ -109,7 +114,7 @@ export async function createStrutDesign(api: Api, id: JobId, spec: DesignStrutsS
     check = {
       job: startCheck(tidy(surface, bodies.flatMap(({ shells }) => shells.flat())), cell),
       volume: bodies.reduce((sum, { volume }) => sum + volume, 0),
-      about: { struts: strutsOf(of.layout()), around, buckling: of.buckling() },
+      about: { struts: strutsOf(of.layout()), around, shape: of.shape() ?? null, buckling: of.buckling() },
       keeps: { buckling: of.is_stable(), space: of.is_inside() },
     };
   }

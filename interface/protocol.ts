@@ -781,6 +781,11 @@ export interface SaveResultSpec {
    * the joints between them few flat faces, for which `deviation` has to be above zero. About a thirtieth of the thinnest diameter is a good one.
    */
   readonly struts?: Struts;
+  /**
+   * From version 1.15.0 on, with `struts`: `shape` of `design-struts`. All faces are then smooth: true cylinders, and a few curved ones at each joint. Where
+   * that fails, the joints have flat faces as without it, see `smooth` of the result.
+   */
+  readonly shape?: Float64Array;
   /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */
   readonly deviation: number;
   /** Triangles with a support, and with a force. Without any force every body at a support is kept, without a support all are. */
@@ -806,6 +811,8 @@ export interface SaveResultResult {
   readonly loose: number;
   /** False: the bodies do not join all that they have to, and none was left out. */
   readonly joined: boolean;
+  /** From version 1.15.0 on, for struts in the format `step`: whether the file has smooth faces instead of flat ones at the joints. */
+  readonly smooth?: boolean;
 }
 
 export interface SaveResultProgress {

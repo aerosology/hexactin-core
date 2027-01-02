@@ -76,6 +76,7 @@ The core for the browser.
 | `struts.ts` | `createStrutReading`, `createStrutDesign`: the jobs that read struts off a result and make a part of them. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
 | `step-save.ts` | `solidOf` and `cutWithPart`: a result as a body for STEP, and its cut with the original part. |
+| `strut-shape.ts` | `readShape` and `uncutShape`: a part of struts with smooth faces and its zones for STEP. |
 | `step-brep.ts` | `brepOf`: triangles and true cylinders in OpenCascade's own text format; `brepOfSmooth`: bodies of B-spline faces and cylinders between them. |
 | `round-holes.ts` | `withoutRoundHoles`: finds and fills the round holes of a part of triangles, which then become true cylinders in STEP. |
 | `effects.ts` | `effectsOf` unpacks what each condition does. |
@@ -233,7 +234,20 @@ Parts, their files and conditions.
 | `struts/linear.rs` | Linear programs whose limits may be broken at a price. |
 | `struts/size.rs` | The lightest joints and diameters for given struts. |
 | `struts/search.rs` | The search for other struts. |
+| `struts/shape.rs` | `Shape`: the formula of the struts and the joints between them; `images` across the planes of symmetry. |
 | `struts/solid.rs` | `solid`: the struts as a smooth surface. |
+| `struts/form.rs` | `Form`: what a part of struts is made of, as numbers that a page keeps. |
+| `struts/exact.rs` | `Exact`: zones with exact faces, and their distances. |
+| `struts/smooth.rs` | `smooth`: a part of struts from cylinders, curved faces at the joints and exact zones, for STEP. |
+| `struts/divide.rs` | Where a strut is nothing but a cylinder, and what it meets in between. |
+| `struts/joints.rs` | `Joints`: which struts meet in a joint, and which joints are images of each other. |
+| `struts/joint.rs` | `Joint`: its division into faces. |
+| `struts/borders.rs` | The borders between the struts of a joint, and where it meets a zone. |
+| `struts/shares.rs` | The directions that belong to each strut of a joint. |
+| `struts/near.rs` | `Near`: the formula close to one place; `leaves`: where a ray leaves the solid. |
+| `struts/fit.rs` | The poles of the faces of a joint, as many as they need. |
+| `struts/spline.rs` | `Spline`: curves of degree 5 through given points. |
+| `struts/flat.rs` | Directions in a plane. |
 | `struts/bars.rs` | `with_bars`: the smooth surface with true cylinders along the struts and few triangles between them, for STEP. |
 | `struts/design.rs` | `Design`, the job from struts to a part; `learn`: thicker where the recalculation finds too high a stress. |
 | `surface.rs` | `examine` a surface; `Links` between its triangles, from which the faces come. |
