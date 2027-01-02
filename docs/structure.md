@@ -252,6 +252,7 @@ Parts, their files and conditions.
 | `struts/bars.rs` | `with_bars`: the smooth surface with true cylinders along the struts and few triangles between them, for STEP. |
 | `struts/design.rs` | `Design`, the job from struts to a part; `learn`: thicker where the recalculation finds too high a stress. |
 | `surface.rs` | `examine` a surface; `Links` between its triangles, from which the faces come. |
+| `chords.rs` | `part`: gives a chord that OpenCascade has in two faces at once a point of its own in one of them. |
 | `repair.rs` | `repair` a surface. |
 | `weld.rs` | `Welder`: loose triangles to shared points. |
 | `iso.rs` | `iso_surface` around the density. |

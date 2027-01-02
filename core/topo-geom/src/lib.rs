@@ -6,6 +6,7 @@
 #![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 mod angle;
+mod chords;
 mod fewer;
 mod fitted;
 mod iso;
@@ -353,7 +354,8 @@ impl Job for OpenFile {
                 Stage::Surface(format, surface, 0, Some(volume))
             }
             Stage::Step(welder, mut faces) => {
-                let (surface, dropped) = welder.finish(&mut faces, cx)?;
+                let (mut surface, dropped) = welder.finish(&mut faces, cx)?;
+                chords::part(&mut surface, &mut faces, cx)?;
                 self.cad_faces = Some(faces);
                 self.fraction = 0.8;
                 Stage::Surface(Format::Step, surface, dropped, None)
