@@ -84,7 +84,15 @@ diameters and joints again after each modification:
 
 - adding a strut between two joints, or between a joint and the mirror image of another one,
 - holding a slender strut at its middle,
-- removing a strut, replacing two struts in a row by one, merging two joints.
+- removing a strut, replacing two struts in a row by one, merging two joints,
+- giving two struts that pass through each other a joint in common.
+
+The frame model does not notice where struts overlap: it counts the shared material twice, and it does not know that the part connects them there.
+Three kinds of such places therefore count as extra volume, 2 to 12 % of that of a good design each, depending on how much is missing: struts that meet
+at less than 20°, struts that are clear of what stays solid at their ends for less than 1.5 diameters, and struts without a joint in common with less
+than half of `thickness` between them.
+This did not cost weight: four designs of a bracket with different settings became 1 to 6 % lighter, since the search no longer got stuck in layouts of
+this kind.
 
 A modification that makes the part heavier is accepted with a probability that decreases during the search (simulated annealing
 [[2]](#references), [[3]](#references)). Eight searches with 60 modifications each run side by side. After half and after three quarters of the
@@ -105,10 +113,10 @@ s(\mathbf p) = -r \ln \sum_i \exp \left( -\frac{s_i(\mathbf p)}{r} \right),
 which rounds the transitions at the joints. Zones and plates enter with one common distance, that of the nearest. The radius $`r`$ is proportional to the
 smallest diameter $`d_{\min}`$.
 
-Between two struts at an acute angle, or between a strut and a zone, this minimum alone would leave a sharp throat: at 24° its radius is only $`0.04\, d_{\min}`$. In a bracket the
-stress there exceeded 900 N/mm², with a limit of 587 N/mm². The cells of the recalculation are too large to show this. From version 1.15.0 on the
-throat is therefore filled up to a radius of $`0.5\, d_{\min}`$. This applies fully to angles below 55° and fades out up to 75°. Half this radius would
-not be sufficient: the stress stays as high as without it.
+Between two struts at an acute angle, or between a strut and a zone, this minimum alone would leave a sharp throat: at 24° its radius is only
+$`0.04\, d_{\min}`$. In a bracket the stress there exceeded 900 N/mm², with a limit of 587 N/mm². The cells of the recalculation are too large to show
+this. From version 1.15.0 on the throat is therefore filled up to a radius of $`0.5\, d_{\min}`$. This applies fully to angles below 55° and fades out
+up to 75°. Half this radius would not be sufficient: the stress stays as high as without it.
 
 Empty zones are subtracted, and the result is intersected with the original part, as for [saving a result](results.md#export). Where
 a zone or a side cuts a strut, a rim thinner than about a third of the smallest diameter is left out: it would be sharp, and no mesh could follow it. Under
@@ -152,8 +160,8 @@ flowchart LR
 2. **Joints.** Around a joint every direction belongs to the strut that is nearest to it, which divides the surface between the struts like a Voronoi
    diagram on a sphere. Between each border of such a share and the circle where the cylinder begins lies one B-spline face of degree 5. Its points are
    found on rays from the middle of the joint. Each face gets as many control points as it needs to follow the formula within 0.2 % of the smallest
-   diameter and 1° of its direction. Where a joint goes around the edge of a zone, 0.5 % and 10° are permitted. Neighboring faces share their edge exactly
-   and have the same tangent plane along it.
+   diameter and 1° of its direction. The finest faces may deviate by 1 % and 4°, and by 1 % and 10° where a joint goes around the edge of a zone.
+   Neighboring faces share their edge exactly and have the same tangent plane along it.
 3. **Joints close to each other.** If no cylinder fits between two joints, their faces meet in a plane section across the strut.
 4. **Zones.** Boxes, cylinders, cones, tubes and plates under loads are exact solids. They are joined with the struts or cut out of them in the order in
    which they count. In the formula the edges of a zone are rounded where a joint reaches it, so that the joint stays smooth there; the edges of the zone
@@ -176,7 +184,8 @@ Two parts:
 | Frame, thinnest strut 5 mm | 334 | 48 | 10 MB | +0.2 % |
 | Bracket, thinnest strut 1 mm | 1,357 | 136 | 31 MB | +0.8 % |
 
-STRESS
+The file of the bracket was analyzed independently, with tetrahedra of 0.5 mm. In the struts and joints the stress was at most 564 N/mm², with a limit
+of 587 N/mm². It was higher at sharp inner edges of the original part, see [Accuracy and limits](#accuracy-and-limits).
 
 ### Plane facets at the joints
 
@@ -190,13 +199,16 @@ Without smooth faces the surface of the smooth solid itself is simplified:
 3. **Transitions.** A facet needs a straight edge, a cylinder has none. Flat faces lead from these edges outward at an angle of 3.8° or less, and the
    cylinder ends in the arcs of ellipses in which they meet it.
 
-The same bracket then has 12,500 faces and 36 MB. It is up to 3 % heavier than the part of triangles. The blunt edges between the facets raise the
-stress at the joints by about a tenth, to 607 N/mm²; a part that is made from such a file needs this reserve in `maxStress`.
+A similar design of this bracket then had 12,500 faces and 36 MB. It is up to 3 % heavier than the part of triangles. The blunt edges between the
+facets raise the stress at the joints by about a tenth, to 607 N/mm²; a part that is made from such a file needs this reserve in `maxStress`.
 
 ## Accuracy and limits
 
 - **Buckling** is calculated for the frame, not for the solid. The factor of the solid was 10 to 15 % lower on the brackets that were compared. Two
   beams per strut contribute up to 2.5 % of this.
+- **Sharp inner edges of the original part.** Where such an edge cuts a strut, for example the edge at the seat of a screw head, the stress is much higher
+  than the recalculation states: up to 945 instead of 582 N/mm² on a bracket with a limit of 587 N/mm². The cells of the recalculation are too large for
+  the edge, and within solid zones the stress is not evaluated. `holds` therefore does not apply to these places.
 - **Weight of the struts.** Under body forces the weight of a strut acts at its ends and its middle. The bending stress caused by its own weight is thus
   up to a quarter too low in the frame model. The recalculation contains it completely.
 - **Stress** varies by a few percent from one mesh to another. For a part that is to be manufactured, a recalculation with two meshes is recommended,
