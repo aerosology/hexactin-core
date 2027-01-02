@@ -1,4 +1,4 @@
-//! The lowest natural frequency of a result, on its mesh. Of a symmetric part only a share is computed, once for each way in which the share
+//! The lowest natural frequency of a result, on its mesh. Of a symmetric part only a share is computed, in each of the ways in which the share
 //! beyond a plane may move: as the image of this one, or against it.
 
 use super::conditions::{On, is_bolt, is_force};
@@ -18,7 +18,10 @@ use topo_core::symmetry::{Image, Loads};
 /// So far, in cells, a mass may be beside a plane, and as a share of the largest its nodes may differ, for both sides of it to swing alike
 const SAME: f64 = 1e-6;
 
-/// The part as it swings in one of the ways
+/// As many forces as a search has solved for when it seems to be half done; about right for a part without symmetry
+const HALF_WAY: f64 = 8.0;
+
+/// The part with the ways it may swing in as the kinds of movements
 struct Swung {
     job: Optimization,
     folded: Option<Folded>,
@@ -26,24 +29,28 @@ struct Swung {
     own: Masses,
     /// Of what it carries, at all nodes
     carried: Option<Masses>,
-    way: usize,
+    ways: usize,
 }
 
 impl Part for Swung {
-    fn displace(&mut self, cx: &Context<'_>, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
-        let moved = self.job.displace_roughly(cx, self.way, force, tolerance)?;
+    fn kinds(&self) -> usize {
+        self.ways
+    }
+
+    fn displace(&mut self, cx: &Context<'_>, way: usize, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
+        let moved = self.job.displace_roughly(cx, way, force, tolerance)?;
         moved.ok_or_else(|| JobError::BadInput("the result can still move on its supports".into()))
     }
 
-    fn forces(&self, cx: &Context<'_>, u: &[f64]) -> Result<Vec<f64>, JobError> {
+    fn forces(&self, cx: &Context<'_>, way: usize, u: &[f64]) -> Result<Vec<f64>, JobError> {
         let mut forces = self.own.on(cx.pool, u)?;
         let Some(carried) = &self.carried else {
             return Ok(forces);
         };
         let of_carried = match &self.folded {
             Some(folded) => {
-                let whole = folded.unfold(u.as_chunks::<3>().0, self.way)?;
-                folded.fold(&carried.on(cx.pool, whole.as_flattened())?, self.way)?
+                let whole = folded.unfold(u.as_chunks::<3>().0, way)?;
+                folded.fold(&carried.on(cx.pool, whole.as_flattened())?, way)?
             }
             None => carried.on(cx.pool, u)?,
         };
@@ -54,31 +61,24 @@ impl Part for Swung {
 
 pub(super) struct Swing {
     part: Swung,
-    places: Vec<Vec3>,
-    ways: usize,
-    search: Option<Search>,
-    /// 1 / ω² of the slowest vibration so far
+    search: Search,
+    solved: usize,
+    /// 1 / ω² of the slowest vibration
     slowest: f64,
 }
 
 impl Swing {
     /// Whether it is done
     pub fn step(&mut self, cx: &Context<'_>) -> Result<bool, JobError> {
-        let mut search = match self.search.take() {
-            Some(search) => search,
-            None => Search::new(cx, &self.part, &self.places, 1, self.slowest, vec![])?,
-        };
-        let Some(found) = search.step(cx, &mut self.part)? else {
-            self.search = Some(search);
-            return Ok(false);
-        };
-        self.slowest = found.iter().fold(self.slowest, |most, one| most.max(one.value));
-        self.part.way += 1;
-        Ok(self.part.way == self.ways)
+        self.solved += 1;
+        let found = self.search.step(cx, &mut self.part)?;
+        self.slowest = found.iter().flatten().fold(0.0, |most, one| one.value.max(most));
+        Ok(found.is_some())
     }
 
     pub fn fraction(&self) -> f64 {
-        self.part.way as f64 / self.ways as f64
+        let solved = self.solved as f64 / self.part.ways as f64;
+        solved / (solved + HALF_WAY)
     }
 
     pub fn frequency(&self) -> f64 {
@@ -158,17 +158,17 @@ impl Recalculation {
         let mut own = job.place_density(cx, try_vec(1.0, places.len())?, LEVEL)?.of_nodes;
         own.iter_mut().for_each(|v| *v *= swinging.density);
         let carried = (!components.is_empty()).then(|| Masses::new(vec![], &mesh.points, &components));
-        Ok(Swing {
-            part: Swung {
-                job,
-                folded,
-                own: Masses::new(own, &places, &[])?,
-                carried: carried.transpose()?,
-                way: 0,
-            },
-            places,
+        let part = Swung {
+            job,
+            folded,
+            own: Masses::new(own, &places, &[])?,
+            carried: carried.transpose()?,
             ways: ways.len(),
-            search: None,
+        };
+        Ok(Swing {
+            search: Search::new(cx, &part, &places, 1, 0.0, vec![])?,
+            part,
+            solved: 0,
             slowest: 0.0,
         })
     }

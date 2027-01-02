@@ -67,16 +67,28 @@ flowchart LR
 
 The shapes are found with the [method for finished parts](eigenvalues.md#solution-method), but for the partly dense design. The search starts from the
 shapes of the previous design together with displacements without any symmetry, because a shape of another symmetry would never be found from the
-former alone. These are added in every third iteration only. A shape needs to be the less accurate, the less its $`\mu_i`$ counts in the power mean:
-one with $`\mu_i = 0.7\,\mu_1`$ may be off about four times as far as the lowest. Together this saves a fifth of the computing time; over ten runs
-each, with masses that differ by 1 %, the mean frequency stayed the same (753.5 and 753.0 Hz). It usually takes four rounds. The next design is
-determined by the [method of moving asymptotes](load-cases.md#approximation), because additional material can lower a frequency. At the end the run
-determines the lowest frequency of the solid part. Unless stress or displacement are limited as well, the compliance of an iteration has no influence on
-the part. It is then solved less accurately and may be off by a few hundredths of a percent.
+former alone. These are added in every third iteration only; in the others a kind without a former shape is not looked at. A shape needs to be the
+less accurate, the less its $`\mu_i`$ counts in the power mean: one with $`\mu_i = 0.7\,\mu_1`$ may be off about four times as far as the lowest.
+Together this saves a fifth of the computing time; over ten runs each, with masses that differ by 1 %, the mean frequency stayed the same (753.5 and
+753.0 Hz). It usually takes four rounds. The next design is determined by the [method of moving asymptotes](load-cases.md#approximation), because
+additional material can lower a frequency. At the end the run determines the lowest frequency of the solid part. Unless stress or displacement are
+limited as well, the compliance of an iteration has no influence on the part. It is then solved less accurately and may be off by a few hundredths of
+a percent.
 
-**Symmetry.** A symmetric part also has antisymmetric shapes, so the whole part is always analyzed. The derivatives of equivalent cells are
-averaged instead, which keeps the design symmetric. `find-symmetry` knows nothing of the masses, so a page has to check that a symmetry also maps them
-onto each other.
+**Symmetry.** With mirror planes normal to an axis only one [share](symmetry.md) of the part is computed: a half, a quarter or an eighth. A symmetric
+part also has antisymmetric shapes, and the lowest is often one of them. Each shape can however be divided into movements that every plane either
+keeps or reverses, and neither $`\mathbf K`$ nor $`\mathbf M`$ joins two of these kinds: two with one plane, four with two. The share is therefore
+supported in each of these ways in turn, and a single search looks for the four lowest frequencies among all kinds together. It ends only when the
+slowest known shape of every kind is either accurate or clearly faster than those found: its $`\mu`$ plus three times its residual lies below theirs.
+Without this condition the lowest frequency was missed in about 2 % of random symmetric parts, since the first estimate for its kind was too low. On a
+half the search solved for a fifth more forces than on the whole part, on a quarter for nearly twice as many, each of them on the share alone. The
+forces of a round are sorted by kind, because on a grid every change costs a setup of the multigrid levels. Device masses act on the faces of the
+whole part: the movement of the share is continued beyond the planes, and the forces are returned to the share.
+
+A plane only divides the part if it maps the devices onto devices of the same mass as well. The program checks that itself, since `find-symmetry` does
+not know the masses. Any other chosen symmetry only keeps the design symmetric by averaging the derivatives of equivalent cells. That also applies to
+diagonal planes and quarter turns, under which a shape need not be kept or reversed. A run that a version up to 1.17.0 has saved continues on the
+whole part.
 
 ## Least frequency
 
@@ -109,6 +121,7 @@ returns the lightest design that meets the limit in place of the last one.
 | Derivative for a cantilever with a device, on a grid, with cut cells and on a mesh | Differences | Deviation up to 0.005 % |
 | Arm with a device beside its end, 30 % of the material: meters instead of millimeters | 207.6 Hz | 207.6 Hz |
 | The same with cells of 1.67 mm instead of 2.5 mm | 207.6 Hz | 209.0 Hz |
+| A half and a quarter of the arm, with one device and with two, also with loads, a contact and on a mesh | The whole part | Deviation of the frequency up to 0.003 % in the first four iterations. Later the two designs drift apart, by up to 0.6 % within 24 and 5 % within 60 iterations, because the shapes are found only roughly. With shapes accurate to $`10^{-5}`$ the deviation stays below 0.001 % |
 | Least frequency of 150 Hz for this arm, 130 iterations | 150 Hz | 151.2 Hz with 18.2 % of the material |
 | The same in meters, and with cells of 1.67 mm | 18.2 % | 18.2 % and 18.9 % |
 | Least frequency of 250 Hz | 250 Hz | 252.6 Hz with 40.1 % |
@@ -120,7 +133,7 @@ returns the lightest design that meets the limit in place of the last one.
 ## Limitations
 
 - Neither for compliant mechanisms nor with forces of uncertain direction.
-- The whole part is computed, also if it is symmetric.
+- Diagonal mirror planes and quarter turns do not reduce what is computed.
 - In a plane problem only vibrations in the plane count; a thin plate usually bends out of it at a lower frequency.
 - Bolts need a force: where they touch is determined under it, not by the vibration.
 - With struts of about one cell, as with light devices, the part can be much faster and heavier than necessary; finer cells help.

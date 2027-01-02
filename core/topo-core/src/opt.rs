@@ -23,7 +23,7 @@ use crate::grid::{Cubes, corners, nodes_of, shares_of_cells};
 use crate::job::{Context, Job, JobError, Status, try_collect, try_vec};
 use crate::mesh::{self, Folded, Free};
 use crate::problem::{Parameters, Problem, Zone};
-use crate::symmetry::{Mirrored, Symmetry, average};
+use crate::symmetry::{Mirrored, Symmetry, all_kinds, average};
 use crate::vector::dot;
 use adjoint::Adjoint;
 use analysis::Asked;
@@ -37,7 +37,7 @@ pub use near::{Near, Remains};
 use std::borrow::Cow;
 pub use stress::Stress;
 use stress::Stressed;
-use vibration::{Vibration, frequency_of};
+use vibration::{Vibration, add_kinds, frequency_of};
 use weight::{Acting, Weight};
 
 /// Frees the nodes that no cell uses: what holds only them holds nothing. Refuses a load on one with the message for
@@ -306,14 +306,29 @@ impl Optimization {
         problem.check(mesh.kinds.len(), used.len())?;
         parameters.check()?;
         let (mut share, mut planes) = (mesh, vec![]);
+        let (mut kinds, mut loads, mut swinging) = (vec![], 0, None);
         if let Some(folded) = folded {
+            swinging = problem.swinging.clone().filter(|_| folded.copies() > 1);
             folded.reduce(&mut problem)?;
             (share, planes) = (&folded.mesh, folded.planes(!problem.turning.is_empty())?);
+            if swinging.is_some() {
+                loads = problem.load.len() / (3 * share.points.len());
+                kinds = all_kinds(folded.mirrored());
+                let of_kinds = kinds.iter().map(|kind| folded.planes_of_kind(kind));
+                add_kinds(&mut planes, loads, of_kinds.collect::<Result<Vec<_>, _>>()?.into_iter());
+            }
         }
         let on = Box::new(Free::new(share, &problem, &parameters, &planes)?);
         let vibration = problem.swinging.as_ref();
         let vibration = vibration.map(|swinging| Vibration::new(swinging, &share.points, &*on));
-        let vibration = vibration.transpose()?;
+        let mut vibration = vibration.transpose()?;
+        if let (Some(vibration), Some(whole), Some(folded)) = (&mut vibration, &swinging, folded) {
+            let find = |node| {
+                let (own, turn) = folded.image_of(node);
+                (own, turn, mesh.points[node as usize])
+            };
+            vibration.on_share(&whole.carried, find, kinds, loads)?;
+        }
         let solid = on.volume_of(|cell| problem.zones[cell] == Zone::Solid);
         check_solid_share(solid, &parameters)?;
         check_saved(
@@ -386,6 +401,7 @@ impl Optimization {
         if cut {
             check_shares(&inside, grid)?;
         }
+        let swinging = problem.swinging.clone().filter(|_| symmetry.is_halved());
         let half = symmetry.reduce(grid, &mut inside, &mut problem)?;
         let orbits = symmetry.orbits(grid)?;
         let near = near
@@ -393,8 +409,19 @@ impl Optimization {
             .transpose()?;
         let (computed, whole) = near.unzip();
         let inside = cut.then_some(&inside[..]);
-        let mirrored = symmetry.mirrored(!problem.turning.is_empty());
+        let mut mirrored = symmetry.mirrored(!problem.turning.is_empty());
+        let (loads, kinds) = (problem.load.len() / (3 * half.node_count()), all_kinds(mirrored[0]));
+        if swinging.is_some() {
+            add_kinds(&mut mirrored, loads, kinds.iter().copied());
+        }
         let mut job = Self::on_cubes(&half, inside, whole, problem, parameters, from, &mirrored)?;
+        if let (Some(vibration), Some(whole)) = (&mut job.vibration, &swinging) {
+            let find = |node| {
+                let (own, turn) = symmetry.image_of(grid.cells, node);
+                (own, turn, grid.place_of(node as usize))
+            };
+            vibration.on_share(&whole.carried, find, kinds, loads)?;
+        }
         job.computed = computed;
         if let (Some(directions), Ok(by_load)) = (&mut job.directions, <&[_; 4]>::try_from(&mirrored[..])) {
             directions.on_share(by_load);

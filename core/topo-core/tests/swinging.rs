@@ -4,10 +4,11 @@ use std::f64::consts::PI;
 use topo_core::discretization::{CellKind, Grid, Mesh, number, place};
 use topo_core::job::{CancelWord, Context, Job, JobError, Status};
 use topo_core::masses::Component;
+use topo_core::mesh::Folded;
 use topo_core::opt::{Iteration, Optimization, State};
 use topo_core::pool::NativePool;
-use topo_core::problem::{Block, Condition, Material, Parameters, Problem, Swinging};
-use topo_core::symmetry::{Symmetry, Turn};
+use topo_core::problem::{Block, Condition, Contact, FaceSpring, Material, PAIRS, Parameters, Problem, Swinging};
+use topo_core::symmetry::{Image, Loads, Symmetry, Turn};
 
 /// In mm, t and N, so that frequencies are in Hz
 const YOUNG: f64 = 210e3;
@@ -360,6 +361,25 @@ fn a_part_of_given_volume_becomes_as_fast_as_possible() {
     });
 }
 
+/// The same cells as a mesh of any shape
+fn hexahedra(grid: &Grid) -> Mesh {
+    let count = grid.cells.map(|c| c + 1);
+    let point = |node| {
+        let at = place(count, node);
+        std::array::from_fn(|d| at[d] as f64 * grid.size[d])
+    };
+    let corners = |cell| {
+        let [i, j, k] = place(grid.cells, cell);
+        let base = [[0, 0], [1, 0], [1, 1], [0, 1]];
+        [0, 1].map(|up| base.map(|[x, y]| number(count, [i + x, j + y, k + up]) as u32))
+    };
+    Mesh {
+        points: (0..grid.node_count()).map(point).collect(),
+        kinds: vec![CellKind::Hexahedron; grid.cell_count()],
+        nodes: (0..grid.cell_count()).flat_map(corners).flatten().collect(),
+    }
+}
+
 #[test]
 fn threads_change_nothing_and_a_mesh_hardly_anything() {
     let one = Arm {
@@ -375,22 +395,7 @@ fn threads_change_nothing_and_a_mesh_hardly_anything() {
     let on_cubes = |threads| with(threads, |cx| go(&mut one.job(limited, None), cx));
     let rows = on_cubes(1);
     assert_eq!(rows, on_cubes(3));
-    let grid = one.grid();
-    let count = grid.cells.map(|c| c + 1);
-    let point = |node| {
-        let at = place(count, node);
-        std::array::from_fn(|d| at[d] as f64 * grid.size[d])
-    };
-    let corners = |cell| {
-        let [i, j, k] = place(grid.cells, cell);
-        let base = [[0, 0], [1, 0], [1, 1], [0, 1]];
-        [0, 1].map(|up| base.map(|[x, y]| number(count, [i + x, j + y, k + up]) as u32))
-    };
-    let mesh = Mesh {
-        points: (0..grid.node_count()).map(point).collect(),
-        kinds: vec![CellKind::Hexahedron; grid.cell_count()],
-        nodes: (0..grid.cell_count()).flat_map(corners).flatten().collect(),
-    };
+    let mesh = hexahedra(&one.grid());
     let on_mesh = with(4, |cx| {
         go(
             &mut Optimization::on_mesh(&mesh, one.problem(), limited, None).unwrap(),
@@ -439,29 +444,176 @@ fn a_saved_run_goes_on_where_it_was() {
     });
 }
 
-/// The slowest vibration goes to one side, which a half would not know of.
+/// Two devices above and below the middle plane, so that the arm is the same on both sides of two planes
+fn between_planes() -> Arm {
+    let (mass, at) = (DEVICE.0 / 2.0, DEVICE.1);
+    Arm {
+        carried: vec![(mass, at), (mass, [at[0], at[1], 20.0 - at[2]])],
+        ..coarse()
+    }
+}
+
+/// What becomes of each load at the planes normal to x, y and z
+fn reversed(forces: &[[f64; 3]]) -> Vec<[bool; 3]> {
+    let all = forces.iter().map(|force| force.map(|f| f != 0.0));
+    if forces.is_empty() {
+        vec![[false; 3]]
+    } else {
+        all.collect()
+    }
+}
+
+/// The slowest vibration goes to one side, so the forces alone do not show it.
 #[test]
-fn a_symmetric_design_swings_as_a_whole() {
-    let one = Arm {
+fn a_share_swings_as_the_whole_does() {
+    let given = Parameters {
+        volume_fraction: 0.3,
+        max_iterations: 60,
+        ..PARAMETERS
+    };
+    let strong = Parameters {
+        max_stress: Some(40.0),
+        ..light(40)
+    };
+    let sideways = vec![[0.0, 300.0, 0.0], [0.0, 0.0, -400.0]];
+    let alone = Arm {
         carried: vec![DEVICE],
         ..coarse()
     };
-    let (grid, problem) = (one.grid(), one.problem());
-    let run = |turns: &[Turn], halved| {
-        let symmetry = Symmetry::new(turns, [false, halved, false]);
-        let job = Optimization::on_symmetric_grid(&grid, None, problem.clone(), &symmetry, light(30), None);
-        job.map(|mut job| (with(4, |cx| go(&mut job, cx)), job.state().design.clone()))
+    let loaded = Arm {
+        forces: sideways,
+        ..between_planes()
     };
-    let (rows, design) = run(&[Turn::mirror(1)], false).unwrap();
-    for (cell, x) in design.iter().enumerate() {
-        let [i, j, k] = place(grid.cells, cell);
-        assert_eq!(*x, design[number(grid.cells, [i, grid.cells[1] - 1 - j, k])]);
+    for (one, axes, parameters) in [
+        (&alone, vec![1], given),
+        (&between_planes(), vec![1, 2], given),
+        (&loaded, vec![1, 2], strong),
+    ] {
+        let (grid, turns) = (one.grid(), axes.iter().map(|d| Turn::mirror(*d)).collect::<Vec<_>>());
+        let run = |halved, threads| {
+            let halved = [0, 1, 2].map(|d| halved && axes.contains(&d));
+            let symmetry = Symmetry::new(&turns, halved).with_reversed(reversed(&one.forces));
+            let mut job =
+                Optimization::on_symmetric_grid(&grid, None, one.problem(), &symmetry, parameters, None).unwrap();
+            with(threads, |cx| {
+                let rows = go(&mut job, cx);
+                (
+                    rows,
+                    job.finished_frequency(cx, 0.5).unwrap(),
+                    job.state().design.clone(),
+                )
+            })
+        };
+        let (whole, share) = (run(false, 4), run(true, 4));
+        assert_eq!(share.2.len() << axes.len(), whole.2.len());
+        for (a, b) in whole.0.iter().zip(&share.0) {
+            let far = (a.frequency.unwrap() / b.frequency.unwrap() - 1.0).abs();
+            // What the searches leave open grows with β. With `EXACT` of 1e-5 both stay within 6e-6 to the end.
+            let most = if a.number <= 30 { 1e-4 } else { 0.1 };
+            assert!(far < most && (a.volume - b.volume).abs() < most, "{a:?} {b:?}");
+        }
+        let [a, b] = [whole.1, share.1].map(Option::unwrap);
+        assert!((a / b - 1.0).abs() < 0.1, "{a} {b}");
+        assert_eq!(share, run(true, 1));
     }
-    for (a, b) in rows.iter().zip(&run(&[], false).unwrap().0) {
-        let far = (a.frequency.unwrap() / b.frequency.unwrap() - 1.0).abs();
-        assert!(far < 1e-3 && (a.volume - b.volume).abs() < 1e-3, "{a:?} {b:?}");
+}
+
+/// The part lies on something halfway, which pushes on it only where its load presses it down.
+#[test]
+fn a_share_keeps_what_its_first_load_pushes_on() {
+    let one = Arm {
+        carried: vec![DEVICE],
+        forces: vec![[0.0, 0.0, -400.0], [0.0, 0.0, 400.0]],
+        ..coarse()
+    };
+    let grid = one.grid();
+    let below = |corner: usize| corner >> 2 == 0;
+    let mut shape = [0.0; 36];
+    for (value, (a, b)) in shape.iter_mut().zip(PAIRS) {
+        *value = if below(a) && below(b) {
+            one.cell * one.cell / 16.0
+        } else {
+            0.0
+        };
     }
-    assert!(matches!(run(&[Turn::mirror(1)], true), Err(JobError::BadInput(_))));
+    let problem = |lies| {
+        let mut problem = one.problem();
+        problem.contacts = (0..if lies { grid.cells[1] } else { 0 })
+            .map(|j| Contact {
+                spring: FaceSpring {
+                    cell: number(grid.cells, [12, j, 0]),
+                    shape,
+                    stiffness: [0.0, 0.0, f64::INFINITY],
+                },
+                push: [0.0, 0.0, -1.0],
+            })
+            .collect();
+        problem
+    };
+    let given = Parameters {
+        volume_fraction: 0.5,
+        max_iterations: 15,
+        ..PARAMETERS
+    };
+    let run = |lies, halved| {
+        let symmetry = Symmetry::new(&[Turn::mirror(1)], [false, halved, false]);
+        let mut job = Optimization::on_symmetric_grid(&grid, None, problem(lies), &symmetry, given, None).unwrap();
+        with(4, |cx| go(&mut job, cx))
+    };
+    let (free, whole, share) = (run(false, true), run(true, false), run(true, true));
+    for (a, b) in whole.iter().zip(&share) {
+        let far = a.frequency.unwrap() / b.frequency.unwrap() - 1.0;
+        assert!(far.abs() < 1e-3, "{a:?} {b:?}");
+    }
+    let [free, lies] = [free, share].map(|rows| rows[0].frequency.unwrap());
+    assert!(lies > 1.01 * free, "{lies} {free}");
+}
+
+/// On a mesh the planes may lie anywhere, and a turn of a quarter keeps the design symmetric only.
+#[test]
+fn a_share_swings_the_same_in_every_unit_and_mesh() {
+    let run = |cell, unit, on_mesh| {
+        let one = Arm {
+            cell,
+            unit,
+            ..between_planes()
+        };
+        let parameters = Parameters {
+            filter_radius: 5.0 / unit,
+            ..light(40)
+        };
+        let (grid, turns) = (one.grid(), [1, 2].map(Turn::mirror));
+        with(4, |cx| {
+            let mut job = if on_mesh {
+                let mesh = hexahedra(&grid);
+                let images = turns.map(|turn| Image {
+                    turn,
+                    loads: Some(Loads::Kept),
+                });
+                let folded = Folded::new(&mesh, &images, cx).unwrap();
+                assert_eq!(folded.copies(), 4);
+                Optimization::on_folded_mesh(&mesh, &folded, one.problem(), parameters, None).unwrap()
+            } else {
+                let symmetry = Symmetry::new(&turns, [false, true, true]);
+                Optimization::on_symmetric_grid(&grid, None, one.problem(), &symmetry, parameters, None).unwrap()
+            };
+            (go(&mut job, cx), job.finished_frequency(cx, 0.5).unwrap().unwrap())
+        })
+    };
+    let (rows, finished) = run(10.0 / 3.0, 1.0, false);
+    for (other, unit, near) in [
+        (run(10.0 / 3.0, 1e3, false), 1.0, 1e-3),
+        (run(10.0 / 3.0, 1.0, true), 1.0, 2e-3),
+    ] {
+        for (a, b) in rows.iter().zip(&other.0) {
+            let far = (a.frequency.unwrap() / b.frequency.unwrap() * unit - 1.0).abs();
+            assert!(far < near && (a.volume - b.volume).abs() < near, "{a:?} {b:?}");
+        }
+        assert!((finished / other.1 - 1.0).abs() < 0.01, "{finished} {}", other.1);
+    }
+    let fine = run(2.5, 1.0, false).0;
+    let [a, b] = [&rows, &fine].map(|rows| rows[0].frequency.unwrap());
+    assert!((a / b - 1.0).abs() < 0.05, "{a} {b}");
 }
 
 #[test]

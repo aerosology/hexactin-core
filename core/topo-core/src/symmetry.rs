@@ -17,6 +17,13 @@ pub enum Loads {
 }
 
 impl Loads {
+    fn other(self) -> Self {
+        match self {
+            Self::Kept => Self::Reversed,
+            Self::Reversed => Self::Kept,
+        }
+    }
+
     /// What a turn that keeps the axes makes of a force along one of them
     pub(crate) fn along(axis: usize, turn: Turn) -> Self {
         if turn.flip[axis] { Self::Reversed } else { Self::Kept }
@@ -33,6 +40,19 @@ impl Loads {
 
 /// Along x, y and z: what goes on beyond the end of a grid as the image of what is before it
 pub type Mirrored = [Option<Loads>; 3];
+
+/// All combinations of what the same planes may make of a movement, this one first
+pub(crate) fn all_kinds(first: Mirrored) -> Vec<Mirrored> {
+    let mut all = vec![first];
+    for axis in (0..3).filter(|d| first[*d].is_some()) {
+        for n in 0..all.len() {
+            let mut other = all[n];
+            other[axis] = other[axis].map(Loads::other);
+            all.push(other);
+        }
+    }
+    all
+}
 
 /// The entry for a load, where there is one for each or a single one for all
 pub(crate) fn of_load<T>(entries: &[T], load: usize) -> &T {
@@ -74,6 +94,21 @@ impl Turn {
         let mut turn = Self::diagonal([a, b], false);
         turn.flip[a] = true;
         turn
+    }
+
+    /// Across the planes normal to these axes
+    fn mirrors(flip: [bool; 3]) -> Self {
+        Self { flip, ..Self::SAME }
+    }
+
+    /// What one that [keeps the axes](Turn::keeps_axes) makes of a movement of this kind
+    pub(crate) fn under(self, kind: &Mirrored) -> Loads {
+        let reverses = |d: &usize| self.flip[*d] && kind[*d] == Some(Loads::Reversed);
+        if (0..3).filter(reverses).count() % 2 == 1 {
+            Loads::Reversed
+        } else {
+            Loads::Kept
+        }
     }
 
     fn then(self, next: Self) -> Self {
@@ -375,8 +410,9 @@ impl Symmetry {
         problem: &mut Problem,
     ) -> Result<Grid, JobError> {
         self.join_zones(grid, &mut problem.zones)?;
-        if problem.swinging.is_some() && self.is_halved() {
-            return Err(needs_whole());
+        let carried = problem.swinging.iter_mut().flat_map(|swinging| &mut swinging.carried);
+        for (node, _) in carried.flat_map(|one| &mut one.shares) {
+            *node = self.computed_node(grid.cells, *node as usize).0 as u32;
         }
         let mut half = *grid;
         for axis in (0..3).filter(|d| self.halved[*d]) {
@@ -422,11 +458,12 @@ impl Symmetry {
     pub fn computed_cell(&self, cells: [usize; 3], cell: usize) -> (usize, [bool; 3]) {
         fold(cells, self.computed(cells), cell)
     }
-}
 
-/// A symmetric part also swings in ways that are not.
-pub(crate) fn needs_whole() -> JobError {
-    JobError::BadInput("all of a part has to be computed for its natural frequencies, not only a share".into())
+    /// The computed node that stands for this one of the whole grid, and what lays it there
+    pub(crate) fn image_of(&self, cells: [usize; 3], node: u32) -> (u32, Turn) {
+        let (own, beyond) = self.computed_node(cells, node as usize);
+        (own as u32, Turn::mirrors(beyond))
+    }
 }
 
 /// Cells or nodes beyond the `computed` ones among `count` along x, y and z are mirrored back.

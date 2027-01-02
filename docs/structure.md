@@ -186,7 +186,7 @@ The computations.
 | `fronts.rs` | `Fronts`: the direct solver for nodes in a plane. |
 | `banded.rs` | `Banded`: the direct solver for the coarsest level. |
 | `accelerator.rs` | `Accelerator`: what a graphics card takes over. |
-| `eigen.rs` | `Search`: the largest values of a part and their movements, after Davidson; `eigen` of a small symmetric matrix; `smooth_movements` to begin with. |
+| `eigen.rs` | `Search`: the largest values of a part and their movements, after Davidson, over all kinds of movements of a symmetric share; `eigen` of a small symmetric matrix; `smooth_of_all_kinds`: movements to begin with. |
 | `masses.rs` | `Masses` of the material and of a `Component`, which moves with its faces without stiffening them. |
 | `faces.rs` | Springs over faces and contacts. |
 | `stress.rs` | `Fit`: von Mises stress at the nodes. |
@@ -288,7 +288,7 @@ Parts, their files and conditions.
 | `place/bolt.rs` | `holes` for bolts, and where head and nut push. |
 | `place/bolts.rs` | `bolts`: the springs of heads and walls, and the pockets of heads inside of their holes. |
 | `place/acts.rs` | `Acts`, `Effect`: what each condition does to the finished part. |
-| `place/symmetry.rs` | `symmetries`: which ones a part and its loads have, all alike or each load by itself; `turns`; `mirrored_loads`; `half_alone` for one half. |
+| `place/symmetry.rs` | `symmetries`: which ones a part and its loads have, all alike or each load by itself; `masses_fall_onto_themselves`; `turns`; `mirrored_loads`; `half_alone` for one half. |
 | `place/thin.rs` | `thin`: walls with fewer than three cells. |
 | `place/groups.rs` | `Groups`: which cells hang together. |
 | `place/cubes.rs` | `cubes`: the cells of a part as a mesh. |

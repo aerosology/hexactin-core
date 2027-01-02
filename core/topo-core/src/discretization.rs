@@ -43,12 +43,12 @@ impl Grid {
 
     /// Of each node
     pub fn places(&self) -> Result<Vec<[f64; 3]>, JobError> {
-        let count = self.cells.map(|c| c + 1);
-        let of = |node| {
-            let at = place(count, node);
-            std::array::from_fn(|d| self.origin[d] + at[d] as f64 * self.size[d])
-        };
-        try_collect((0..self.node_count()).map(of))
+        try_collect((0..self.node_count()).map(|node| self.place_of(node)))
+    }
+
+    pub fn place_of(&self, node: usize) -> [f64; 3] {
+        let at = place(self.cells.map(|c| c + 1), node);
+        std::array::from_fn(|d| self.origin[d] + at[d] as f64 * self.size[d])
     }
 }
 

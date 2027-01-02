@@ -4,7 +4,7 @@ use super::sorted::{NONE, used};
 use crate::discretization::Mesh;
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::problem::{Contact, FaceSpring, Problem, Zone};
-use crate::symmetry::{Image, Images, Loads, Turn, needs_whole, of_load};
+use crate::symmetry::{Image, Images, Loads, Mirrored, Turn, of_load};
 
 /// Two nodes closer than this share of the diagonal are the same: files may have been written with few digits.
 const SAME: f64 = 1e-4;
@@ -367,14 +367,46 @@ impl Folded {
         let mut all: Vec<Vec<Images>> = self.images.iter().map(under).collect::<Result<_, _>>()?;
         if turning && self.copies > 1 {
             for axis in 0..3 {
-                let along = |image: &Image| Image {
-                    loads: Some(Loads::along(axis, image.turn)),
-                    ..*image
-                };
-                all.push(under(&self.images[0].iter().map(along).collect())?);
+                all.push(self.planes_as(|turn| Loads::along(axis, turn))?);
             }
         }
         Ok(all)
+    }
+
+    /// The nodes on the planes for something else of which each image is kept or reversed like this
+    fn planes_as(&self, loads: impl Fn(Turn) -> Loads) -> Result<Vec<Images>, JobError> {
+        let of = |plane: &OnPlane| Images {
+            node: plane.node,
+            all: plane
+                .images
+                .iter()
+                .map(|i| {
+                    let turn = self.turn(*i);
+                    Image {
+                        turn,
+                        loads: Some(loads(turn)),
+                    }
+                })
+                .collect(),
+        };
+        try_collect(self.planes.iter().map(of))
+    }
+
+    /// As [`Folded::planes`], for a movement of this kind
+    pub(crate) fn planes_of_kind(&self, kind: &Mirrored) -> Result<Vec<Images>, JobError> {
+        self.planes_as(|turn| turn.under(kind))
+    }
+
+    /// Along the axes normal to its planes, what becomes of the first load
+    pub(crate) fn mirrored(&self) -> Mirrored {
+        let of = |axis| self.images[0].iter().find(|image| image.turn == Turn::mirror(axis));
+        [0, 1, 2].map(|axis| of(axis)?.loads)
+    }
+
+    /// The computed node that stands for this one of the whole, and what lays it there
+    pub(crate) fn image_of(&self, node: u32) -> (u32, Turn) {
+        let (own, image) = self.nodes[node as usize];
+        (own, self.turn(image))
     }
 
     /// What it makes of a place or of values that do not depend on a load
@@ -448,16 +480,16 @@ impl Folded {
 
     /// Of the whole to that of the computed share. What the shares have in common only nearly becomes their mean.
     pub(crate) fn reduce(&self, problem: &mut Problem) -> Result<(), JobError> {
-        if !problem.turning.is_empty() && !self.images[0].iter().all(|image| image.turn.keeps_axes()) {
+        // Across two planes that are not at right angles a movement need not be kept or reversed.
+        let needs_axes = !problem.turning.is_empty() || problem.swinging.is_some();
+        if needs_axes && !self.images[0].iter().all(|image| image.turn.keeps_axes()) {
             return Err(JobError::BadInput(
-                "with forces of uncertain direction only planes normal to an axis divide a mesh".into(),
+                "with forces of uncertain direction or a natural frequency only planes normal to an axis divide a mesh"
+                    .into(),
             ));
         }
         problem.zones = self.joined(&problem.zones)?;
         if let Some(swinging) = &mut problem.swinging {
-            if self.copies > 1 {
-                return Err(needs_whole());
-            }
             let all = swinging.carried.iter_mut().flat_map(|one| &mut one.shares);
             all.for_each(|(node, _)| *node = self.computed_node(*node));
         }
