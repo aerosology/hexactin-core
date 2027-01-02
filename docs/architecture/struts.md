@@ -105,7 +105,7 @@ s(\mathbf p) = -r \ln \sum_i \exp \left( -\frac{s_i(\mathbf p)}{r} \right),
 which rounds the transitions at the joints. Zones and plates enter with one common distance, that of the nearest. The radius $`r`$ is proportional to the
 smallest diameter $`d_{\min}`$.
 
-Between two struts at an acute angle this minimum alone would leave a sharp throat: at 24° its radius is only $`0.04\, d_{\min}`$. In a bracket the
+Between two struts at an acute angle, or between a strut and a zone, this minimum alone would leave a sharp throat: at 24° its radius is only $`0.04\, d_{\min}`$. In a bracket the
 stress there exceeded 900 N/mm², with a limit of 587 N/mm². The cells of the recalculation are too large to show this. From version 1.15.0 on the
 throat is therefore filled up to a radius of $`0.5\, d_{\min}`$. This applies fully to angles below 55° and fades out up to 75°. Half this radius would
 not be sufficient: the stress stays as high as without it.

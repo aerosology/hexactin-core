@@ -14,7 +14,7 @@ const SPANS: [[usize; 2]; 7] = [[3, 4], [4, 6], [6, 8], [8, 12], [12, 18], [18, 
 const OFF: f64 = 0.002;
 const TILT: f64 = 0.0175;
 /// The same for the finest faces: where a joint goes around the edge of a zone, its curvature changes suddenly.
-const AT_EDGE: [f64; 2] = [0.005, 0.17];
+const AT_EDGE: [f64; 2] = [0.01, 0.17];
 /// How much finer the faces are at a border than in the middle
 const FINER: f64 = 3.0;
 /// At so many places in each direction, less one
