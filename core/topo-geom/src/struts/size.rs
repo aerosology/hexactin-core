@@ -4,6 +4,7 @@
 use super::dense::dot;
 use super::frame::{Case, Frame, Layout, Limits, Values};
 use super::linear::minimize;
+use super::tangled::price;
 use crate::vector::{Vec3, length, sub};
 use std::cmp::Ordering;
 use topo_core::job::Context;
@@ -46,7 +47,7 @@ pub struct Sized {
     pub layout: Layout,
     /// Allowed stress of each bar, relative to [`Settings::stress`]
     pub shares: Vec<f64>,
-    /// Volume and price of what is broken, in [`Settings::volume`]
+    /// Volume and price of what is broken or too close to each other, in [`Settings::volume`]
     pub merit: f64,
     /// By how much the worst limit is broken
     pub broken: f64,
@@ -268,14 +269,15 @@ pub fn size(
         }
     }
     let (joints, diameters) = unpack(&x);
+    let layout = Layout {
+        joints,
+        diameters,
+        ..layout.clone()
+    };
     Some(Sized {
-        layout: Layout {
-            joints,
-            diameters,
-            ..layout.clone()
-        },
         shares: shares.to_vec(),
-        merit: merit(&now, settings),
+        merit: merit(&now, settings) + price(case, &layout, settings.least),
+        layout,
         broken: now.limits.iter().fold(0.0, |a, g| a.max(-g)),
         volume: now.volume,
         buckling: now.buckling,

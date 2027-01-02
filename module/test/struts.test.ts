@@ -13,6 +13,7 @@ import { bottom, box, conditions, onFaces, pointsOf, stl, top } from './support/
 import { startEngine } from './support/start-engine';
 
 vi.setConfig({ testTimeout: 180_000, hookTimeout: 300_000 }); // builds the command line if it is not there yet
+vi.mock('occt-wasm/dist/occt-wasm.wasm?url', () => ({ default: `${process.cwd()}/../node_modules/occt-wasm/dist/occt-wasm.wasm` }));
 vi.mock('manifold-3d/manifold.wasm?url', () => ({ default: `${process.cwd()}/../node_modules/manifold-3d/manifold.wasm` }));
 
 const CORE = fileURLToPath(new URL('../../core', import.meta.url));
@@ -80,6 +81,13 @@ it('makes the same part of struts as the command line, and saves it', async () =
   const { surface, grid, density, level, held, loaded } = spec;
   const saved = await run({ kind: 'save-result', format: 'stl', surface, grid, density, level, deviation: 0.025 * Math.min(...made.struts.diameters), held, loaded, moved: [], around: made.around });
   expect(pointsOf(saved.bytes) === pointsOf(readFileSync(rebuilt))).toBe(true);
+  if (!made.shape) throw new Error('the zones are boxes and flat faces');
+  const step = await run({
+    kind: 'save-result', format: 'step', surface, grid, density, level, deviation: Math.min(...made.struts.diameters) / 30, held, loaded, moved: [],
+    around: made.around, struts: made.struts, shape: made.shape,
+  });
+  expect(step).toMatchObject({ smooth: true, bodies: 1, joined: true });
+  expect(new TextDecoder().decode(step.bytes).match(/CYLINDRICAL_SURFACE/g)?.length).toBeGreaterThanOrEqual(made.struts.diameters.length);
 });
 
 it('takes the struts of the page instead of those of the result', async () => {

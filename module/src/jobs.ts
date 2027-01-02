@@ -13,7 +13,8 @@ import { upToPockets } from './pockets';
 import { actTogether, add, badInput, counts, onGrid, onMasses, onMesh, onPart, whole, withoutWeight } from './problem';
 import { createRecalculation } from './result-recalculate';
 import { createSaving } from './result-save';
-import { createStrutDesign, createStrutReading, facesOfStruts } from './struts';
+import { smoothFacesOf } from './smooth';
+import { createStrutDesign, createStrutReading, facesOfStruts, smoothStruts } from './struts';
 import { isStep, loadKernel, readStep } from './step-file';
 import { goOn, lastIteration, showKept, stateOf } from './run-state';
 import type { Graphics } from './graphics';
@@ -628,7 +629,10 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
       case 'find-symmetry':
         return findSymmetry(id, spec);
       case 'save-result':
-        return createSaving(spec, () => surfaceAround(id, spec), (around, struts) => facesOfStruts(api, id, around, struts, spec.deviation));
+        return createSaving(
+          spec, () => surfaceAround(id, spec), (around, struts) => facesOfStruts(api, id, around, struts, spec.deviation), (shape) => smoothStruts(api, id, shape),
+          (cut, deviation) => smoothFacesOf(api, id, cut, spec.surface, spec.pockets ?? [], Math.max(...spec.grid.size), deviation),
+        );
       case 'save-mesh':
         return saveMesh(id, spec);
       case 'recalculate':

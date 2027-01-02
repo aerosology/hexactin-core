@@ -1,11 +1,10 @@
 //! Moves the surface of a result until the strictest limit just holds.
 
 use crate::arrays::{Float32Array, float32};
-use crate::part::{IsoSurface, PartProblem, surface};
+use crate::part::{IsoSurface, PartProblem, bodies, surface};
 use crate::recalculate::RecalculatedResult;
 use crate::{Failure, bad, context};
 use topo_core::job::try_vec;
-use topo_geom::place::Body;
 use topo_geom::shift::{Adjustment, Limit, Limits, Shape, Tried};
 use wasm_bindgen::prelude::*;
 
@@ -83,16 +82,7 @@ impl SurfaceAdjustment {
         frequency: Option<f64>,
     ) -> Result<Self, Failure> {
         let part = problem.take()?;
-        let (pockets, rest) = pockets.as_chunks::<7>();
-        if !rest.is_empty() {
-            return Err(bad("each pocket needs two places and a radius"));
-        }
-        let pockets = pockets.iter().map(|[a, b, c, d, e, f, radius]| Body::Cylinder {
-            from: [*a, *b, *c],
-            to: [*d, *e, *f],
-            radius: *radius,
-        });
-        let pockets: Vec<Body> = pockets.collect();
+        let pockets = bodies(pockets)?;
         let shape = Shape {
             surface: &surface(points, triangles)?,
             part: &part.surface,

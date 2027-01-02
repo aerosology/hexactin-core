@@ -26,6 +26,7 @@ still right is for whoever changes the file and for the review.
 | stress and what a support holds | `Optimization::solid` in `core/topo-core/src/opt.rs`, `core/topo-core/src/stress.rs`; `core/topo-geom/src/place/acts.rs`; for the command line `core/topo-cli/src/evaluate.rs` |
 | cutting a result with the part | `module/src/result-mesh.ts`, `module/src/result-tidy.ts`, `module/src/pockets.ts`, and the same in Rust: `core/topo-cli/src/cut.rs`, `core/topo-cli/src/tidy.rs`, `core/topo-cli/src/pockets.rs` |
 | reading a file | `Format` and `recognize` in `core/topo-geom/src/lib.rs`; the readers `core/topo-geom/src/stl.rs` and `core/topo-geom/src/mesh/`; STEP: `module/src/step-file.ts` |
+| curved faces of a result for STEP | `core/topo-geom/src/smooth/mod.rs` and the files beside it; their way in: `smooth` in `interface/protocol.ts`, `module/src/smooth.ts`, `core/topo-wasm/src/smooth.rs` |
 | finding or mending faces | `core/topo-geom/src/surface.rs`; `core/topo-geom/src/repair.rs` |
 | meshes that follow the surface | `core/topo-geom/src/fitted/mod.rs` |
 | saving a result or a mesh | `module/src/result-save.ts`; `core/topo-geom/src/mesh/write.rs` |
@@ -75,10 +76,12 @@ The core for the browser.
 | `result-recalculate.ts` | `createRecalculation`: the job that recalculates a result. |
 | `adjust.ts` | `createSurfaceAdjustment`: the job that moves the surface of a result until its limits just hold. |
 | `check.ts` | `createPartCheck`: the job that calculates a finished part. |
+| `smooth.ts` | `smoothFacesOf`: the curved faces of a result from the core; `uncutSmooth`: a body of them for the cut with the part. |
 | `struts.ts` | `createStrutReading`, `createStrutDesign`: the jobs that read struts off a result and make a part of them. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
 | `step-save.ts` | `solidOf` and `cutWithPart`: a result as a body for STEP, and its cut with the original part. |
-| `step-brep.ts` | `brepOf`: triangles and true cylinders in OpenCascade's own text format. |
+| `strut-shape.ts` | `readShape` and `uncutShape`: a part of struts with smooth faces and its zones for STEP. |
+| `step-brep.ts` | `brepOf`: triangles and true cylinders in OpenCascade's own text format; `brepOfSmooth`: bodies of B-spline faces and cylinders between them. |
 | `round-holes.ts` | `withoutRoundHoles`: finds and fills the round holes of a part of triangles, which then become true cylinders in STEP. |
 | `effects.ts` | `effectsOf` unpacks what each condition does. |
 | `issue.ts` | `issue`: an error with its code. |
@@ -214,6 +217,11 @@ Parts, their files and conditions.
 | `shift/thickness.rs` | `inwards`: how far each place may move inwards. |
 | `shift/search.rs` | `Limits`; `Adjustment`: the next shift from what the last ones gave; `check` for what is refused. |
 | `shift/tests.rs` | Tests of the moved surface. |
+| `smooth/mod.rs` | `smooth`: the surface of a result as curved faces, the `Skin`, each a bicubic patch. |
+| `smooth/beyond.rs` | The surface of a result going on beyond the sides of the part: `surface`; `shells`. |
+| `smooth/quads.rs` | `layout`: quadrilaterals all over a closed surface. |
+| `smooth/regions.rs` | `regions`: the part of the surface around each grid point of a layout; `cut`: regions cut in two until the layout is closed. |
+| `smooth/patches.rs` | `Rules`: patches from a mesh of control points; `fitted`: the control points for a surface. |
 | `struts/mod.rs` | The modules. |
 | `struts/read.rs` | `read`: struts off a result, with their `Quality`. |
 | `struts/thin.rs` | `thin`: from a solid of cubes to the lines through its middle. |
@@ -230,10 +238,25 @@ Parts, their files and conditions.
 | `struts/linear.rs` | Linear programs whose limits may be broken at a price. |
 | `struts/size.rs` | The lightest joints and diameters for given struts. |
 | `struts/search.rs` | The search for other struts. |
+| `struts/tangled.rs` | `price` of struts that overlap, `joined` gives two of them a joint in common. |
+| `struts/shape.rs` | `Shape`: the formula of the struts and the joints between them; `images` across the planes of symmetry. |
 | `struts/solid.rs` | `solid`: the struts as a smooth surface. |
+| `struts/form.rs` | `Form`: what a part of struts is made of, as numbers that a page keeps. |
+| `struts/exact.rs` | `Exact`: zones with exact faces, and their distances. |
+| `struts/smooth.rs` | `smooth`: a part of struts from cylinders, curved faces at the joints and exact zones, for STEP. |
+| `struts/divide.rs` | Where a strut is nothing but a cylinder, and what it meets in between. |
+| `struts/joints.rs` | `Joints`: which struts meet in a joint, and which joints are images of each other. |
+| `struts/joint.rs` | `Joint`: its division into faces. |
+| `struts/borders.rs` | The borders between the struts of a joint, and where it meets a zone. |
+| `struts/shares.rs` | The directions that belong to each strut of a joint. |
+| `struts/near.rs` | `Near`: the formula close to one place; `leaves`: where a ray leaves the solid. |
+| `struts/fit.rs` | The poles of the faces of a joint, as many as they need. |
+| `struts/spline.rs` | `Spline`: curves of degree 5 through given points. |
+| `struts/flat.rs` | Directions in a plane. |
 | `struts/bars.rs` | `with_bars`: the smooth surface with true cylinders along the struts and few triangles between them, for STEP. |
 | `struts/design.rs` | `Design`, the job from struts to a part; `learn`: thicker where the recalculation finds too high a stress. |
 | `surface.rs` | `examine` a surface; `Links` between its triangles, from which the faces come. |
+| `chords.rs` | `part`: gives a chord that OpenCascade has in two faces at once a point of its own in one of them. |
 | `repair.rs` | `repair` a surface. |
 | `weld.rs` | `Welder`: loose triangles to shared points. |
 | `iso.rs` | `iso_surface` around the density. |
@@ -305,6 +328,7 @@ What the module calls.
 | `recalculate.rs` | `RecalculationJob`. |
 | `struts.rs` | `ReadStruts`, `StrutLayout`, `DesignJob`, `StrutFaces`. |
 | `adjust.rs` | `SurfaceAdjustment`. |
+| `smooth.rs` | `SmoothFaces`. |
 | `graphics.rs` | `Graphics`: the card as an `Accelerator`. |
 | `arrays.rs` | Copies of arrays for JavaScript. |
 | `memory.rs` | The allocator: lets the memory grow in large steps. |

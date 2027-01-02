@@ -75,7 +75,7 @@ In parentheses: quadratic tetrahedra with 0.5 mm edges at the sharp edge. Stress
 | Format | Content |
 |---|---|
 | STL | Triangulated surface |
-| STEP | Solid for CAD systems. If the original part was a STEP file, its remaining faces keep their exact geometry; otherwise all faces are plane facets. A [part made of struts](struts.md#step-file) has true cylinders. |
+| STEP | Solid for CAD systems. If the original part was a STEP file, its remaining faces keep their exact geometry; otherwise all faces are plane facets. A [part made of struts](struts.md#step-file) has true cylinders, and on request a result has [curved faces](smooth.md). |
 | Gmsh 2.2, VTK | Mesh; in VTK with densities, stress and displacements where available |
 
 For STL and STEP the isosurface is intersected with the original part, so faces such as bores keep their shape, and bodies that connect no load
