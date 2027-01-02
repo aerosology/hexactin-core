@@ -381,18 +381,23 @@ fn no_kind_is_left_out_that_seems_to_be_smaller_at_first() {
         let mut random = || 0.5 * (random() + 1.0);
         let masses: Vec<f64> = (0..40).map(|_| random().powi(12)).collect();
         let last: Vec<f64> = (0..4).map(|_| 1.0 + 0.1 * random()).collect();
-        let largest = |last: Vec<f64>| {
-            let mut row = Row {
-                masses: masses.clone(),
-                last,
-                springs: [1.0, 1.01, 1.02],
-                excess: None,
-                solves: 0,
-            };
-            found(&mut row, 1, 0.0, vec![])[0].value
+        let row = |last: Vec<f64>| Row {
+            masses: masses.clone(),
+            last,
+            springs: [1.0, 1.01, 1.02],
+            excess: None,
+            solves: 0,
         };
+        let largest = |last: Vec<f64>| found(&mut row(last), 1, 0.0, vec![])[0].value;
         let each = last.iter().map(|one| largest(vec![*one])).fold(0.0, f64::max);
         let all = largest(last.clone());
         assert!((all / each - 1.0).abs() < EXACT, "{n}: {all} {each}");
+        let mut row = row(last);
+        let others = smooth_of_all_kinds(&row.places(), 4).unwrap();
+        let all = with(|cx| {
+            let search = Search::new(cx, &row, (4, 0.0), vec![], &others).unwrap();
+            end(cx, &mut row, &mut search.rough(0.03, |share| share.powi(8))).unwrap()
+        });
+        assert!((all[0].value / each - 1.0).abs() < 0.01, "{n}: {} {each}", all[0].value);
     }
 }

@@ -67,13 +67,13 @@ flowchart LR
 
 The shapes are found with the [method for finished parts](eigenvalues.md#solution-method), but for the partly dense design. The search starts from the
 shapes of the previous design together with displacements without any symmetry, because a shape of another symmetry would never be found from the
-former alone. These are added in every third iteration only. A shape needs to be the less accurate, the less its $`\mu_i`$ counts in the power mean:
-one with $`\mu_i = 0.7\,\mu_1`$ may be off about four times as far as the lowest. In each round the search solves only for those shapes that are still
-too inaccurate, on average for 13 forces in all per iteration, and for half as many more if the residual has to be below $`10^{-5}`$ instead of
-$`10^{-3}`$. The accuracy has no effect on the quality of the parts: over 12 runs each, with masses that differ by 1 %, the mean frequency was the
-same within its scatter of 0.3 %. The next design is determined by the [method of moving asymptotes](load-cases.md#approximation), because additional
-material can lower a frequency. At the end the run determines the lowest frequency of the solid part. Unless stress or displacement are limited as
-well, the compliance of an iteration has no influence on the part. It is then solved less accurately and may be off by a few hundredths of a percent.
+former alone. These are added in every third iteration only; in the others a kind of shape without a former one is not looked at. A shape needs to be
+the less accurate, the less its $`\mu_i`$ counts in the power mean: one with $`\mu_i = 0.7\,\mu_1`$ may be off about four times as far as the lowest.
+In each round the search solves only for those shapes that are still too inaccurate, on average for 16 forces in all per iteration. The residual of
+the lowest shape has to be below $`10^{-4}`$. With $`10^{-3}`$ a fifth fewer forces would do, but the derivatives would be off by up to 0.03 %. The
+next design is determined by the [method of moving asymptotes](load-cases.md#approximation), because additional material can lower a frequency. At the
+end the run determines the lowest frequency of the solid part. Unless stress or displacement are limited as well, the compliance of an iteration has
+no influence on the part. It is then solved less accurately and may be off by a few hundredths of a percent.
 
 **Symmetry.** With mirror planes normal to an axis only one [share](symmetry.md) of the part is computed: a half, a quarter or an eighth. A symmetric
 part also has antisymmetric shapes, and the lowest is often one of them. Each shape can however be divided into movements that every plane either
@@ -81,7 +81,7 @@ keeps or reverses, and neither $`\mathbf K`$ nor $`\mathbf M`$ joins two of thes
 supported in each of these ways in turn, and a single search looks for the four lowest frequencies among all kinds together. When displacements
 without symmetry are added, it ends only when the slowest shapes of every kind are either accurate or clearly faster than those found, as in the
 [analysis of a finished part](eigenvalues.md#solution-method). On a half the search solves for about as many forces as on the whole part, and on a
-quarter for a quarter more, each of them on the share alone. The forces of a round are sorted by kind, because on a grid every change costs a setup of
+quarter for a tenth more, each of them on the share alone. The forces of a round are sorted by kind, because on a grid every change costs a setup of
 the multigrid levels. Device masses act on the faces of the whole part: the movement of the share is continued beyond the planes, and the forces are
 returned to the share.
 
@@ -121,7 +121,7 @@ returns the lightest design that meets the limit in place of the last one.
 | Derivative for a cantilever with a device, on a grid, with cut cells and on a mesh | Differences | Deviation up to 0.005 % |
 | Arm with a device beside its end, 30 % of the material: meters instead of millimeters | 207.6 Hz | 207.6 Hz |
 | The same with cells of 1.67 mm instead of 2.5 mm | 207.6 Hz | 209.0 Hz |
-| A half and a quarter of the arm, with one device and with two, also with loads, a contact and on a mesh | The whole part | Deviation of the frequency up to 0.003 % in the first four iterations. Later the two designs drift apart, by up to 0.02 % within 24 and 5 % within 60 iterations, because many designs are nearly equally good. Over 12 pairs of runs, with devices that differ by 1 %, the mean frequency is the same within 0.2 % |
+| A half and a quarter of the arm, with one device and with two, also with loads, a contact and on a mesh | The whole part | Deviation of the frequency up to 0.003 % in the first four iterations. Later the two designs drift apart, because many designs are nearly equally good. Each increase of $`\beta`$ enlarges the difference to up to 13 % for a few iterations. After 90 iterations it is at most 1 % in 12 pairs of runs, in either direction |
 | Least frequency of 150 Hz for this arm, 130 iterations | 150 Hz | 151.2 Hz with 18.2 % of the material |
 | The same in meters, and with cells of 1.67 mm | 18.2 % | 18.2 % and 18.9 % |
 | Least frequency of 250 Hz | 250 Hz | 252.6 Hz with 40.1 % |
