@@ -1,5 +1,6 @@
 //! Own parts: the faces of a file, and a job file computed to an STL file. `docs/command-line.md` describes both.
 
+use crate::adjust::Adjust;
 use crate::job_file::{self, AimEntry, BodyEntry, Entry, ParametersEntry, PerEntry, ZoneEntry};
 use crate::struts::StrutsEntry;
 use crate::threads::Look;
@@ -224,6 +225,7 @@ pub struct Outcome {
     /// As from `Optimization::show_kept`
     pub kept: Option<Iteration>,
     pub struts: Option<StrutsEntry>,
+    pub adjustment: Option<Adjust>,
 }
 
 /// What was computed, for an evaluation.
@@ -255,17 +257,27 @@ impl Outcome {
     }
 }
 
-/// `for_struts`: the job has to say what struts of its result must keep. With a `look` the pool ends up with the number of threads that computes
+/// What is made of the result, for which the job has to say what it must keep
+#[derive(Clone, Copy, Default)]
+pub struct Then {
+    pub struts: bool,
+    pub adjust: bool,
+}
+
+/// With a `look` the pool ends up with the number of threads that computes
 /// fastest.
 pub fn optimize(
     path: &Path,
-    for_struts: bool,
+    then: Then,
     cx: &Context<'_>,
     mut look: Option<Look>,
     mut each: impl FnMut(&Iteration),
 ) -> Result<Outcome> {
     let file = job_file::read(path)?;
-    if for_struts && file.struts.is_none() {
+    if then.adjust && file.adjust.is_none() {
+        return Err("\"adjust\", the limits that the surface moves to, is missing".into());
+    }
+    if then.struts && file.struts.is_none() {
         return Err("\"struts\", what the struts have to keep, is missing".into());
     }
     let open = |name: &str| read(&path.parent().unwrap_or(Path::new("")).join(name), cx);
@@ -276,6 +288,10 @@ pub fn optimize(
         .into_iter()
         .map(|entry| condition(entry, &of_triangle, &open));
     let conditions = conditions.collect::<Result<Vec<_>>>()?;
+    let adjustment = file.adjust.filter(|_| then.adjust);
+    let on_faces = |entry| condition(entry, &of_triangle, &open);
+    let adjustment = adjustment.map(|entry| entry.read(&conditions, file.parameters.filter_radius, &on_faces));
+    let adjustment = adjustment.transpose()?;
     let turn = |name: &String| {
         let number = SYMMETRIES.iter().position(|s| s == name);
         number
@@ -344,7 +360,7 @@ pub fn optimize(
     let mirror_each = file.cases.is_some();
     let cases = file.cases.into_iter().flatten();
     let (weights, together): (Vec<f64>, Vec<_>) = cases.map(|case| (case.weight, case.forces)).unzip();
-    if let Some(entry) = file.struts.as_ref().filter(|_| for_struts) {
+    if let Some(entry) = file.struts.as_ref().filter(|_| then.struts) {
         entry.check(&conditions, &together)?;
     }
     let part = PartInGrid {
@@ -413,6 +429,7 @@ pub fn optimize(
         run,
         kept,
         struts: file.struts,
+        adjustment,
     })
 }
 
@@ -457,7 +474,7 @@ mod tests {
         job["file"] = fixture("geometry/bracket.stl").to_str().unwrap().into();
         let path = std::env::temp_dir().join(format!("topo-{}-{name}.json", std::process::id()));
         std::fs::write(&path, job.to_string()).unwrap();
-        let result = with(2, |cx| optimize(&path, false, cx, None, |_| ()));
+        let result = with(2, |cx| optimize(&path, Then::default(), cx, None, |_| ()));
         std::fs::remove_file(&path).unwrap();
         result.err().map_or(String::new(), |e| e.to_string())
     }
@@ -474,9 +491,13 @@ mod tests {
         let run = |threads| {
             with(threads, |cx| {
                 let mut iterations = vec![];
-                let out = optimize(&fixture("jobs/bracket-symmetric.json"), false, cx, None, |i| {
-                    iterations.push(*i)
-                })
+                let out = optimize(
+                    &fixture("jobs/bracket-symmetric.json"),
+                    Then::default(),
+                    cx,
+                    None,
+                    |i| iterations.push(*i),
+                )
                 .unwrap();
                 (out.checksum(), stl(&out.part.solid(cx).unwrap()), iterations)
             })
@@ -517,7 +538,7 @@ mod tests {
         std::fs::write(&path, job.to_string()).unwrap();
         let mut rows = vec![];
         with(4, |cx| {
-            let out = optimize(&path, false, cx, None, |i| rows.push(*i));
+            let out = optimize(&path, Then::default(), cx, None, |i| rows.push(*i));
             std::fs::remove_file(&path).unwrap();
             let Outcome {
                 part, mut run, kept, ..

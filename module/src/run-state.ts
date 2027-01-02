@@ -22,7 +22,7 @@ export function stateOf(job: OptimizationJob): DesignState {
   return { design: job.design(), iterations: job.iterations(), beta: job.beta(), contact: job.contact(), asymptotes: job.asymptotes(), finished: finishedOf(job), ...(kept && { kept }) };
 }
 
-/** As versions before 1.10.0 know it, where one load acts. */
+/** As versions before 1.11.0 know it, where one load acts. */
 function finishedOf(job: OptimizationJob): number | number[] {
   const [first = 1, ...others] = job.finished();
   return others.length ? [first, ...others] : first;

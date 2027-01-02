@@ -1,4 +1,4 @@
-/** Runs for several load cases that were saved by version 1.6.1 or before, with `maxStress` by 1.9.0 or before. These had an optimizer of its own for them. */
+/** Runs for several load cases that were saved by version 1.6.1 or before, with `maxStress` by 1.10.0 or before. These had an optimizer of its own for them. */
 import type { DesignState } from '../../../interface/protocol';
 
 /** The core multiplies densities, so an empty cell would stay empty. It has none itself. */

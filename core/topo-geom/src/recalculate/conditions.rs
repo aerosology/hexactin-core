@@ -39,6 +39,14 @@ pub(super) fn is_force(condition: &FaceCondition) -> bool {
     }
 }
 
+pub(super) fn is_bolt(condition: &FaceCondition) -> bool {
+    match condition {
+        FaceCondition::Bolt { .. } => true,
+        FaceCondition::Within { condition, .. } => is_bolt(condition),
+        _ => false,
+    }
+}
+
 /// Whether the spot of a condition has anything of its faces. A result may leave out a support.
 pub(super) fn reaches(surface: &Surface, condition: &FaceCondition) -> bool {
     let FaceCondition::Within { spot, condition } = condition else {

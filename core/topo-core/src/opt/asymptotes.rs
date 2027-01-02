@@ -46,7 +46,7 @@ pub const fn kept_if_fitted(goals: usize) -> usize {
     KEPT_ARRAYS + goals
 }
 
-/// Whether what an update has `kept` has a design between its asymptotes. The optimizer that versions up to 1.9.0 had for a limited stress with
+/// Whether what an update has `kept` has a design between its asymptotes. The optimizer that versions up to 1.10.0 had for a limited stress with
 /// load cases kept as many numbers of another meaning.
 pub fn enclose(kept: &[f64], cells: usize) -> bool {
     let array = |n: usize| &kept[n * cells..(n + 1) * cells];

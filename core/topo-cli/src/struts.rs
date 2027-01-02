@@ -145,7 +145,7 @@ pub fn rebuild(part: &Computed, entry: &StrutsEntry, cx: &Context<'_>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use crate::part::optimize;
+    use crate::part::{Then, optimize};
     use std::path::Path;
     use topo_core::job::{CancelWord, Context};
     use topo_core::pool::NativePool;
@@ -167,7 +167,16 @@ mod tests {
             change(&mut job);
             let path = std::env::temp_dir().join(format!("struts-{}.json", std::process::id()));
             std::fs::write(&path, job.to_string()).unwrap();
-            let refused = optimize(&path, true, &cx, None, |_| panic!("the run has begun"));
+            let refused = optimize(
+                &path,
+                Then {
+                    struts: true,
+                    ..Then::default()
+                },
+                &cx,
+                None,
+                |_| panic!("the run has begun"),
+            );
             std::fs::remove_file(&path).unwrap();
             refused.err().unwrap().to_string()
         };

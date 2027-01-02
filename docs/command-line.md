@@ -47,7 +47,8 @@ faces are only valid for this angle.
 ## Running an optimization
 
 ```
-hexactine optimize <job.json> <result.stl> [--evaluate <values.vtu>] [--recalculate <values.vtu>] [--struts <struts.stl>] [--threads N]
+hexactine optimize <job.json> <result.stl> [--evaluate <values.vtu>] [--recalculate <values.vtu>] [--struts <struts.stl>]
+                                 [--adjust <adjusted.stl>] [--threads N]
 ```
 
 Prints one line per iteration and writes the surface of the result as a binary STL file. The surface encloses the region with a density above 0.5.
@@ -57,6 +58,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 | `--evaluate` | Writes stress and displacement of the result on the cells of the run, see [Stress and displacement](#stress-and-displacement) |
 | `--recalculate` | Calculates the result again on a body-fitted mesh and writes its stress and displacement |
 | `--struts` | Rebuilds the result from round struts and writes the part, see [A part made of struts](#a-part-made-of-struts). Requires version 1.9.0. |
+| `--adjust` | Moves the surface of the result until the limits just hold and writes the part, see [A surface moved to the limits](#a-surface-moved-to-the-limits). Requires version 1.10.0. |
 | `--threads` | Number of threads. Without it the fastest number is searched during the first iterations, starting with all logical processors. The result does not depend on it. |
 
 ### Job file
@@ -92,6 +94,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 | `worst` | No | `true`: the worst of the `cases` counts instead of their mean |
 | `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. |
 | `struts` | For `--struts` | What the struts have to keep, see [A part made of struts](#a-part-made-of-struts) |
+| `adjust` | For `--adjust` | The limits for the surface, see [A surface moved to the limits](#a-surface-moved-to-the-limits) |
 
 **Units.** The program does not assume any units. Force, material and stiffness have to be consistent with the length unit of the file. With
 millimeters and newtons, Young's modulus is given in N/mm².
@@ -191,7 +194,7 @@ cases need not behave alike. Only the symmetric share of the part is computed.
 **Results.** `--evaluate` and `--recalculate` write one file for each load case, `values-1.vtu`, `values-2.vtu` and so on for `values.vtu`.
 
 The method is described in [Load cases](architecture/load-cases.md). These entries require version 1.7.0, together with
-`maxStress` version 1.10.0.
+`maxStress` version 1.11.0.
 
 ### Parameters
 
@@ -293,6 +296,37 @@ keeps the permitted stress, it writes the one with the lowest stress and marks t
 the original part. Mechanisms, springs and forces of uncertain direction are refused before the optimization starts.
 
 Method and limits are described in [Rebuilding a result as struts](architecture/struts.md).
+
+### A surface moved to the limits
+
+```bash
+core/target/release/hexactine optimize job.json result.stl --adjust adjusted.stl
+```
+
+Moves the whole surface of the result evenly and recalculates it until the strictest limit just holds: inwards where the limits leave a reserve, outwards
+where one is violated. Supports, loads, zones and the sides of the part stay. The job file states the limits, at least one of the last three:
+
+```json
+"adjust": {
+  "thickness": 1, "maxStress": 120, "maxDisplacement": 0.2, "leastFrequency": 100,
+  "massDensity": 2.7e-9, "masses": [{ "faces": [5], "mass": 1e-3, "at": [0, 25, 30] }]
+}
+```
+
+| Entry | Required | Meaning |
+|---|---|---|
+| `thickness` | No | Least thickness that moving inwards may leave. Default: 0 |
+| `maxStress` | No | Highest permitted von Mises stress, not counted up to the filter radius away from supports and loads |
+| `maxDisplacement` | No | Largest permitted displacement |
+| `leastFrequency` | No | Least permitted value of the lowest natural frequency |
+| `massDensity` | With `leastFrequency` | Mass per volume of the material. With millimeters and newtons it is given in t/mm³, and the frequency in Hz |
+| `masses` | No | Masses that the part carries, for the frequency: `faces` and, as for a [condition](#conditions), `within`, the `mass`, and its center of gravity `at` |
+
+With [load cases](#load-cases) stress and displacement are limited in each of them. The program prints the shift, the strictest limit, and the values
+before and after. The surface moves by at most 1.5 cells; if a limit is still violated or leaves a reserve then, the output says so, and another
+run with more or less material is the better way. Mechanisms and forces of uncertain direction are refused before the optimization starts.
+
+The method is described in [Adjusting the surface](architecture/adjust.md).
 
 ## Creating a body-fitted mesh
 
