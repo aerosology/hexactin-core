@@ -372,3 +372,6 @@ fn excess_rows(gradients: &[[[f64; 3]; 8]; 8], size: [f64; 3], material: Materia
     }
     rows
 }
+
+#[cfg(test)]
+mod tests;

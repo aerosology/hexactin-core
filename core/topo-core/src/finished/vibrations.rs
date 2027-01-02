@@ -104,12 +104,12 @@ impl Vibrations {
             .map(Some)
     }
 
-    fn vibration(&self, cx: &Context<'_>, Found { value, kind, shape }: Found) -> Result<Vibration, JobError> {
+    fn vibration(&mut self, cx: &Context<'_>, Found { value, kind, shape }: Found) -> Result<Vibration, JobError> {
         let Self { part, kinds, mass, .. } = self;
         let forces = part.acts.on(cx.pool, &shape)?;
         let swings = dot(cx.pool, &shape, &forces);
         let whole = part.at.of_all(cx, &shape)?;
-        if !part.job.is_held(cx, &whole, swings / value)? {
+        if !part.job.is_carried(cx, part.first + kind, &whole, swings / value)? {
             return Err(loose());
         }
         // What moves against its image beyond a plane cancels out.
@@ -121,7 +121,7 @@ impl Vibrations {
                 return 0.0;
             }
             let all: f64 = forces.iter().skip(along).step_by(3).sum();
-            all * all / (mass * swings)
+            all * all / (*mass * swings)
         });
         Ok(Vibration {
             frequency: frequency_of(value),

@@ -21,20 +21,19 @@ export function buffersIn(value: unknown): ArrayBuffer[] {
   return [...new Set(found(value))];
 }
 
-/** `moved`: the buffers that go along with a message; all of it when left out. */
-export function createRelay(toPage: (message: FromEngine) => void, toCore: (message: ToEngine, moved?: Transferable[]) => void) {
+export function createRelay(toPage: (message: FromEngine) => void, toCore: (message: ToEngine) => void) {
   let cancelWord: Int32Array | null = null;
   /** The job whose last density the page has not taken yet. */
   let unread: JobId = 0;
 
   return {
-    fromPage(message: ToEngine, moved?: Transferable[]): void {
+    fromPage(message: ToEngine): void {
       if (message.type === 'density-read') {
         if (message.id === unread) unread = 0;
         return;
       }
       if (message.type === 'cancel' && cancelWord) Atomics.store(cancelWord, 0, message.id);
-      toCore(message, moved);
+      toCore(message);
     },
 
     fromCore(message: FromCore): void {
@@ -69,8 +68,8 @@ export const coreWorker = (): Worker => new Worker(new URL('./core-worker.ts', i
 
 /** A relay for the worker of a core. */
 export function connectRelay(core: Worker, toPage: (message: FromEngine) => void): ReturnType<typeof createRelay> {
-  const relay = createRelay(toPage, (message, moved) => {
-    core.postMessage(message, moved ?? buffersIn(message));
+  const relay = createRelay(toPage, (message) => {
+    core.postMessage(message, buffersIn(message));
   });
   core.onmessage = (e: MessageEvent<FromCore>) => {
     relay.fromCore(e.data);

@@ -212,7 +212,8 @@ fn light(rod: Rod) -> Rod {
     Rod {
         parameters: Parameters {
             least_frequency: Some(150.0),
-            max_iterations: rod.parameters.max_iterations.max(60),
+            // Some time after the last step of β: right after it a rod may be far too slow.
+            max_iterations: rod.parameters.max_iterations.max(80),
             ..rod.parameters
         },
         ..rod

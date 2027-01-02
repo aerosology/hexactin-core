@@ -87,3 +87,6 @@ impl<'a> Around<'a> {
         Ok(all)
     }
 }
+
+#[cfg(test)]
+mod tests;

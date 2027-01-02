@@ -161,3 +161,100 @@ fn rods() {
         }
     }
 }
+
+#[test]
+fn soft() {
+    for cell in [1.0, 0.8] {
+        for sym in [true, false] {
+            let size = [40.0, 16.0, 12.0];
+            let surface = open("", &text(&cuboid([0.0; 3], size, 1))).unwrap().surface;
+            let (pool, cancel) = (NativePool::new(4).unwrap(), CancelWord::new());
+            let cx = &Context {
+                pool: &pool,
+                cancel: &cancel,
+                id: 1,
+            };
+            let grid = plan(
+                &surface,
+                cell,
+                &[
+                    topo_core::symmetry::Turn::mirror(1),
+                    topo_core::symmetry::Turn::mirror(2),
+                ],
+                false,
+                cx,
+            )
+            .unwrap()
+            .grid;
+            let end = |at: f64| where_all(&surface, |p| (p[0] - at).abs() < 1e-3);
+            let conditions = vec![
+                FaceCondition::Spring {
+                    triangles: end(0.0),
+                    stiffness: [30_000.0; 3],
+                    per: Per::Total,
+                },
+                FaceCondition::Force {
+                    triangles: end(40.0),
+                    force: [-100.0, 0.0, 0.0],
+                    per: Per::Total,
+                    aim: None,
+                },
+            ];
+            let strut = Strut {
+                section: [20.0, 10.0],
+                cell,
+                turned: [0.0; 2],
+            };
+            let mut part = strut.part(cx);
+            part.surface = surface;
+            part.grid = grid;
+            part.conditions = conditions;
+            part.swinging = Some(topo_geom::place::Swinging {
+                density: 7.85e-9,
+                masses: vec![],
+            });
+            let count = grid.cells.map(|n| n + 1);
+            let mut density: Vec<f64> = (0..grid.node_count())
+                .map(|n| {
+                    let i = [n % count[0], n / count[0] % count[1], n / count[0] / count[1]];
+                    let at: [f64; 3] = std::array::from_fn(|d| grid.origin[d] + i[d] as f64 * grid.size[d]);
+                    let from = ((at[1] - 8.0) / 1.3).hypot(at[2] - 6.0);
+                    if at[0] > 34.0 {
+                        1.0
+                    } else {
+                        (0.5 + (2.7 - from) / cell).clamp(0.0, 1.0)
+                    }
+                })
+                .collect();
+            if !sym {
+                density[0] += 1e-3;
+            }
+            let mut search = FinishedPart {
+                part,
+                load: 0,
+                density,
+                level: 0.5,
+            }
+            .vibrations(None, cx)
+            .unwrap();
+            let mut n = 0;
+            loop {
+                n += 1;
+                match search.step(cx) {
+                    Ok(None) => {}
+                    Ok(Some(found)) => {
+                        eprintln!(
+                            "{cell} {sym} {n} {:?}",
+                            found.iter().map(|one| one.frequency).collect::<Vec<_>>()
+                        );
+                        break;
+                    }
+                    Err(e) => {
+                        eprintln!("{cell} {sym} {n} {e:?}");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}

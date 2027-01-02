@@ -894,6 +894,22 @@ impl Optimization {
         Ok(self.on.void_energy(cx, u)? <= MOST_IN_VOID * energy)
     }
 
+    /// Whether the supports hold the finished part under the load `number` with a movement `u` that is 0 beside it. `energy`: with the void around
+    /// it moving along as it likes, twice
+    pub(crate) fn is_carried(
+        &mut self,
+        cx: &Context<'_>,
+        number: usize,
+        u: &[f64],
+        energy: f64,
+    ) -> Result<bool, JobError> {
+        self.take_up(cx, number)?;
+        let mut force = try_vec(0.0, u.len())?;
+        self.on.multiply(cx, u, &mut force);
+        let by_part = dot(cx.pool, u, &force) - self.on.void_energy(cx, u)?;
+        Ok(energy - by_part <= MOST_IN_VOID * energy)
+    }
+
     /// Checks `force` as well.
     fn stand_ready(&mut self, cx: &Context<'_>, number: usize, force: &[f64]) -> Result<(), JobError> {
         let loads = self.loads();

@@ -137,3 +137,6 @@ impl Masses {
         Ok(forces)
     }
 }
+
+#[cfg(test)]
+mod tests;
