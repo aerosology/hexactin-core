@@ -9,6 +9,7 @@ mod pads;
 mod read;
 mod region;
 mod search;
+mod shape;
 mod size;
 mod solid;
 mod space;
