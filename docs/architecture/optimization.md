@@ -101,13 +101,16 @@ that the volume constraint is satisfied.
 **The method of moving asymptotes** (MMA) [[4]](#references) serves the problems with two constraints described below, the worst of
 several load cases and the minimum compliance with body forces. Each iteration replaces
 objective and constraints by separable convex approximations, whose asymptotes adapt to the history of each variable. The subproblem is solved
-through its two Lagrange multipliers. With body forces and for the worst load case the approximation of the compliance also has the derivatives of the previous design
+through its Lagrange multipliers, one for each constraint. With body forces and for the worst load case the approximation of the compliance also has the derivatives of the previous design
 [[6]](#references), see [the formulas](load-cases.md#approximation). This is left out where it yields no minimum and after an increase of $`\beta`$.
 
 The bounds are $`[0, 1]`$ in general, $`[0.99, 1]`$ in prescribed solid zones and $`[0, 0.01]`$ in prescribed voids. The physical density of nodes
 that lie entirely within such a zone is set to exactly 1 or 0.
 
-The iteration ends when no design variable changes by more than `tolerance`, or at `maxIterations`.
+The iteration ends when no design variable changes by more than `tolerance`, or at `maxIterations`. With a limit on displacement or stress it
+only ends early from $`\beta = 8`$ on, and only if the solid part has just been analyzed and carries its loads; if `betaMax` is smaller, from `betaMax` on
+and without such an analysis. Where a limit on the stress makes the move
+limit smaller, as described below, `tolerance` is reduced in the same ratio.
 
 ## Objectives
 
@@ -115,7 +118,7 @@ The iteration ends when no design variable changes by more than `tolerance`, or 
 |---|---|---|---|
 | Minimum compliance | $`\min c`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria; MMA with body forces | 1 |
 | Minimum volume | $`\min V`$ subject to $`\max \lVert \mathbf u \rVert \le u_{\max}`$ | MMA | 2, from $`\beta = 8`$ on 3 |
-| Minimum volume, stress | $`\min V`$ subject to $`\max \sigma \le \sigma_{\max}`$ | Volume adapted to the stress, MMA for the stiffest part of this volume | 2, from $`\beta = 8`$ on 3 |
+| Minimum volume, stress | $`\min V`$ subject to $`\max \sigma \le \sigma_{\max}`$ | Volume adapted to the stress, MMA for the stiffest part of this volume | 2, from $`\beta = 8`$ on 3 in every third iteration |
 | Compliant mechanism | $`\max \mathbf l^{\mathsf T} \mathbf u`$ subject to $`V \le v_{\max} V_0`$, $`c \le c_{\max}`$ | MMA | 2 |
 | Uncertain load direction | $`\min \sqrt{\mu_c^2 + (\kappa \sigma_c)^2}`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria; MMA with body forces | 1, with 3 load vectors per uncertain force and one for all fixed forces |
 
@@ -149,16 +152,29 @@ follows from a power mean,
 \sigma_m = \left( \frac{1}{V_0} \int_\Omega \left( \sqrt{\bar\rho}\; \sigma \right)^{12} \mathrm d\Omega \right)^{1/12} ,
 ```
 
-and its magnitude from the largest stress of the solid part, which each iteration analyzes from $`\beta = 8`$ on.
+and its magnitude from the largest stress of the solid part. From $`\beta = 8`$ on every third iteration analyzes the solid part, and so does
+every increase of $`\beta`$ and the iteration `maxIterations`. In between, its stress is assumed to change as the mean does. If a run is stopped
+there, the stress of its last iteration is this estimate.
 
 **Singularities.** At the edge of a support or load the stress of linear elasticity has no finite value: it grows with every refinement of the mesh.
 No design could satisfy the limit there. Closer than one filter radius to the faces of supports, springs, bolts and forces the stress therefore is
 not limited; in the mean it counts with the factor 0.6, such that material remains there. A support that holds a face along its normal only is a
 plane on which the part slides and causes no such stress; it is not excepted.
 
-In each iteration the volume is multiplied by $`(\sigma / \sigma_{\max})^{1/2}`$, limited to the range from 0.97 to 1.05. The update then
-searches the stiffest part of this volume, with the stress as a second constraint. The stiffness as the objective keeps members that carry little but
-hold others in place.
+**Update.** The volume itself is not suitable as the objective: members that carry little but hold others in place would vanish, and the part would
+come apart. The update therefore searches the stiffest part of a given volume, with the stress as a second constraint, and the volume follows the
+stress of the solid part. The volume for the next design is
+
+```math
+V^{\text{new}} = V \cdot \mathrm{clip}\!\left( 0.99\, \sqrt{\sigma / (0.99^2\, \sigma_{\max})} \right) .
+```
+
+The factor 0.99 keeps the volume falling slightly until the stress is at its limit, so that the run continues to look for a lighter part. `clip`
+limits the change to 5 %, and a decrease also to 1 % of the full part: with much material left, members that are needed later would otherwise vanish with the
+others. No iteration asks for more than about 10 % less stress, because the position of the maximum jumps. The steeper the projection, the
+more a step of the design changes the densities; the move limit is therefore at most $`0.4 / \beta`$.
+
+If the solid part does not carry its loads, it has no stress. The volume then grows by 10 % per iteration until it does.
 
 If even the full design domain exceeds the limit, the run ends with nearly all of the material and without an error, because less material can also
 mean less stress, for instance at a sharp inner corner. The stress of an iteration is that of the cells. The smoothed surface of the part can carry

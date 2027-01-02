@@ -2,24 +2,54 @@
 
 use super::analysis::Analysis;
 use super::asymptotes::{Curvature, Goal};
-use super::lightest::{Largest, Limit};
-use super::{Optimization, State, asymptotes, criteria};
+use super::lightest::{Followed, Largest, Limit};
+use super::{FORMED, Optimization, State, asymptotes, criteria};
 use crate::job::{Context, JobError, try_vec};
+use crate::math::tanh;
 use crate::problem::Parameters;
-use crate::vector::change;
+use crate::vector::{change, largest as largest_of};
+use std::iter;
 
-/// The volume changes in one iteration by this power of the stress, by its limit…
-const FOLLOWS: f64 = 0.5;
-/// …but at most by these factors.
-const LESS: f64 = 0.97;
-const MORE: f64 = 1.05;
-/// The share of its limit that the stress aims at, as it varies a little from one iteration to the next
-const AIM: f64 = 0.97;
-/// How far above that an update takes it to be at most. The place of the highest stress jumps, and a design that had to follow
-/// it at once would never settle; the volume brings the stress down.
-const EXCESS: f64 = 0.005;
+/// By so much the volume shrinks even with the highest stress at its limit. Otherwise a run would rest at the first design there, though
+/// another one can do with less.
+const SHRINKS: f64 = 0.99;
+/// As much below the limit, so that the volume, which follows the root of the stress, stays as it is where the stress is at its limit.
+const AIM: f64 = SHRINKS * SHRINKS;
+/// The volume changes in one iteration at most by this share of itself…
+const VOLUME_AT_ONCE: f64 = 0.05;
+/// …and falls at most by this share of the full part: with much material left, struts that are needed later would vanish with the others.
+const FALLS_AT_ONCE: f64 = 0.01;
+/// While the finished part does not carry its loads, its stress is not known, and it grows by so much.
+const GROWS_APART: f64 = 0.1;
+/// The most by which the stress may rise or has to fall in one iteration, by its limit. The place of the highest one jumps, and a design that
+/// had to follow it at once would never settle.
+const AT_ONCE: f64 = 0.1;
+/// The densities follow a design the more steeply, the larger β is. With a limited stress it changes by at most so much divided by β, or struts
+/// would vanish at once.
+const STEP: f64 = 0.4;
 
 impl Optimization {
+    /// The most by which a density may change in one iteration
+    pub(super) fn move_limit(&self, beta: f64) -> f64 {
+        let most = self.parameters.move_limit;
+        match &self.lightest {
+            Some(lightest) if matches!(lightest.limit, Limit::Stress(_)) => most.min(STEP / beta),
+            _ => most,
+        }
+    }
+
+    /// Whether the run may end after this `change` of the design
+    pub(super) fn rests(&self, change: f64, beta: f64, finished: &Followed) -> bool {
+        let Parameters {
+            move_limit,
+            tolerance,
+            beta_max,
+            ..
+        } = self.parameters;
+        let is_known = beta >= FORMED.min(beta_max) && finished.is_measured && finished.highest.is_some();
+        change * (move_limit / self.move_limit(beta)) <= tolerance && (self.lightest.is_none() || is_known)
+    }
+
     /// Material that is no longer strained would go as well where a part has come `apart`. So its displacement then is the
     /// goal until it holds together again.
     pub(super) fn update(
@@ -30,11 +60,8 @@ impl Optimization {
         analysis: &mut Analysis,
         apart: bool,
     ) -> Result<f64, JobError> {
-        let Parameters {
-            volume_fraction,
-            move_limit,
-            ..
-        } = self.parameters;
+        let move_limit = self.move_limit(beta);
+        let Parameters { volume_fraction, .. } = self.parameters;
         let Analysis {
             compliances,
             volume,
@@ -44,6 +71,7 @@ impl Optimization {
             ..
         } = analysis;
         let anew = beta != self.state.beta;
+        let carries = self.state.finished.iter().all(|factor| *factor > 0.0);
         let State { design, asymptotes, .. } = &mut self.state;
         let scale = |values: &mut [f64], factor: f64| {
             change(cx.pool, [values], |_, [values]| {
@@ -66,8 +94,8 @@ impl Optimization {
                 .collect();
             return asymptotes::Update {
                 goals: &goals,
-                limited: [volume_change, &none],
-                excess: [*volume - volume_fraction, -1.0],
+                limited: &[volume_change, &none],
+                excess: &[*volume - volume_fraction, -1.0],
                 zones: &self.zones,
                 move_limit,
                 iteration: number,
@@ -76,17 +104,32 @@ impl Optimization {
             .apply(cx.pool, design, asymptotes);
         }
         let (compliance, compliance_change) = &mut compliances[0];
-        if let (Some(lightest), Some((Largest { value, .. }, value_change))) = (&self.lightest, largest) {
-            let share = *value / lightest.limit.most();
-            scale(value_change, share);
+        if let Some(lightest) = &self.lightest {
+            let most = lightest.limit.most();
+            let mut shares = vec![];
+            for (Largest { value, .. }, value_change) in &mut *largest {
+                shares.push(*value / most);
+                scale(value_change, *value / most);
+            }
+            let mut limited: Vec<&[f64]> = vec![volume_change];
+            limited.extend(largest.iter().map(|(_, change)| &change[..]));
             if let Limit::Stress(_) = lightest.limit {
                 // As stiff as possible for its volume, or struts with little stress would vanish that hold others in place. The
                 // volume follows the stress of the finished part.
-                let follows = crate::math::pow(share, FOLLOWS).clamp(LESS, MORE);
+                let shares = shares.iter().map(|share| share / AIM);
+                let highest = largest_of(shares.clone());
+                let least = (1.0 - VOLUME_AT_ONCE).max(1.0 - FALLS_AT_ONCE / *volume);
+                let next = *volume
+                    * match carries {
+                        true => (SHRINKS * highest.sqrt()).clamp(least, 1.0 + VOLUME_AT_ONCE),
+                        false => 1.0 + GROWS_APART,
+                    };
+                let above = |share: f64| AT_ONCE * tanh((share - 1.0) / AT_ONCE);
+                let excess: Vec<f64> = iter::once(*volume - next.min(1.0)).chain(shares.map(above)).collect();
                 return asymptotes::Update {
                     goals: &only(compliance_change),
-                    limited: [volume_change, value_change],
-                    excess: [*volume - (*volume * follows).min(1.0), (share - AIM).min(EXCESS)],
+                    limited: &limited,
+                    excess: &excess,
                     zones: &self.zones,
                     move_limit,
                     iteration: number,
@@ -95,9 +138,9 @@ impl Optimization {
                 .apply(cx.pool, design, asymptotes);
             }
             return asymptotes::Update {
-                goals: &only(if apart { value_change } else { volume_change }),
-                limited: [volume_change, value_change],
-                excess: [*volume - volume_fraction, share - 1.0],
+                goals: &only(if apart { limited[1] } else { volume_change }),
+                limited: &limited,
+                excess: &[*volume - volume_fraction, shares[0] - 1.0],
                 zones: &self.zones,
                 move_limit,
                 iteration: number,
@@ -122,8 +165,8 @@ impl Optimization {
         scale(compliance_change, 1.0 / most);
         asymptotes::Update {
             goals: &only(movement_change),
-            limited: [volume_change, compliance_change],
-            excess: [*volume - volume_fraction, *compliance / most - 1.0],
+            limited: &[volume_change, compliance_change],
+            excess: &[*volume - volume_fraction, *compliance / most - 1.0],
             zones: &self.zones,
             move_limit,
             iteration: number,

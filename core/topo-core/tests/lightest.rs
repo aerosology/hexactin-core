@@ -141,9 +141,30 @@ fn the_limit_is_met_with_no_more_material_than_the_stiffest_part_needs() {
     });
 }
 
+/// Whatever the tolerance: the finished part of a gray design says nothing.
+#[test]
+fn a_run_ends_with_a_part_that_was_looked_at() {
+    with(4, |cx| {
+        for (beta_max, sharp) in [(32.0, 8.0), (2.0, 2.0)] {
+            let (grid, problem) = beam(16, 1.0, 1.0);
+            let parameters = Parameters {
+                beta_max,
+                tolerance: 1.0,
+                ..PARAMETERS
+            };
+            let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
+            let last = *go(&mut job, cx).last().unwrap();
+            assert!(
+                job.converged() && last.beta == sharp && last.displacement.is_some(),
+                "{last:?}"
+            );
+        }
+    });
+}
+
 /// The finished part is solid where the load acts, and there denser than all the rest.
 #[test]
-fn a_part_that_is_grey_everywhere_counts_as_a_whole() {
+fn a_part_that_is_gray_everywhere_counts_as_a_whole() {
     let run = |to_the_middle: usize, parameters: Parameters| {
         with(4, |cx| {
             let (grid, mut problem) = beam(16, 1.0, 1.0);
@@ -165,14 +186,14 @@ fn a_part_that_is_grey_everywhere_counts_as_a_whole() {
         });
     };
     let parameters = Parameters {
-        filter_radius: 0.2,
-        beta_interval: 2,
-        max_iterations: 11,
+        filter_radius: 0.3,
+        beta_interval: 3,
+        max_iterations: 12,
         max_displacement: None,
-        max_stress: Some(30.0),
+        max_stress: Some(45.0),
         ..PARAMETERS
     };
-    run(0, parameters);
+    run(16, parameters);
     // The end moves farther than the place of the load.
     let parameters = Parameters {
         filter_radius: 0.05,
@@ -372,14 +393,14 @@ fn a_saved_run_goes_on_where_it_was() {
             beta: 1.0,
             contact: vec![],
             asymptotes: vec![],
-            finished: 1.0,
+            finished: vec![],
         };
         assert_eq!(run(Some(unstarted), 90), whole);
-        assert!(whole.finished != 1.0, "{}", whole.finished);
+        assert!(whole.finished[0] != 1.0, "{:?}", whole.finished);
         for at in [5, 85] {
             let rest = run(Some(run(None, at)), 90);
             let far = rest.design.iter().zip(&whole.design).map(|(a, b)| (a - b).abs());
-            let far = far.fold((rest.finished - whole.finished).abs(), f64::max);
+            let far = far.fold((rest.finished[0] - whole.finished[0]).abs(), f64::max);
             assert!(far < 1e-4, "from {at}: {far}");
         }
     });

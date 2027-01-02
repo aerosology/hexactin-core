@@ -312,7 +312,7 @@ fn a_rod_moves_its_output_as_computed_by_hand() {
         beta: 1.0,
         contact: vec![],
         asymptotes: vec![],
-        finished: 1.0,
+        finished: vec![],
     };
     let parameters = Parameters {
         max_iterations: 1,

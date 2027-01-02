@@ -424,6 +424,7 @@ fn the_finished_stress_is_that_of_a_run_with_a_limit() {
             max_stress: Some(most),
             move_limit: 0.1,
             beta_max: 16.0,
+            max_iterations: 30,
             ..PARAMETERS
         };
         let cut = |problem, parameters| Optimization::on_cut_grid(&grid, &inside, problem, parameters, None).unwrap();
@@ -442,7 +443,8 @@ fn the_finished_stress_is_that_of_a_run_with_a_limit() {
             let (found, highest) = finished(&mut outside, &design, iteration.beta);
             assert_eq!(found.compliances[0].0, iteration.compliance);
             assert_eq!(outside.state().contact, run.state().contact);
-            if iteration.beta >= 8.0 {
+            // The others only estimate it.
+            if iteration.beta >= 8.0 && iteration.number.is_multiple_of(3) {
                 assert_eq!(highest[0], iteration.stress);
                 compared += 1;
             }
@@ -664,4 +666,16 @@ fn body_forces_that_cannot_be_meant_are_refused() {
     assert_eq!(refusal(&[none, none, DOWN]), "");
     assert!(refusal(&[DOWN, none, none]).contains("load 3: there is no load"));
     assert!(refusal(&[DOWN, DOWN]).contains("one for each load"));
+}
+
+/// An even design below the density from which a solid one counts as there: the loaded nodes, which are always solid, must not hide the rest.
+#[test]
+fn a_thin_even_design_has_stress() {
+    let grid = grid([8, 4, 3], 0.5);
+    let mut job = start(&grid, beam(&grid, &[DOWN, ASIDE], 0.7), PARAMETERS);
+    let full = finished(&mut job, &[1.0; 96], 1.0).1;
+    let even = finished(&mut job, &[0.3; 96], 1.0).1;
+    for (full, even) in full.iter().zip(&even) {
+        close(even.unwrap(), full.unwrap(), 1e-6);
+    }
 }

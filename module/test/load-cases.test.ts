@@ -1,33 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DesignState, Iteration, OptimizeProgress } from '../../interface/protocol';
+import type { DesignState, OptimizeProgress } from '../../interface/protocol';
 import { Distribution, type Distributed, type Goal } from '../src/load-cases/distribution';
-import { CasesOptimizer, type CasesSpec } from '../src/load-cases/optimizer';
-import { stressLimits } from '../src/load-cases/stress-limits';
+import { FrequencyOptimizer, type FrequencySpec } from '../src/load-cases/optimizer';
+import { DesignFrequencies } from '../src/vibration/of-design';
 import { createWorker } from './support/distribution-worker';
 import { FakeEngine } from './support/fake-engine';
 
 const CELLS = 40;
-const SINGLE: Goal = { volumeFraction: 0.4, moveLimit: 0.05, aim: 'compliance', limits: 0 };
+const SINGLE: Goal = { volumeFraction: 0.4, moveLimit: 0.05, aim: 'value' };
 const cells = <T>(of: (i: number) => T) => Array.from({ length: CELLS }, (_, i) => of(i));
 /** Bars side by side: the compliance of each is what it carries over its density. */
-const CARRIED = [cells((i) => 1 + i), cells((i) => 2 + (i * 7) % 11)];
+const CARRIED = cells((i) => 10 + i);
 
 function evaluated(design: Float64Array, carried = CARRIED, scale = 1) {
   return {
-    volume: design.reduce((sum, x) => sum + x, 0) / CELLS,
-    volumeDerivative: design.map(() => 1 / CELLS),
-    loads: carried.map((carries) => ({
-      compliance: scale * design.reduce((sum, x, i) => sum + (carries[i] ?? NaN) / x, 0),
-      complianceDerivative: design.map((x, i) => (-scale * (carries[i] ?? NaN)) / x / x),
-    })),
+    volume: mean(design),
+    volumeDerivative: design.map(() => 1 / design.length),
+    value: scale * design.reduce((sum, x, i) => sum + (carried[i] ?? NaN) / x, 0),
+    derivative: design.map((x, i) => (-scale * (carried[i] ?? NaN)) / x / x),
   };
 }
-function distributed(goal: Goal, { carried = CARRIED, scale = 1, zones = new Uint8Array(CELLS), steps = 200 } = {}) {
-  const distribution = new Distribution(zones, goal);
-  let last: Distributed = { design: distribution.first(), compliance: NaN, change: NaN, solid: NaN, asymptotes: new Float64Array() };
-  for (let n = 0; n < steps; n++) last = distribution.next(evaluated(last.design, carried, scale));
-  return last;
-}
+const mean = (of: ArrayLike<number>) => Array.from(of).reduce((sum, x) => sum + x, 0) / of.length;
 const farthest = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.max(...Array.from(a, (x, i) => Math.abs(x - (b[i] ?? NaN))));
 
 describe('the distribution', () => {
@@ -43,29 +36,25 @@ describe('the distribution', () => {
 
 /** What a hanging bar has even without material, as the core leaves an empty cell some stiffness. */
 const CORE = 0.05;
-/** For one load case. */
-const UNEVEN = [cells((i) => Math.hypot(1 + i, Math.sqrt(3) * (2 + (i * 7) % 11)) / 2)];
+const UNEVEN = cells((i) => Math.hypot(1 + i, Math.sqrt(3) * (2 + (i * 7) % 11)) / 2);
 /** Hanging bars: each also carries `own` times its density, so beyond some density more material harms. `split`: each cell as so many. */
-function hanging(design: Float64Array, own: number, { scale = 1, split = 1, carried = UNEVEN } = {}) {
+function hanging(design: Float64Array, own: number, { scale = 1, split = 1 } = {}) {
   const count = design.length;
-  const loads = carried.map((carries) => {
-    const force = (i: number) => (carries[Math.floor(i / split)] ?? NaN) / 40;
-    return {
-      compliance: (scale / split) * design.reduce((sum, x, i) => sum + (force(i) + own * (x + CORE)) ** 2 / (x + CORE), 0),
-      complianceDerivative: design.map((x, i) => (scale / split) * (own ** 2 - (force(i) / (x + CORE)) ** 2)),
-    };
-  });
-  return { volume: design.reduce((sum, x) => sum + x, 0) / count, volumeDerivative: design.map(() => 1 / count), loads };
+  const force = (i: number) => (UNEVEN[Math.floor(i / split)] ?? NaN) / 40;
+  return {
+    volume: mean(design), volumeDerivative: design.map(() => 1 / count),
+    value: (scale / split) * design.reduce((sum, x, i) => sum + (force(i) + own * (x + CORE)) ** 2 / (x + CORE), 0),
+    derivative: design.map((x, i) => (scale / split) * (own ** 2 - (force(i) / (x + CORE)) ** 2)),
+  };
 }
-function hung(own: number, { scale = 1, split = 1, carried = UNEVEN, goal = SINGLE, steps = 300 } = {}) {
-  const distribution = new Distribution(new Uint8Array(CELLS * split), goal);
-  let last: Distributed = { design: distribution.first(), compliance: NaN, change: NaN, solid: NaN, asymptotes: new Float64Array() };
-  for (let n = 0; n < steps; n++) last = distribution.next(hanging(last.design, own, { scale, split, carried }));
+function hung(own: number, { scale = 1, split = 1, steps = 300 } = {}) {
+  const distribution = new Distribution(new Uint8Array(CELLS * split), SINGLE);
+  let last: Distributed = { design: distribution.first(), change: NaN, solid: NaN, asymptotes: new Float64Array() };
+  for (let n = 0; n < steps; n++) last = distribution.next(hanging(last.design, own, { scale, split }));
   return last;
 }
 /** The best density of the bars and `CORE`, times `own`, where the volume suffices. */
-const NEEDED = (UNEVEN[0] ?? []).map((x) => x / 40);
-const mean = (of: ArrayLike<number>) => Array.from(of).reduce((sum, x) => sum + x, 0) / of.length;
+const NEEDED = UNEVEN.map((x) => x / 40);
 
 describe('the distribution of a part that weighs', () => {
   it('leaves material out where it would only harm', () => {
@@ -86,11 +75,9 @@ describe('the distribution of a part that weighs', () => {
 
   it('depends neither on units nor on the mesh', () => {
     for (const own of [0.5, 3]) {
-      const { design, compliance } = hung(own, { steps: 25 });
+      const { design } = hung(own, { steps: 25 });
       for (const scale of [1e-9, 1e9]) {
-        const scaled = hung(own, { steps: 25, scale });
-        expect(farthest(design, scaled.design)).toBeLessThan(1e-7);
-        expect(scaled.compliance / scale / compliance).toBeCloseTo(1, 7);
+        expect(farthest(design, hung(own, { steps: 25, scale }).design)).toBeLessThan(1e-7);
       }
       const fine = hung(own, { steps: 25, split: 8 });
       expect(farthest(design, cells((i) => fine.design[8 * i + 3] ?? NaN))).toBeLessThan(1e-7);
@@ -105,8 +92,8 @@ describe('the distribution of a part that weighs', () => {
     const distribution = new Distribution(new Uint8Array(CELLS), SINGLE);
     let design: Float64Array = distribution.first();
     for (let n = 0; n < 100; n++) {
-      const { loads } = hanging(design, 0.5);
-      design = distribution.next({ volume: sum(design), volumeDerivative: design.map((_, i) => share(i)), loads: loads.map((load) => ({ ...load, complianceDerivative: load.complianceDerivative.map((x, i) => CELLS * share(i) * x) })) }).design;
+      const { value, derivative } = hanging(design, 0.5);
+      design = distribution.next({ volume: sum(design), volumeDerivative: design.map((_, i) => share(i)), value, derivative: derivative.map((x, i) => CELLS * share(i) * x) }).design;
     }
     const least = (0.4 + CORE) / sum(NEEDED);
     expect(farthest(design, NEEDED.map((x) => least * x - CORE))).toBeLessThan(1e-5);
@@ -156,7 +143,7 @@ describe('the distribution of a part that weighs', () => {
     const found = hanging(start, 0.5);
     const none = (values: Float64Array) => values.map((x, i) => (i === 5 ? 0 : x));
     const { design } = new Distribution(new Uint8Array(CELLS), SINGLE, { design: start })
-      .next({ volume: found.volume, volumeDerivative: none(found.volumeDerivative), loads: found.loads.map((load) => ({ ...load, complianceDerivative: none(load.complianceDerivative) })) });
+      .next({ ...found, volumeDerivative: none(found.volumeDerivative), derivative: none(found.derivative) });
     expect(design[3]).toBeCloseTo(0.05, 12);
     expect(design[5]).toBe(0.4);
   });
@@ -171,88 +158,33 @@ describe('the distribution of a part that weighs', () => {
   });
 });
 
-/** The best densities of the bars for the higher of two compliances: in proportion to the root of what they carry with the shares that make both equal. */
-function evenly([one = [], two = []] = CARRIED) {
-  let [low, high] = [0, 1];
-  let best: number[] = [];
-  for (let n = 0; n < 60; n++) {
-    const share = (low + high) / 2;
-    const roots = cells((i) => Math.sqrt(share * (one[i] ?? NaN) + (1 - share) * (two[i] ?? NaN)));
-    best = roots.map((x) => (0.4 * x) / mean(roots));
-    const of = (carries: readonly number[]) => best.reduce((sum, x, i) => sum + (carries[i] ?? NaN) / x, 0);
-    if (of(one) > of(two)) low = share;
-    else high = share;
-  }
-  return best;
-}
-/** Of the same size as the first, but where the bars differ, so that both count. */
-const OPPOSED = [cells((i) => 1 + i), cells((i) => CELLS - i)];
-
-const LIGHT: Goal = { ...SINGLE, aim: 'volume', limits: 2 };
-/** Each compliance may be as high as `allowed`. */
-const limited = (found: ReturnType<typeof evaluated>, allowed: readonly number[]) => ({
-  ...found, limits: found.loads.map(({ compliance, complianceDerivative }, n) => ({ value: compliance / (allowed[n] ?? NaN), derivative: complianceDerivative.map((x) => x / (allowed[n] ?? NaN)) })),
-});
-function lightened({ allowed = [6000, 6000], scale = 1, split = 1, steps = 200, goal = LIGHT, start = undefined as Float64Array | undefined } = {}) {
-  const carried = OPPOSED.map((carries) => Array.from({ length: CELLS * split }, (_, i) => (carries[Math.floor(i / split)] ?? NaN) / split));
-  const distribution = new Distribution(new Uint8Array(CELLS * split), goal, start && { design: start });
-  let last: Distributed = { design: distribution.first(), compliance: NaN, change: NaN, solid: NaN, asymptotes: new Float64Array() };
+const LIGHT: Goal = { ...SINGLE, aim: 'volume' };
+/** The compliance may be as high as `allowed`. */
+function lightened({ allowed = 2500, scale = 1, split = 1, steps = 200, start = undefined as Float64Array | undefined } = {}) {
+  const carried = Array.from({ length: CELLS * split }, (_, i) => (CARRIED[Math.floor(i / split)] ?? NaN) / split);
+  const distribution = new Distribution(new Uint8Array(CELLS * split), LIGHT, start && { design: start });
+  let last: Distributed = { design: distribution.first(), change: NaN, solid: NaN, asymptotes: new Float64Array() };
   for (let n = 0; n < steps; n++) {
     const found = evaluated(last.design, carried, scale);
-    const count = last.design.length;
-    last = distribution.next(limited({ ...found, volume: mean(last.design), volumeDerivative: new Float64Array(count).fill(1 / count) }, allowed.map((x) => scale * x)));
+    last = distribution.next({ ...found, limit: { value: found.value / allowed / scale, derivative: found.derivative.map((x) => x / allowed / scale) } });
   }
   return last;
 }
 
-describe('the distribution for the product of the compliances', () => {
-  it('weighs each by its share, whatever the size of its forces', () => {
-    const goal: Goal = { ...SINGLE, aim: 'product' };
-    const { design, compliance } = distributed(goal, { carried: OPPOSED });
-    // By Lagrange: as with the mean, where each case counts in inverse proportion to its compliance, here by symmetry both the same.
-    const roots = cells(() => Math.sqrt((CELLS + 1) / 2));
-    expect(farthest(design, roots.map((x) => (0.4 * x) / mean(roots)))).toBeLessThan(1e-4);
-    const [one = [], two = []] = OPPOSED;
-    const scaled = distributed(goal, { carried: [one, two.map((x) => 100 * x)] });
-    expect(farthest(design, scaled.design)).toBeLessThan(1e-7);
-    expect(scaled.compliance / compliance).toBeCloseTo(100, 4);
-  });
-});
-
-describe('the distribution within limits', () => {
+describe('the distribution within a limit', () => {
   it('finds the least volume', () => {
-    // The densities are in proportion to those that are best for the higher of both, as both limits count.
-    const best = evenly(OPPOSED);
-    const [one = NaN] = evaluated(Float64Array.from(best), OPPOSED).loads.map(({ compliance }) => compliance);
-    const { design, compliance, change } = lightened();
-    expect(farthest(design, best.map((x) => (x * one) / 6000))).toBeLessThan(1e-4);
-    expect(compliance / 6000).toBeCloseTo(1, 4);
+    // By Lagrange the densities are in proportion to the roots of what they carry.
+    const roots = CARRIED.map(Math.sqrt);
+    const all = roots.reduce((sum, x) => sum + x, 0);
+    const { design, change } = lightened();
+    expect(farthest(design, roots.map((x) => (x * all) / 2500))).toBeLessThan(1e-4);
     expect(change).toBeLessThan(1e-4);
   });
 
-  it('leaves a limit alone that is kept anyway', () => {
-    const { design } = lightened({ allowed: [2500, 60000] });
-    const roots = (OPPOSED[0] ?? []).map(Math.sqrt);
-    const all = roots.reduce((sum, x) => sum + x, 0);
-    expect(farthest(design, roots.map((x) => (x * all) / 2500))).toBeLessThan(1e-4);
-  });
-
-  it('comes back from a design that is far beyond its limits, and fills the part where they cannot be kept', () => {
+  it('comes back from a design that is far beyond its limit, and fills the part where it cannot be kept', () => {
     const { design } = lightened();
-    expect(farthest(lightened({ start: new Float64Array(CELLS).fill(0.02) }).design, design)).toBeLessThan(1e-4);
-    expect(Math.min(...lightened({ allowed: [500, 500] }).design)).toBeGreaterThan(0.999);
-  });
-
-  it('keeps a limit beside that of the volume', () => {
-    // The first case as stiff as possible, while the second needs more than that would leave it.
-    const goal: Goal = { ...LIGHT, aim: 'compliance' };
-    const [free = NaN, held = NaN] = evaluated(lightened({ goal, allowed: [1e9, 1e9] }).design, OPPOSED).loads.map(({ compliance }) => compliance);
-    const allowed = 0.9 * held;
-    const last = lightened({ goal, allowed: [1e9, allowed] }).design;
-    const [worse = NaN, kept = NaN] = evaluated(last, OPPOSED).loads.map(({ compliance }) => compliance);
-    expect(kept / allowed).toBeCloseTo(1, 3);
-    expect(worse).toBeGreaterThan(free);
-    expect(mean(last)).toBeCloseTo(0.4, 6);
+    expect(farthest(lightened({ start: new Float64Array(CELLS).fill(0.1) }).design, design)).toBeLessThan(1e-4);
+    expect(Math.min(...lightened({ allowed: 1000 }).design)).toBeGreaterThan(0.999);
   });
 
   it('depends neither on units nor on the mesh', () => {
@@ -262,12 +194,12 @@ describe('the distribution within limits', () => {
     expect(farthest(design, cells((i) => fine[8 * i + 3] ?? NaN))).toBeLessThan(1e-6);
   });
 
-  it('refuses a design without its limits', () => {
-    expect(() => new Distribution(new Uint8Array(CELLS), LIGHT).next(evaluated(new Float64Array(CELLS).fill(1)))).toThrow('a limit is missing');
+  it('refuses a design without its limit', () => {
+    expect(() => new Distribution(new Uint8Array(CELLS), LIGHT).next(evaluated(new Float64Array(CELLS).fill(1)))).toThrow('does not fit the limit');
   });
 });
 
-const SPEC: CasesSpec = {
+const SPEC: FrequencySpec = {
   kind: 'optimize-part',
   surface: { points: new Float64Array(9), triangles: Uint32Array.of(0, 1, 2) },
   grid: { cells: [CELLS, 1, 1], size: [1, 1, 1], origin: [0, 0, 0] },
@@ -278,124 +210,66 @@ const SPEC: CasesSpec = {
     { type: 'force', triangles: Uint32Array.of(0), force: [0, 2, 0], per: 'total' },
   ],
   cases: [{ weight: 1, forces: [1] }, { weight: 2, forces: [2] }],
-  parameters: { volumeFraction: 1, maxStress: 2, penalty: 3, epsilon: 1e-6, filterRadius: 1, moveLimit: 0.02, betaInterval: 10, betaMax: 4, maxIterations: 25, tolerance: 0 },
+  vibration: { masses: [], massDensity: 1 },
+  parameters: { volumeFraction: 0.4, penalty: 3, epsilon: 1e-6, filterRadius: 1, moveLimit: 0.02, betaInterval: 10, betaMax: 4, maxIterations: 25, tolerance: 0 },
 };
 
-describe('the limits of the stress', () => {
-  const stressed = (finished: number | 'not-carried' | undefined, mean = 10) => ({
-    compliance: 5, complianceDerivative: Float64Array.of(-1, -4), stress: { mean, meanDerivative: Float64Array.of(-20, 10), ...(finished !== undefined && { finished }) },
-  });
-
-  it('are shares of the allowed stress that change as the mean does', () => {
-    const { limits, stress, volumeFraction } = stressLimits({ loads: [stressed(50), stressed(49)], volume: 0.4 }, 50);
-    expect(stress).toBe(50);
-    expect(volumeFraction).toBeCloseTo(0.4, 12);
-    const [higher, lower] = limits;
-    if (!higher || !lower) throw new Error('two loads have two limits');
-    // A little lower than allowed, as the volume always shrinks a little.
-    expect(higher.value).toBeCloseTo(1.02, 3);
-    expect(lower.value).toBeCloseTo(1, 3);
-    expect([...higher.derivative]).toEqual([expect.closeTo(-2 * higher.value, 12), expect.closeTo(higher.value, 12)]);
-    // Before the finished part is looked at, about twice the mean.
-    expect(stressLimits({ loads: [stressed(undefined, 25)], volume: 0.4 }, 50)).toMatchObject({ stress: 50, limits: [{ value: higher.value }] });
-  });
-
-  it('shrink and grow the part in small steps', () => {
-    const volumeAt = (...finished: number[]) => stressLimits({ loads: finished.map((s) => stressed(s)), volume: 0.4 }, 50).volumeFraction / 0.4;
-    expect([volumeAt(1, 2), volumeAt(1, 49), volumeAt(51, 1), volumeAt(1, 5000)]).toEqual([0.95, Math.sqrt(0.98), Math.sqrt(1.02), 1.05].map((x) => expect.closeTo(x, 12) as number));
-    expect(stressLimits({ loads: [stressed(500)], volume: 0.99 }, 50).volumeFraction).toBe(1);
-  });
-
-  it('ask for stiffness where a part does not carry its load, and for more material', () => {
-    const { limits, volumeFraction, ...rest } = stressLimits({ loads: [stressed(1), stressed('not-carried')], volume: 0.4 }, 50);
-    expect(rest).toEqual({ peaks: [expect.closeTo(0.1, 12), null] });
-    expect(volumeFraction).toBeCloseTo(0.42, 12);
-    // A greater β has made struts vanish: at least as much as before is asked for.
-    expect(stressLimits({ loads: [stressed('not-carried')], volume: 0.4 }, 50, { volume: 0.6, peaks: [5] }).volumeFraction).toBeCloseTo(0.63, 12);
-    expect(stressLimits({ loads: [stressed(50 * 0.99 ** 2)], volume: 0.4 }, 50, { volume: 0.6, peaks: [null] }).volumeFraction).toBeCloseTo(0.396, 12);
-    // Where the finished part is not looked at, it is as it was found last.
-    expect(stressLimits({ loads: [stressed(undefined, 12), stressed(undefined)], volume: 0.4 }, 50, { volume: 0.4, peaks: [3, 4] }).stress).toBe(40);
-    expect(stressLimits({ loads: [stressed(undefined), stressed(undefined)], volume: 0.4 }, 50, { volume: 0.4, peaks: [3, null] })).not.toHaveProperty('stress');
-    expect(limits[1]?.value).toBeCloseTo(1.1, 12);
-    expect([...(limits[1]?.derivative ?? [])]).toEqual([expect.closeTo(-0.22, 12), expect.closeTo(-0.88, 12)]);
-  });
-});
-
-describe('a part that comes apart', () => {
-  it('has its next design from approximations of its own, as with another β', () => {
-    const goal: Goal = { volumeFraction: 0.5, moveLimit: 0.5, aim: 'product', limits: 1 };
-    const after = (sharper: boolean, ...finished: (number | 'not-carried')[]) => {
-      const distribution = new Distribution(new Uint8Array(3), goal);
-      const designs = finished.map((one, n) => distribution.next({
-        loads: [{ compliance: 5, complianceDerivative: Float64Array.of(-1, -1.2, -1 - n / 10), stress: { mean: 10, meanDerivative: Float64Array.of(-20, 10, -5 * n), finished: one } }],
-        volume: 0.5, volumeDerivative: new Float64Array(3).fill(1 / 3), allowedStress: 50, sharper: sharper && n === finished.length - 1,
-      }).design);
-      return [...designs.at(-1) ?? []];
+/** The bars of `CARRIED` swing the slower, the more they give. `isSlow`: whether the finished part of the design with this number is far too slow. */
+function swingBars(isSlow: (number: number) => boolean = () => false): void {
+  const frequency = (level: number) => 1 / (2 * Math.PI * Math.sqrt(level));
+  vi.spyOn(DesignFrequencies, 'of').mockImplementation((engine) => {
+    if (!(engine instanceof FakeEngine)) throw new Error('only for the fake engine');
+    const levelOf = () => {
+      const { value, derivative } = evaluated(engine.design, CARRIED, 1 / CELLS);
+      return { level: value, derivative };
     };
-    expect(after(false, 50, 50, 'not-carried')).toEqual(after(true, 50, 50, 'not-carried'));
-    expect(after(false, 50, 50, 50)).not.toEqual(after(true, 50, 50, 50));
+    return Promise.resolve({
+      of: () => Promise.resolve({ ...levelOf(), frequency: frequency(levelOf().level), rounds: 1 }),
+      ofFinished: () => Promise.resolve(frequency(levelOf().level * (isSlow(engine.evaluated) ? 100 : 1))),
+      dispose: () => undefined,
+    } as unknown as DesignFrequencies);
   });
-});
+}
 
 describe('the optimizer', () => {
-  it('makes a part light that is safe in each case', async () => {
-    const run = (maxStress: number, weight = 1) => new CasesOptimizer(new FakeEngine(), createWorker).run({
-      ...SPEC, cases: [{ weight: 1, forces: [1] }, { weight, forces: [2] }], parameters: { ...SPEC.parameters, maxStress, maxIterations: 300, betaInterval: 10, betaMax: 8, moveLimit: 0.05 },
-    });
-    const { result } = await run(2);
-    // A bar needs what the case asks that pulls it harder, and none less than half of what the most loaded one does.
-    const needed = cells((i) => Math.max(i + 1, CELLS - i) / CELLS / 2);
-    expect(result.iterations.at(-1)?.stress).toBeCloseTo(2, 1);
-    expect(result.iterations.at(-1)?.volume).toBeGreaterThan(0.99 * mean(needed));
-    expect(result.iterations.at(-1)?.volume).toBeLessThan(1.05 * mean(needed));
-    expect(result.state.asymptotes).toHaveLength(6 * CELLS);
-    expect((await run(4)).result.iterations.at(-1)?.volume).toBeCloseTo((result.iterations.at(-1)?.volume ?? NaN) / 2, 2);
-    expect((await run(2, 10)).result.state.design).toEqual(result.state.design);
+  beforeEach(() => {
+    swingBars();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** 1 / (2 π f)² may be 60. */
+  const LEAST = { ...SPEC.vibration, leastFrequency: 1 / (2 * Math.PI * Math.sqrt(60)) };
+
+  it('makes a part light that swings fast enough', async () => {
+    const { result } = await new FrequencyOptimizer(new FakeEngine(), createWorker).run({ ...SPEC, vibration: LEAST, parameters: { ...SPEC.parameters, volumeFraction: 1, maxIterations: 300, betaInterval: 10, betaMax: 8, moveLimit: 0.05 } });
+    expect(result.iterations.at(-1)?.volume).toBeCloseTo(mean(CARRIED.map(Math.sqrt)) ** 2 / 60, 3);
+    expect(result.frequency).toBeCloseTo(LEAST.leastFrequency, 4);
+    expect(result.state.finished).toBeCloseTo(1, 12);
+    expect(result.state.asymptotes).toHaveLength(5 * CELLS);
   });
 
   it('refuses to go on from the design of another problem', async () => {
-    const run = (from: DesignState) => new CasesOptimizer(new FakeEngine(), createWorker).run({ ...SPEC, from });
+    const run = (from: DesignState) => new FrequencyOptimizer(new FakeEngine(), createWorker).run({ ...SPEC, from });
     const state = { iterations: 3, beta: 1 };
     await expect(run({ ...state, design: new Float64Array(3) })).rejects.toMatchObject({ code: 'bad-input' });
     await expect(run({ ...state, design: new Float64Array(CELLS).fill(0.5), asymptotes: new Float64Array(CELLS) })).rejects.toMatchObject({ code: 'bad-input' });
   });
 
-  it('does not rest before the stress of the finished part is known', async () => {
-    const run = (betaMax: number, tolerance: number) => new CasesOptimizer(new FakeEngine(), createWorker).run({
-      ...SPEC, parameters: { ...SPEC.parameters, maxStress: 1.3, maxIterations: 150, betaMax, moveLimit: 0.05, tolerance },
-    });
-    // The estimate is too high for the full part, which then stays as it is for a while.
-    for (const betaMax of [4, 8]) expect((await run(betaMax, 1e-5)).result.iterations.at(-1)?.stress).toBeCloseTo(1.3, 1);
-    // The steps get shorter with β, and so does what counts as no change.
-    const { iterations } = (await run(64, 0.01)).result;
-    expect(iterations.filter(({ beta }) => beta === 64).length).toBeGreaterThan(1);
-  });
-
-  it('goes on until the part carries its loads, if it has just come apart at the last iteration', async () => {
-    const fake = new FakeEngine();
-    const run = fake.run.bind(fake);
-    let evaluated = 0;
-    vi.spyOn(fake, 'run').mockImplementation(async (spec, options) => {
-      const done = await run(spec, options);
-      const { result } = done;
-      if (result.kind !== 'evaluate' || ![30, 31].includes(++evaluated)) return done;
-      return { ...done, result: { ...result, loads: result.loads.map((load) => ({ ...load, ...(load.stress && { stress: { ...load.stress, finished: 'not-carried' as const } }) })) } };
-    });
-    const reported: Iteration[] = []; // on a slow computer also these
-    const { result } = await new CasesOptimizer(fake, createWorker).run({ ...SPEC, parameters: { ...SPEC.parameters, volumeFraction: 0.4, maxIterations: 30, betaInterval: 1, betaMax: 8 } }, { onProgress: ({ iterations }) => reported.push(...iterations) });
-    expect(result.ended).toBe('max-iterations');
-    const all = [...reported, ...result.iterations];
-    expect(all.at(-1)).toMatchObject({ number: 32, stress: expect.any(Number) as number });
-    expect(all.at(-2)).not.toHaveProperty('stress');
+  it('goes on until the finished part is fast enough, if it has just become too slow at the last iteration', async () => {
+    swingBars((number) => [30, 31].includes(number));
+    const { result } = await new FrequencyOptimizer(new FakeEngine(), createWorker).run({ ...SPEC, vibration: LEAST, parameters: { ...SPEC.parameters, volumeFraction: 1, maxIterations: 30, betaInterval: 1, betaMax: 8 } });
+    expect(result).toMatchObject({ ended: 'max-iterations', state: { iterations: 32 } });
   });
 
   let engine: FakeEngine;
   let workers: ReturnType<typeof createWorker>[];
-  let optimizer: CasesOptimizer;
+  let optimizer: FrequencyOptimizer;
   const start = (options = {}) => {
     engine = new FakeEngine(options);
     workers = [];
-    optimizer = new CasesOptimizer(engine, () => {
+    optimizer = new FrequencyOptimizer(engine, () => {
       const worker = createWorker();
       workers.push(worker);
       return worker;
@@ -413,7 +287,7 @@ describe('the optimizer', () => {
     const reports: OptimizeProgress[] = [];
     const sharper: number[] = [];
     let asked = 0;
-    optimizer = new CasesOptimizer(engine, () => {
+    optimizer = new FrequencyOptimizer(engine, () => {
       const worker = createWorker();
       const post = worker.postMessage.bind(worker);
       return Object.assign(worker, { postMessage: (...[sent, transfer]: Parameters<typeof post>) => {
@@ -433,7 +307,6 @@ describe('the optimizer', () => {
     expect(result.deformation).toBe(result.deformations[0]);
     const forces = result.deformations.map((d) => (typeof d === 'object' ? d.effects?.flatMap((e) => (e.type === 'moved' ? [e.force] : [])) : null));
     expect(forces).toEqual([[[0, 0, -1], [0, 0, 0]], [[0, 0, 0], [0, 2, 0]]]);
-    expect(all.at(-1)?.volume).toBeLessThan((all[0]?.volume ?? NaN) - 0.1);
   });
 
   it('stops, and goes on as if it had not', async () => {
@@ -451,21 +324,14 @@ describe('the optimizer', () => {
   });
 
   it('goes on with a part that weighs, from the saved state too', async () => {
-    const heavy: CasesSpec = { ...SPEC, conditions: [...SPEC.conditions, { type: 'body-force', force: [0, 0, -1] }] };
+    const heavy: FrequencySpec = { ...SPEC, conditions: [...SPEC.conditions, { type: 'body-force', force: [0, 0, -1] }] };
     const whole = (await optimizer.run(heavy)).result;
-    expect(whole.state.asymptotes).toHaveLength(6 * CELLS);
+    expect(whole.state.asymptotes).toHaveLength(4 * CELLS);
     const { result: { state } } = await optimizer.run({ ...heavy, parameters: { ...heavy.parameters, maxIterations: 8 } });
     const saved = structuredClone(state);
     expect((await optimizer.run({ kind: 'resume', maxIterations: 25 })).result.state).toEqual(whole.state);
     expect(state).toEqual(saved);
     expect((await optimizer.run({ ...heavy, from: saved })).result.state).toEqual(whole.state);
-  });
-
-  it('gives the densities at the nodes of a mesh that is no grid', async () => {
-    const mesh = { points: new Float64Array(24), cellSizes: Uint32Array.of(8), nodes: Uint32Array.from({ length: 8 }, (_, i) => i), nodeOfPoint: new Uint32Array(3), cellOfTriangle: new Uint32Array(1) };
-    const { result } = await optimizer.run({ ...SPEC, mesh });
-    expect(result.meshDensity).toHaveLength(8);
-    expect((await optimizer.run(SPEC)).result).not.toHaveProperty('meshDensity');
   });
 
   it('ends once no cell changes any more', async () => {
