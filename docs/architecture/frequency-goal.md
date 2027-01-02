@@ -107,9 +107,10 @@ $`r`$ is the ratio of its $`\mu_1`$ to the $`\bar\mu`$ of the design, and 1 befo
 no frequency; the volume then grows by 10 % per iteration until it does. $`r`$ is saved with the design, so that a run that is resumed continues
 unchanged.
 
-**Result.** The volume settles where the frequency is 1 % above the limit. With light devices the struts can become about as thin as a cell. Single ones
-then appear and disappear until the end, and the frequency jumps with them. [`keepsBest`](optimization.md#best-design-of-a-run-with-a-limit)
-returns the lightest design that meets the limit in place of the last one.
+**Result.** The volume settles where the frequency is 1 % above the limit. With little material the struts can become about as thin as a cell. Single
+ones then appear and disappear until the end, and the frequency jumps with them: of the arm below, with cells of 1.67 mm and a limit of 150 Hz, about
+one design in 15 after iteration 100 was up to 20 % too slow. [`keepsBest`](optimization.md#best-design-of-a-run-with-a-limit) returns the lightest
+design that meets the limit in place of the last one.
 
 ## Validation
 
@@ -122,11 +123,11 @@ returns the lightest design that meets the limit in place of the last one.
 | Arm with a device beside its end, 30 % of the material: meters instead of millimeters | 207.6 Hz | 207.6 Hz |
 | The same with cells of 1.67 mm instead of 2.5 mm | 207.6 Hz | 209.0 Hz |
 | A half and a quarter of the arm, with one device and with two, also with loads, a contact and on a mesh | The whole part | Deviation of the frequency up to 0.003 % in the first four iterations. Later the two designs drift apart, because many designs are nearly equally good. Each increase of $`\beta`$ enlarges the difference to up to 13 % for a few iterations. After 90 iterations it is at most 1 % in 12 pairs of runs, in either direction |
-| Least frequency of 150 Hz for this arm, 130 iterations | 150 Hz | 151.2 Hz with 18.2 % of the material |
-| The same in meters, and with cells of 1.67 mm | 18.2 % | 18.2 % and 18.9 % |
-| Least frequency of 250 Hz | 250 Hz | 252.6 Hz with 40.1 % |
-| Highest frequency with this material after 130 iterations | 252.6 Hz | 244.9 Hz |
-| Least frequency of 100 Hz with a light device of 0.1 kg and `keepsBest` | 100 Hz | 176 Hz with 9.7 %; the last design has only 37 Hz |
+| Least frequency of 150 Hz for this arm, 130 iterations | 150 Hz | 151.4 Hz with 18.2 % of the material |
+| The same in meters, and with cells of 1.67 mm, with `keepsBest` | 18.1 % | 18.1 % and 18.1 % |
+| Least frequency of 250 Hz | 250 Hz | 252.6 Hz with 40.2 % |
+| Highest frequency with this material after 130 iterations | 252.6 Hz | 243.4 Hz |
+| Least frequency of 100 Hz with a light device of 0.1 kg and `keepsBest` | 100 Hz | 156 Hz with 10.0 %; the last design has only 89 Hz |
 
 "The arm" is a block of 80 × 20 × 20 mm held at one end, with a device of 2 kg whose center of gravity is 20 mm beside the other end.
 
