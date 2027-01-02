@@ -56,20 +56,22 @@ limit. The goal is a share slightly below 1, because the values of two meshes of
 
 The strictest limit is the one whose share is farthest above its goal. The logarithm of its share divided by the goal is brought to between -1 % and 0
 with the secant method, bounded by the shifts known to be too thin and too thick. The first step estimates that the share changes as much as the volume.
-Usually two to four rounds are enough, at most ten are done.
+Usually three to six rounds are enough, at most ten are done.
 
 The surface moves by at most 1.5 cells of the optimization. Larger changes are better left to another optimization with more or less material, because it
-can also change the layout. The result states in this case whether the limits are violated or leave a reserve. If the part falls apart or
-no mesh follows it, the program goes back halfway to the last shift that kept the limits. A part without a mesh has either become too thin, or a mesh
-fits again a little farther on. The program therefore tries at most twice to get past such a shift. It stops a tenth of a cell before a shift that
-failed, and if nothing thinner could be calculated, the result states that the limits leave a reserve. If no shift that keeps the limits is known yet,
-the program tries another one right beside the one without a mesh. The result is the lightest part that keeps all limits, or
-the one that violates them least.
+can also change the layout. The result states in this case whether the limits are violated or leave a reserve.
+
+If the part falls apart or no mesh follows it, the program goes back halfway to the last shift that kept the limits, or to the one that was too thin if
+none has kept them yet. A part without a mesh has either become too thin, or a mesh fits again a little farther on. The program therefore tries at most
+twice to get past such a shift. It stops a tenth of a cell before a shift that failed. If the best part then uses clearly less than the limits allow,
+the result states that they leave a reserve. The result is the lightest part that keeps all limits, or the one that violates them least.
 
 ## Recalculation
 
-Each round uses the [recalculation](results.md) on a body-fitted mesh, with one size of cells. They are as large as those of the
-optimization, but large enough that the part has about 100,000 of them at most: more cells multiply the time and hardly change the values.
+Each round uses the [recalculation](results.md) on a body-fitted mesh, with one size of cells for all rounds. They are as large as
+those of the optimization, but the part has between about 20,000 and 100,000 of them. With fewer, thin places are too stiff and often no mesh follows
+them; more multiply the time and hardly change the values. If the mesh is refused, up to eight smaller sizes are tried, and only two as soon as a part
+that keeps the limits is known. Pieces that are not connected with the part and smaller than a cell of the optimization are left out.
 
 The natural frequency is calculated on the same mesh, as cells of a grid make thin walls too stiff. Mass is lumped at the nodes, and carried masses follow
 the mean movement of their faces as described for [natural frequencies](eigenvalues.md). Lowest eigenvalues are found with the block Davidson method,

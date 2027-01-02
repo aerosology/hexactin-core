@@ -17,14 +17,18 @@ const OF_DISPLACEMENT: f64 = 0.99;
 const OF_FREQUENCY: f64 = 0.995;
 /// So close to that it is enough. On an axis that turns shares into steps of the same size: 1 %
 const CLOSE: f64 = 0.01;
+/// More than what values jump by between two shifts, such as where a thin strut breaks
+const RESERVE: f64 = 0.05;
 const MOST_ROUNDS: usize = 10;
 /// The farthest that the surface moves, in cells of the optimization: more of a change is the task of another run.
 const REACH: f64 = 1.5;
 /// More cells of the recalculation than this take minutes for each round and hardly change the values.
 const MOST_CELLS: f64 = 1e5;
+/// With fewer cells than this thin places are too stiff, and often no mesh follows them.
+const FEWEST_CELLS: f64 = 2e4;
 /// Close enough to a shift that leaves no part to calculate, in cells of the optimization: finding that out takes the longest.
 const CLOSE_TO_NONE: f64 = 0.1;
-/// So much farther, in cells of the optimization, if no mesh fits the result as it is or a thicker one.
+/// So much farther, in cells of the optimization, if no mesh fits the result as it is.
 const ASIDE: f64 = 0.02;
 const MOST_ASIDE: usize = 3;
 /// So often a shift beyond one that no mesh fits is tried: finding out that none fits takes longer than a round.
@@ -111,7 +115,6 @@ pub struct Adjustment {
     /// A shift that no mesh fits, and what was too thin before: often a mesh fits again farther on.
     gap: Option<(f64, Option<At>)>,
     gaps: usize,
-    last_was_thin: Option<bool>,
     next: f64,
     tried: Vec<Tried>,
     best: Option<usize>,
@@ -146,6 +149,7 @@ impl Adjustment {
         limits.check()?;
         check(shape.conditions)?;
         let cell = shape.cell;
+        let across = |volume: f64| pow(volume, 1.0 / 3.0);
         let shifting = Shifting::new(shape, limits.thickness, REACH * cell, cx)?;
         Ok(Self {
             held: Held::new(shape.part, shape.conditions, cx)?,
@@ -154,12 +158,11 @@ impl Adjustment {
             shifting,
             limits,
             cell,
-            size: cell.max(pow(volume / MOST_CELLS, 1.0 / 3.0)),
+            size: cell.clamp(across(volume / MOST_CELLS), across(volume / FEWEST_CELLS)),
             thin: None,
             thick: None,
             gap: None,
             gaps: 0,
-            last_was_thin: None,
             next: 0.0,
             tried: vec![],
             best: None,
@@ -195,6 +198,11 @@ impl Adjustment {
             .ways(points, self.best().map_or(0.0, |best| best.shift), cx)
     }
 
+    /// Whether a shift that holds is known, so that one without a mesh may be given up early
+    pub fn can_go_back(&self) -> bool {
+        self.thick.is_some()
+    }
+
     /// The first one is the result as it is.
     pub fn tried(&self) -> &[Tried] {
         &self.tried
@@ -205,13 +213,15 @@ impl Adjustment {
         self.best.map(|n| &self.tried[n])
     }
 
-    /// Whether the surface could not move any farther inwards, though the limits allow more
+    /// Whether the limits allow clearly more than the best part uses, because nothing thinner that holds could be calculated
     pub fn has_reserve(&self) -> bool {
         let thin = self.gap.map_or(self.thin, |gap| gap.1);
-        thin.is_none_or(|thin| thin.1.is_infinite())
-            && self
-                .best()
-                .is_some_and(|best| self.goal(best.used, best.strictest) < -CLOSE)
+        let least = match thin {
+            Some((_, over)) if over.is_finite() => RESERVE,
+            _ => CLOSE,
+        };
+        self.best()
+            .is_some_and(|best| best.holds() && self.goal(best.used, best.strictest) < -least)
     }
 
     fn goal(&self, used: f64, limit: Limit) -> f64 {
@@ -282,13 +292,19 @@ impl Adjustment {
     }
 
     /// In the place of `learn` if no mesh fits: whether another shift is worth its time. Either the part has become too thin or it is
-    /// chance, so the search goes back and then tries to get past this shift. Without one that holds another one right beside it helps.
+    /// chance, so the search goes back and then tries to get past this shift. Without one that holds it goes halfway back to the one that
+    /// is too thin, and if nothing is known yet, right beside.
     pub fn vary(&mut self) -> bool {
         if self.thick.is_some() {
             self.gap.get_or_insert((self.next, self.thin));
             return self.learn_apart();
         }
         self.aside += 1;
+        self.rounds += 1;
+        if let Some(thin) = self.thin {
+            self.next = 0.5 * (thin.0 + self.next);
+            return self.aside <= MOST_ASIDE && self.rounds < MOST_ROUNDS;
+        }
         let step = ASIDE * self.cell * if self.aside.is_multiple_of(2) { -1.0 } else { 1.0 };
         self.next += self.aside as f64 * step;
         self.next.abs() <= REACH * self.cell && self.aside <= MOST_ASIDE
@@ -304,23 +320,23 @@ impl Adjustment {
             self.gaps += 1;
         }
         let (before_thin, before_thick) = (self.thin, self.thick);
-        // Values scatter, so what was learned last may contradict the rest: it counts. If the same side comes closer again, the value
-        // of the other one is halved, otherwise a steep one there would make the search creep.
-        let halved = |(shift, over): At| (shift, 0.5 * over);
+        // Values scatter, so what was learned last may contradict the rest: it counts.
         if now.1 > 0.0 {
-            self.thick = self.thick.filter(|thick| thick.0 > now.0);
-            if self.last_was_thin == Some(true) {
-                self.thick = self.thick.map(halved);
-            }
             self.thin = Some(now);
+            self.thick = self.thick.filter(|thick| thick.0 > now.0);
         } else {
-            self.thin = self.thin.filter(|thin| thin.0 < now.0);
-            if self.last_was_thin == Some(false) {
-                self.thin = self.thin.map(halved);
-            }
             self.thick = Some(now);
+            self.thin = self.thin.filter(|thin| thin.0 < now.0);
         }
-        self.last_was_thin = Some(now.1 > 0.0);
+        let slope_to = |other: Option<At>| {
+            other
+                .filter(|other| other.1.is_finite())
+                .map(|other| (now.1 - other.1) / (now.0 - other.0))
+                .filter(|slope| *slope < 0.0)
+        };
+        // Of the one before on the same side
+        let other = if now.1 > 0.0 { before_thin } else { before_thick };
+        let goal = -0.5 * CLOSE;
         self.next = match (self.thin, self.thick) {
             (Some(thin), Some(thick)) => {
                 let wide = thick.0 - thin.0;
@@ -328,24 +344,21 @@ impl Adjustment {
                 if wide < close * self.cell {
                     return false;
                 }
-                let goal = -0.5 * CLOSE;
-                let share = if thin.1.is_finite() {
-                    (thin.1 - goal) / (thin.1 - thick.1)
-                } else {
+                let share = if thin.1.is_infinite() {
                     0.5
+                } else if let Some(slope) = slope_to(other) {
+                    // The other side may be far away, and a line to it would make the search creep.
+                    (now.0 + (goal - now.1) / slope - thin.0) / wide
+                } else {
+                    (thin.1 - goal) / (thin.1 - thick.1)
                 };
                 // Not right beside one of them again
-                thin.0 + wide * share.clamp(0.1, 0.9)
+                thin.0 + wide * share.clamp(0.05, 0.95)
             }
             // Only one side is known.
             _ => {
-                let other = if now.1 > 0.0 { before_thin } else { before_thick };
-                let slope = other
-                    .filter(|other| other.1.is_finite())
-                    .map(|other| (now.1 - other.1) / (now.0 - other.0));
                 // A moved surface changes the volume by its area, and stiffness by about the same share.
-                let slope = slope.filter(|slope| *slope < 0.0).unwrap_or(-self.area / volume);
-                let step = (-0.5 * CLOSE - now.1) / slope;
+                let step = (goal - now.1) / slope_to(other).unwrap_or(-self.area / volume);
                 let last = other.map_or(0.5 * reach, |other| 3.0 * (now.0 - other.0).abs());
                 (now.0 + step.clamp(-last, last)).clamp(-reach, reach)
             }
@@ -419,13 +432,17 @@ mod tests {
             search.next = -0.4;
             assert!(search.find_next((-0.4, -0.5), 1800.0));
             assert!(search.shift() < -0.85 && search.shift() > -1.5, "{}", search.shift());
+            assert!(search.has_reserve(), "half of the limit");
+            search.tried[0].used = 0.96;
             assert!(!search.has_reserve(), "a shift that is too thin is known");
+            search.thin = None;
+            assert!(search.has_reserve(), "nothing thinner was calculated");
+            search.tried[0].used = 0.5;
 
             // No room between the two: beyond it
             search.gap = Some((-0.5, Some((-1.5, 0.3))));
             search.thin = Some((-0.5, f64::INFINITY));
             search.thick = Some((0.0, -0.7));
-            search.last_was_thin = None;
             search.next = -0.45;
             assert!(search.find_next((-0.45, -0.02), 1800.0));
             assert!((search.shift() + 0.6).abs() < 1e-9, "{}", search.shift());
@@ -434,10 +451,53 @@ mod tests {
             search.thin = Some((0.0, 0.1));
             search.next = 0.5;
             assert!(search.vary());
+            assert_eq!(search.shift(), 0.25, "back to the one that is too thin");
+
+            search.thin = None;
+            search.next = 0.0;
+            assert!(search.vary());
             assert!(
-                (search.shift() - 0.5).abs() < 0.1,
-                "beside a thicker one that no mesh fits"
+                search.shift() != 0.0 && search.shift().abs() < 0.1,
+                "right beside the result"
             );
+        });
+    }
+
+    #[test]
+    fn a_limit_is_met_in_a_few_rounds_also_from_far_away() {
+        with(2, |cx| {
+            let part = block([0.0; 3], [20.0; 3]);
+            let result = block([5.0, 5.0, 0.0], [15.0, 15.0, 20.0]);
+            let shape = Shape {
+                surface: &result,
+                part: &part,
+                conditions: &[],
+                together: &[],
+                pockets: &[],
+                cell: 2.5,
+            };
+            let limits = Limits {
+                displacement: Some(1.0),
+                ..Limits::default()
+            };
+            // What a bending wall uses of its limit, thinner than the volume tells and thicker
+            for (thick, used) in [
+                (2.0f64, 1.2f64),
+                (2.0, 3.0),
+                (6.0, 1.2),
+                (6.0, 0.8),
+                (10.0, 0.5),
+                (10.0, 0.9),
+            ] {
+                let mut search = Adjustment::new(&shape, limits, 2000.0, 0.0, cx).unwrap();
+                let over = |shift: f64| ln(used * pow(thick / (thick + 2.0 * shift), 3.0));
+                let mut rounds = 1;
+                while !(-CLOSE..=0.0).contains(&over(search.shift())) {
+                    assert!(search.find_next((search.shift(), over(search.shift())), 2000.0));
+                    rounds += 1;
+                }
+                assert!(rounds <= 6, "{rounds} for {thick} and {used}");
+            }
         });
     }
 }

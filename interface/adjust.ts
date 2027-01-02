@@ -47,11 +47,11 @@ export interface AdjustSurfaceResult {
   readonly shift: number;
   /** Before it is cut with the part: `around` of `save-result` and `recalculate`. */
   readonly around: Surface;
-  /** The part, with the highest stress of all loads and the displacement under the first one at its points. */
+  /** The part, with the highest stress of all loads and the displacement under the last one at its points. */
   readonly surface: Surface;
   readonly stress: Float32Array;
   readonly displacement: Float32Array;
-  /** x, y, z of each of its points: from where it has come, to where it is; 0 where nothing has moved. */
+  /** x, y, z of each of its points: from where it has come, to where it is; 0 away from what has moved. */
   readonly ways: Float32Array;
   /** Of the result as it was, calculated in the same way. */
   readonly before: AdjustedValues;
@@ -59,7 +59,7 @@ export interface AdjustSurfaceResult {
   readonly strictest: 'stress' | 'displacement' | 'frequency';
   /** Otherwise this is the part that lacks least: more material in the optimization helps. */
   readonly holds: boolean;
-  /** The surface could not move any farther inwards, though the limits allow more: less material in the optimization makes a lighter part. */
+  /** The limits allow clearly more, but nothing thinner that holds could be calculated: less material in the optimization makes a lighter part. */
   readonly hasReserve: boolean;
   /** So many times the part was calculated to the end. */
   readonly rounds: number;

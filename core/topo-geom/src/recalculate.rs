@@ -35,6 +35,8 @@ const APART: usize = 5;
 const MORE: usize = 2;
 /// Sizes to try for one mesh.
 const TRIES: usize = 9;
+/// The same where another shape is as good: if none of these fits, the others rarely do.
+const TRIES_IN_SEARCH: usize = 3;
 /// Computed ones, in the volume of the result. The mesh has up to a quarter more and takes about 4.5 kB for each
 /// (measured), of the 4 GB that a browser gives a page. So many take about a minute, refused meshes as well.
 const MOST_CELLS: f64 = 6e5;
@@ -150,6 +152,7 @@ pub struct Recalculation {
     first: usize,
     /// Without a second mesh to compare with
     once: bool,
+    tries: usize,
     swinging: Option<Swinging>,
     /// Of the mesh in work, once it is known
     frequency: Option<f64>,
@@ -352,6 +355,7 @@ impl Recalculation {
             grid,
             first: 0,
             once: false,
+            tries: TRIES,
             swinging: None,
             frequency: None,
             stage: Stage::Fit(0),
@@ -362,6 +366,12 @@ impl Recalculation {
     /// Ends after the first mesh: enough where the next shape is found from the values.
     pub fn once(mut self) -> Self {
         self.once = true;
+        self
+    }
+
+    /// Gives a shape up early that no mesh fits, for a search that can go on with another one.
+    pub fn in_search(mut self) -> Self {
+        self.tries = TRIES_IN_SEARCH;
         self
     }
 
@@ -378,7 +388,7 @@ impl Recalculation {
             (false, false) => (0.3, 0.7),
         };
         let more = |share: f64| start + share * part;
-        let tried = |number: usize| more(0.3 * (number - self.first) as f64 / TRIES as f64);
+        let tried = |number: usize| more(0.3 * (number - self.first) as f64 / self.tries as f64);
         // The search for a frequency takes about as long as a few loads.
         let (swings, loads) = (if self.swinging.is_some() { 0.3 } else { 0.0 }, self.loads.len() as f64);
         let solved = |load: usize| 0.4 + swings + (0.6 - swings) * load as f64 / loads;
@@ -418,7 +428,7 @@ impl Recalculation {
 
     /// Goes on after a mesh that was refused.
     fn after(&self, number: usize, refused: JobError, smaller: bool) -> Result<Stage, JobError> {
-        if smaller && number + 1 < self.first + TRIES {
+        if smaller && number + 1 < self.first + self.tries {
             Ok(Stage::Fit(number + 1))
         } else if self.done.is_some() {
             Ok(Stage::Done)

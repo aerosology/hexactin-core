@@ -134,6 +134,11 @@ impl SurfaceAdjustment {
         })
     }
 
+    /// Whether a shape without a mesh may be given up early
+    pub fn can_go_back(&self) -> bool {
+        self.job.can_go_back()
+    }
+
     /// In the place of `learn` if the part came apart; false if another shift is not worth its time.
     pub fn learn_apart(&mut self) -> bool {
         self.job.learn_apart()

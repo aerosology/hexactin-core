@@ -52,6 +52,14 @@ impl RecalculationJob {
         Ok(Self { id, job, held })
     }
 
+    /// Gives up early if no mesh fits.
+    pub fn in_search(self) -> RecalculationJob {
+        Self {
+            job: self.job.in_search(),
+            ..self
+        }
+    }
+
     /// Finds the lowest natural frequency too. `masses`: mass, x, y and z of each, for which `pulls` has a total force of 1 along x on its faces
     pub fn swinging(self, density: f64, masses: &[f64], pulls: &mut PartProblem) -> Result<RecalculationJob, Failure> {
         let (masses, rest) = masses.as_chunks::<4>();

@@ -96,12 +96,13 @@ impl AdjustEntry {
     }
 }
 
-/// The inner error if no mesh fits it
+/// The inner error if no mesh fits it, which is found out sooner if the search `can_go_back`
 fn calculate(
     surface: &Surface,
     part: &Computed,
     swinging: Option<&Swinging>,
     size: f64,
+    can_go_back: bool,
     cx: &Context<'_>,
 ) -> Result<std::result::Result<Recalculated, String>> {
     let each = by_load(&part.conditions, &part.together);
@@ -113,6 +114,9 @@ fn calculate(
     };
     let job = Recalculation::of_loads(surface.clone(), &part.surface, part.material, each, size, grid, cx)?;
     let mut job = job.once();
+    if can_go_back {
+        job = job.in_search();
+    }
     if let Some(swinging) = swinging {
         job = job.swinging(swinging.clone());
     }
@@ -183,38 +187,44 @@ pub fn adjust(part: &Computed, how: &Adjust, solid: &Surface, cx: &Context<'_>) 
     let mut adjustment = Adjustment::new(&shape, how.limits, volume, how.beside, cx)?;
     let size = adjustment.size();
     let mut best = None;
-    loop {
+    // Whether another round follows
+    let mut round = |best: &mut Option<Surface>| -> Result<bool> {
         let (surface, volume) = match adjustment.surface(cx)? {
             None => (result.clone(), volume),
             Some(moved) => {
                 let deviation = DEVIATION * adjustment.fineness();
-                let cut = cut::cut(&moved, &part.surface, deviation, &faces_of(&part.conditions), &pockets)?;
-                if !cut.joined {
-                    if adjustment.learn_apart() {
-                        continue;
-                    }
-                    break;
-                }
-                // The cut may leave crumbs at the sides of the part, which no cell fits into.
-                let bodies = || cut.kept.iter().filter(|b| b.volume > size * size * size);
+                let cut = cut::cut(&moved, &part.surface, deviation, &faces_of(&part.conditions), &pockets);
+                // The cut may leave crumbs at the sides of the part, which no cell of the optimization fits into.
+                let is_whole = |b: &&cut::Body| b.volume > cell * cell * cell;
+                let cut = cut
+                    .ok()
+                    .filter(|cut| cut.joined && cut.kept.iter().any(|b| is_whole(&b)));
+                let Some(cut) = cut else {
+                    return Ok(adjustment.learn_apart());
+                };
+                let bodies = || cut.kept.iter().filter(is_whole);
                 let surface = tidy(&cut.surface, bodies().flat_map(|b| b.shells.iter().flatten().copied()));
                 (surface, bodies().map(|b| b.volume).sum())
             }
         };
-        let values = match calculate(&surface, part, how.swinging.as_ref(), size, cx) {
-            Ok(Ok(values)) => values,
-            Ok(Err(_)) if adjustment.vary() => continue,
-            Ok(Err(why)) if best.is_none() => return Err(why.into()),
-            Err(e) if best.is_none() => return Err(e),
-            // The best so far holds all the same.
-            _ => break,
+        let can_go_back = adjustment.can_go_back();
+        let values = match calculate(&surface, part, how.swinging.as_ref(), size, can_go_back, cx)? {
+            Ok(values) => values,
+            Err(_) if adjustment.vary() => return Ok(true),
+            Err(why) => return Err(why.into()),
         };
         let learned = adjustment.learn(volume, &values, cx)?;
         if learned.is_best {
-            best = Some(surface);
+            *best = Some(surface);
         }
-        if learned.is_enough {
-            break;
+        Ok(!learned.is_enough)
+    };
+    loop {
+        match round(&mut best) {
+            Ok(true) => {}
+            Err(e) if best.is_none() => return Err(e),
+            // The best so far holds all the same.
+            Ok(false) | Err(_) => break,
         }
     }
     let surface = best.ok_or("there is no part")?;
@@ -338,6 +348,9 @@ mod tests {
                 let found = half(wanted, 1.0, 1.0);
                 // The edges of the bar are as blunt as its cells are large.
                 assert!((found - wanted).abs() < 0.25, "{wanted}: {found}");
+                if wanted > HALF {
+                    continue;
+                }
                 let other = half(wanted, 1e-3, 1.0);
                 assert!((other - found).abs() < 1e-3, "{found} {other}");
                 let finer = half(wanted, 1.0, 0.5);
@@ -357,6 +370,16 @@ mod tests {
             let (surface, said) = adjust(&part, &limited(bends(2.0), 5.0, 1.0), &solid, cx).unwrap();
             assert!(said.contains("with a reserve"), "{said}");
             assert!((half_of(&surface, 1.0) - 2.5).abs() < 0.02);
+        });
+    }
+
+    #[test]
+    fn a_step_that_leaves_nothing_is_taken_back() {
+        with(4, |cx| {
+            // The first step may be 4.5, more than half of the bar.
+            let (part, solid) = bar(1.0, 6.0, cx);
+            let (_, said) = adjust(&part, &limited(bends(1.5), 0.0, 1.0), &solid, cx).unwrap();
+            assert!(said.contains("moved by -") && said.contains("just holds"), "{said}");
         });
     }
 

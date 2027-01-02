@@ -269,7 +269,8 @@ impl Shifting {
         Ok(surface)
     }
 
-    /// From where the points of a part whose surface has moved by `shift` have come, to where they are; 0 where nothing has moved
+    /// From where the points of a part whose surface has moved by `shift` have come, to where they are; 0 away from what has moved.
+    /// Right beside it the sides of the part follow.
     pub fn ways(&self, points: &[Vec3], shift: f64, cx: &Context<'_>) -> Result<Vec<Vec3>, JobError> {
         const AT_ONCE: usize = 1024;
         let mut ways = try_vec([0.0; 3], points.len())?;
