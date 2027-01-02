@@ -15,7 +15,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.17.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.18.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -125,6 +125,13 @@ described in [Rebuilding a result as struts](../docs/architecture/struts.md).
 From version 1.10.0 on `adjust-surface` moves the surface of a result evenly until the strictest of its limits just holds: a stress, a displacement or a
 natural frequency. Input and result are defined in [adjust.ts](adjust.ts). It takes the same result as `recalculate`, keeps the optimization of the core, and
 its surface `around` is passed to `save-result`. The method is described in [Adjusting the surface](../docs/architecture/adjust.md).
+
+### Curved faces
+
+From version 1.16.0 on `save-result` with `smooth` writes a STEP file whose free surface consists of curved faces instead of triangles. `deviation` is then how
+far these may be from the surface of the result and has to be above zero; a fifth of a cell is a good value. A few places can be farther off, and `farthest`
+of the result tells how far. Thin struts can gain or lose some volume, and `more` tells how much. An older core ignores the field and writes plane facets, so the page has to check `capabilities.version`. The method is
+described in [Curved faces for STEP](../docs/architecture/smooth.md).
 
 ### Using an optimizer of the page
 

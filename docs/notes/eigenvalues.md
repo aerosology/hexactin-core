@@ -46,8 +46,8 @@ full correction, the thin layer of material in such a cell would buckle by itsel
 **End of the search.** Every search gives up after 300 rounds. For natural frequencies this is an error, in an optimization the values are taken as they
 are. For buckling, the result contains the factors found so far, and `atMost` the last estimate as an upper limit of the next one.
 
-**Reliability.** Of 2500 random blocks with holes that were pulled, bent or compressed, each gave the same factors as a whole and by its share. In half
-of them at least one factor was found. The search is a numerical method without a proof, though: of 1700 random rows of 20 masses with both signs,
+**Reliability.** Of 2500 random blocks with holes that were pulled, bent or compressed, each gave the same factors as a whole and by its share. At
+least one factor was found in 1423 of them. The search is a numerical method without a proof, though: of 1700 random rows of 20 masses with both signs,
 10 ended without a factor that exists. In 8 of these, nine of ten masses had the sign that does not buckle.
 
 **Several loads.** Only the chosen load acts. The conditions of the others stay in place with a force of 0, so that every condition keeps its number.
@@ -72,10 +72,10 @@ not move.
 ## Computing times
 
 Measured in Chromium in a cloud environment with 4 processors, for the example bracket with cells of 1.25 mm and 15 % of the material, symmetric with
-respect to one plane. The memory is what the browser process needs beyond the 150 MB of the test page. Up to version 1.16.0 the search was written in
+respect to one plane. The memory is what the browser process needs beyond the 150 MB of the test page. Up to version 1.17.0 the search was written in
 TypeScript, a second core computed the other kind of shapes, and a part with bolts was computed as a whole.
 
-| Case | Up to 1.16.0 | Now |
+| Case | Up to 1.17.0 | Now |
 |---|--:|--:|
 | Natural frequencies | 9.2 s, 320 MB | 0.8 s, 60 MB |
 | Buckling | 10.9 s, 340 MB | 1.5 s, 60 MB |

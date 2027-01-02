@@ -132,6 +132,20 @@ describe('the bracket', () => {
     expect(cylinders(step.bytes)).toEqual(original);
   });
 
+  it('keeps its holes also between curved faces, and opens again', async () => {
+    const grid = cubes([80, 50, 60], 4);
+    const spec = { surface: bracket, grid, density: densityOf(grid, wavy), deviation: 0.8 };
+    const [stl, flat] = [await save({ ...spec, deviation: 0, format: 'stl' }), await save({ ...spec, deviation: 0.1, format: 'step', bytes: fixture('geometry/bracket.step') })];
+    const step = await save({ ...spec, format: 'step', smooth: true, bytes: fixture('geometry/bracket.step') });
+    expect(step.volume / stl.volume).toBeCloseTo(1, 1);
+    expect(step.farthest).toBeLessThan(2);
+    expect(step.faces.ofResult).toBeLessThan(flat.faces.ofResult / 2);
+    expect(cylinders(step.bytes)).toEqual(cylinders(fixture('geometry/bracket.step')));
+    const end = await engine.finish(++id, { type: 'start', id, spec: { kind: 'open-file', name: 'saved.step', bytes: new Uint8Array(step.bytes).buffer, angle: 30 } });
+    const report = end?.type === 'done' && end.result.kind === 'open-file' ? end.result.report : null;
+    expect((report?.volume ?? NaN) / step.volume).toBeCloseTo(1, 2);
+  });
+
   // Thin walls in waves, finer than the cells: many of them meet in edges and points.
   const waves = (h: number) => ([x, y, z]: Vec3) => 0.8 - 0.9 * Math.abs(Math.sin(x / h) * Math.cos(y / h) + Math.sin(y / h) * Math.cos(z / h) + Math.sin(z / h) * Math.cos(x / h));
   it.each([
