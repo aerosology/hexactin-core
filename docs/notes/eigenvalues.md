@@ -36,7 +36,7 @@ The architecture page explains why a single iteration of the solver per force is
 - **Multigrid levels for each kind.** Every kind is another stiffness matrix. Up to version 1.19.0 a change of the kind required a new setup of the
   multigrid levels on a grid, which took up to two thirds of an optimization with a frequency goal. `core/topo-core/src/grid/multigrid/kept.rs`
   therefore keeps those of every kind until the density changes. For loads, which are solved one after another, nothing is kept. The forces of a round
-  are still sorted by kind, because on free meshes the matrix of the finest level is assembled again with each change.
+  are still sorted by kind: with each change a free mesh assembles the matrix of its finest level again, and a graphics card gets all levels anew.
 - **Buckling.** Strain and thickness are determined as on the whole part. On a half, a strut that lies on the plane of symmetry would otherwise
   appear only half as thick.
 

@@ -1,12 +1,14 @@
 //! A share of a part that its mirror plane holds in another way under each load, where the density stays while the loads change.
 
 use super::{CellKind, Discretization, Grid, Mesh};
+use crate::accelerator::{Accelerator, Answer, System};
 use crate::grid::{Cubes, corners};
 use crate::job::{CancelWord, Context};
 use crate::mesh::Free;
 use crate::pool::NativePool;
 use crate::problem::{FaceSpring, Material, Parameters, Problem};
 use crate::symmetry::{Image, Images, Loads, Turn};
+use std::sync::{Arc, Mutex};
 
 const CELLS: [usize; 3] = [20, 8, 10];
 const WAYS: [Loads; 2] = [Loads::Kept, Loads::Reversed];
@@ -174,6 +176,52 @@ fn a_part_that_is_held_in_another_way_keeps_its_density() {
             assert!(
                 iterations <= most + most / 5 + 1,
                 "{name}, step {n}: {iterations} {most}"
+            );
+        }
+    }
+}
+
+/// Keeps of the last system what depends on the load.
+struct Card(Arc<Mutex<(Vec<u32>, Vec<f32>)>>);
+
+impl Accelerator for Card {
+    fn set(&mut self, system: &System<'_>) -> bool {
+        *self.0.lock().unwrap() = (system.fixed.to_vec(), system.direct.to_vec());
+        true
+    }
+
+    /// The processor solves in its place.
+    fn solve(&mut self, _: &[Vec<f32>; 3], _: &mut [Vec<f32>; 3], _: f64, _: f64) -> Option<Answer> {
+        None
+    }
+}
+
+#[test]
+fn a_graphics_card_gets_the_system_of_the_present_load() {
+    let density = vec![0.3; grid().node_count()];
+    let (pool, cancel) = (NativePool::new(3).unwrap(), CancelWord::new());
+    let cx = &Context {
+        pool: &pool,
+        cancel: &cancel,
+        id: 1,
+    };
+    for loads in [0, 2] {
+        let with_card = || {
+            let (mut on, seen) = (cubes(loads), Arc::default());
+            on.accelerate(Box::new(Card(Arc::clone(&seen))));
+            on.set_density(cx, &density).unwrap();
+            (on, seen)
+        };
+        let (mut on, seen) = with_card();
+        for number in [0, 1, 0, 1] {
+            let (mut fresh, known) = with_card();
+            for on in [&mut on, &mut fresh] {
+                on.set_load(number).unwrap();
+                solved(on, cx);
+            }
+            assert!(
+                *seen.lock().unwrap() == *known.lock().unwrap(),
+                "{loads} loads, {number}"
             );
         }
     }

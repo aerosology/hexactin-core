@@ -573,6 +573,7 @@ impl Discretization for Cubes {
         let others = self.others.iter().map(|other| &other.held);
         let held: Vec<_> = std::iter::once(&self.held).chain(others).collect();
         self.accelerator = Accelerated::new(device, &self.layout, &held).ok();
+        self.on_card = false;
     }
 
     fn release(&mut self) -> Option<Box<dyn Accelerator>> {
