@@ -39,18 +39,21 @@ function distance(p: Vec3, [from, to]: readonly [Vec3, Vec3]): number {
 }
 
 /** What `design-struts` gives for them, in other units. */
-function designed(scale: number): { readonly around: Surface; readonly struts: Struts } {
+function designed(scale: number, all = ENDS): { readonly around: Surface; readonly struts: Struts } {
   const [size, cells, origin] = [0.2, [70, 30, 90], [-7.03, -2.51, -2.02]] as const;
   const density: number[] = [];
   for (let k = 0; k <= cells[2]; k++) for (let j = 0; j <= cells[1]; j++) for (let i = 0; i <= cells[0]; i++) {
     const p: Vec3 = [origin[0] + i * size, origin[1] + j * size, origin[2] + k * size];
-    const sum = ENDS.reduce((all, ends) => all + Math.exp(-distance(p, ends) / 0.1), 0);
+    const sum = all.reduce((sum, ends) => sum + Math.exp(-distance(p, ends) / 0.1), 0);
     density.push(Math.min(2, Math.max(0, 1 + 0.05 * Math.log(sum) / size)));
   }
   const surface = new api.IsoSurface(1, Uint32Array.from(cells), Float64Array.of(size, size, size), Float64Array.from(origin), Float32Array.from(density), 1);
   return {
     around: { points: surface.points().map((x) => x * scale), triangles: surface.triangles() },
-    struts: { joints: Float64Array.from(ENDS.flat(2), (x) => x * scale), ends: Uint32Array.of(0, 1, 2, 3, 4, 5), diameters: Float64Array.of(scale, scale, scale), added: new Uint8Array(3) },
+    struts: {
+      joints: Float64Array.from(all.flat(2), (x) => x * scale), ends: Uint32Array.from({ length: 2 * all.length }, (_, e) => e),
+      diameters: new Float64Array(all.length).fill(scale), added: new Uint8Array(all.length),
+    },
   };
 }
 
@@ -99,6 +102,15 @@ describe('a STEP file of struts', () => {
       expect(file.radii).toHaveLength(3);
       expect(file.volume / scale ** 3).toBeCloseTo(read((await save()).bytes).volume, 4);
     }
+  });
+
+  it('is saved also if no strut is round anywhere', async () => {
+    const beside = designed(1, [[[-3, 0, 2], [3, 0, 2]], [[-3, 1.3, 2], [3, 1.3, 2]]]);
+    const { radii, ...file } = read((await save(1, beside)).bytes);
+    expect(file).toMatchObject({ isValid: true, solids: 2 });
+    expect(radii).toEqual([]);
+    const stl = await save(1, { ...beside, format: 'stl', deviation: 0 });
+    expect(Math.abs(file.volume / stl.volume - 1)).toBeLessThan(0.02);
   });
 
   it('has true cylinders for the round holes of a part of triangles too', async () => {

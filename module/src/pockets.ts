@@ -8,14 +8,14 @@ type Shape = ReturnType<OcctKernel['importStep']>;
 /** Of the circle, whose polygon has the same area. */
 const SIDES = 128;
 /** So much longer beyond the open end than the pocket, as a share of its radius: no skin may stay there. */
-const LONGER = 0.01;
+export const LONGER = 0.01;
 /** Half a cell of a mesh, in cells of the grid that its density is read off to; some are larger than others. */
 const HALF_OF_MESH = 2;
 /** As a share of a distance, as in the core: a center exactly on the floor belongs to the pocket. */
 const ROUNDING = 1e-9;
 
 /** Along the pocket from its floor, and two directions across it, all of length 1. */
-function frameOf({ from, to }: Pocket): { readonly u: Point; readonly v: Point; readonly along: Point; readonly length: number } {
+export function frameOf({ from, to }: Pocket): { readonly u: Point; readonly v: Point; readonly along: Point; readonly length: number } {
   const way = minus(to, from);
   const length = Math.hypot(...way);
   const along: Point = [way[0] / length, way[1] / length, way[2] / length];

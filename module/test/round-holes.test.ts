@@ -33,10 +33,11 @@ const roughly = (holes: ReturnType<typeof withoutRoundHoles>['holes']) =>
 describe('round holes of a part of triangles', () => {
   it('are found with their place and radius, and filled', () => {
     const through = withoutRoundHoles(surfaceOf(block().subtract(drill(3, -1, 7)).translate(1, 2, 3)));
-    expect(roughly(through.holes)).toEqual([[[100, 200, 297], [100, 200, 900], 300]]);
+    expect(roughly(through.holes)).toEqual([[[100, 200, 300], [100, 200, 903], 300]]);
     expect(volumeOf(through.surface)).toBeCloseTo(20 * 16 * 6, 6);
+    expect(through.holes[0]?.volume).toBeCloseTo(Math.PI * 9 * 6, 6);
     const blind = withoutRoundHoles(surfaceOf(block().subtract(drill(2, 2, 7, 12))));
-    expect(blind.holes).toEqual([{ from: [expect.closeTo(0, 9), expect.closeTo(0, 9), 2], to: [expect.closeTo(0, 9), expect.closeTo(0, 9), 6], radius: expect.closeTo(2, 9) as number }]);
+    expect(blind.holes).toEqual([{ from: [expect.closeTo(0, 9), expect.closeTo(0, 9), 2], to: [expect.closeTo(0, 9), expect.closeTo(0, 9), 6], radius: expect.closeTo(2, 9) as number, volume: expect.closeTo(Math.PI * 4 * 4, 6) as number }]);
     expect(volumeOf(blind.surface)).toBeCloseTo(20 * 16 * 6, 6);
   });
 
@@ -79,6 +80,10 @@ describe('round holes of a part of triangles', () => {
       block().subtract(drill(3, -1, 7).scale([1, 1.05, 1])),
       block().subtract(drill(3, 2, 4)),
       block().subtract(drill(3, -1, 7).intersect(block().translate(-7.25, 0, 0))),
+      // Something of the same body stands in the hole, or is right behind its oblique mouth.
+      block().subtract(drill(5, 1, 3, 8)).subtract(drill(2, 2, 7)).add(drill(0.3, 1, 5)),
+      block().subtract(drill(2, 0, 7).trimByPlane([0.5, 0, Math.sqrt(0.75)], 2 * Math.sqrt(0.75)))
+        .subtract(cutter.Manifold.cube([11, 10, 0.5], true).rotate([0, 30, 0]).translate(0, 0, 2)),
     ]) {
       const surface = surfaceOf(solid);
       expect(withoutRoundHoles(surface)).toEqual({ surface: { points: surface.points, triangles: surface.triangles }, holes: [] });

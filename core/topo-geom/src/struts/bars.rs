@@ -264,6 +264,9 @@ pub fn with_bars(
     if !(deviation > 0.0 && deviation.is_finite()) {
         return bad("the deviation has to be above zero");
     }
+    if struts.is_empty() {
+        return bad("there are no struts");
+    }
     if surface
         .triangles
         .as_flattened()
@@ -305,7 +308,7 @@ pub fn with_bars(
             for corners in [[low[i], low[j], high[j]], [low[i], high[j], high[i]]] {
                 let corners = corners.map(|p| numbers[p as usize]);
                 let [Some(p), Some(q), Some(r)] = corners else {
-                    return bad("the surface of the struts is not closed");
+                    return bad("the surface is not that of these struts");
                 };
                 all.triangles.push([p, q, r]);
             }
@@ -317,6 +320,7 @@ pub fn with_bars(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fewer::distance;
     use crate::iso::iso_surface_of;
     use crate::surface::{measure, sides_by_edge};
     use topo_core::discretization::Grid;
@@ -415,6 +419,15 @@ mod tests {
                 // The cells of the surface add their own error.
                 assert!(PLAIN.distance(p).abs() < 0.06, "{p:?}: {}", PLAIN.distance(p));
             }
+        }
+        // Without those of the bars, which are exact
+        let joint = &after.triangles[..bars[0].first_triangle as usize];
+        let on_bar = after.triangles[bars[0].first_triangle as usize..].as_flattened();
+        for p in joint.as_flattened().iter().filter(|p| !on_bar.contains(p)) {
+            let p = after.points[*p as usize];
+            let to = |corners: &[u32; 3]| distance(p, corners.map(|q| before.points[q as usize]));
+            let off = before.triangles.iter().map(to).fold(f64::INFINITY, f64::min);
+            assert!(off <= 0.03 * (1.0 + 1e-9), "{p:?}: {off}");
         }
     }
 

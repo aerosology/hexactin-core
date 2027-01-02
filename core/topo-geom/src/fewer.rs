@@ -60,9 +60,9 @@ struct Work<'a> {
     around: Vec<Vec<u32>>,
     versions: Vec<u32>,
     fixed: &'a [bool],
-    old: &'a [Vec3],
-    /// Outwards at each of them
-    outwards: Vec<Vec3>,
+    old: &'a Surface,
+    /// Of the old triangles, those at each of its points
+    old_around: Vec<Vec<u32>>,
     /// Old points beside each triangle
     beside: Vec<Vec<u32>>,
     deviation: f64,
@@ -80,7 +80,7 @@ fn shape(corners: Corners) -> f64 {
     length(normal(corners)) / longest
 }
 
-fn distance(p: Vec3, [a, b, c]: Corners) -> f64 {
+pub(crate) fn distance(p: Vec3, [a, b, c]: Corners) -> f64 {
     let (ab, ac) = (sub(b, a), sub(c, a));
     let from = |q: Vec3| length(sub(p, q));
     let along = |q: Vec3| (dot(ab, sub(p, q)), dot(ac, sub(p, q)));
@@ -220,18 +220,19 @@ impl Work<'_> {
             }
             new.push((*t, corners));
         }
-        let old = star
-            .iter()
-            .flat_map(|(t, _)| &self.beside[*t as usize])
-            .map(|p| *p as usize);
-        let way = |p: usize| sub(step.at, self.old[p]);
-        let nearest = old.min_by(|p, q| dot(way(*p), way(*p)).total_cmp(&dot(way(*q), way(*q))));
-        if nearest.is_some_and(|p| dot(self.outwards[p], way(p)).abs() > self.deviation) {
+        let old = star.iter().flat_map(|(t, _)| &self.beside[*t as usize]);
+        let off = |p: &u32| length(sub(step.at, self.old.points[*p as usize]));
+        let nearest = old.min_by(|p, q| off(p).total_cmp(&off(q)))?;
+        let on_old = |t: &u32| self.old.triangles[*t as usize].map(|p| self.old.points[p as usize]);
+        let mut at_nearest = self.old_around[*nearest as usize].iter();
+        if at_nearest.all(|t| distance(step.at, on_old(t)) > self.deviation) {
             return None;
         }
         let mut beside: Vec<Vec<u32>> = vec![vec![]; new.len()];
         for p in star.iter().flat_map(|(t, _)| &self.beside[*t as usize]) {
-            let offs = new.iter().map(|(_, corners)| distance(self.old[*p as usize], *corners));
+            let offs = new
+                .iter()
+                .map(|(_, corners)| distance(self.old.points[*p as usize], *corners));
             let (nearest, off) = offs.enumerate().min_by(|(_, a), (_, b)| a.total_cmp(b))?;
             if off > self.deviation {
                 return None;
@@ -270,29 +271,22 @@ pub fn fewer(
     let count = surface.points.len();
     let mut around = vec![vec![]; count];
     let mut beside = vec![vec![]; surface.triangles.len()];
-    let mut outwards = vec![[0.0; 3]; count];
     for (t, corners) in surface.triangles.iter().enumerate() {
-        let n = normal(corners.map(|p| surface.points[p as usize]));
         for p in corners {
-            outwards[*p as usize] = add(outwards[*p as usize], n);
             if around[*p as usize].is_empty() {
                 beside[t].push(*p);
             }
             around[*p as usize].push(t as u32);
         }
     }
-    let outwards = outwards
-        .iter()
-        .map(|n| scale(*n, 1.0 / length(*n).max(f64::MIN_POSITIVE)))
-        .collect();
     let mut work = Work {
         points: surface.points.clone(),
         triangles: surface.triangles.clone(),
+        old_around: around.clone(),
         around,
         versions: vec![0; count],
         fixed,
-        old: &surface.points,
-        outwards,
+        old: surface,
         beside,
         deviation,
     };

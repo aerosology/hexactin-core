@@ -1,5 +1,6 @@
 /** Round holes of a part of triangles, filled so that they can be cut out again as true cylinders. */
 import { cornersOf, cross, dot, minus, type Point } from './result-mesh';
+import { LONGER, frameOf } from './pockets';
 import type { Pocket, Surface } from '../../interface/protocol';
 
 /** A circle has at least 12 sides, so of the radius at most this is missing at the middle of one. */
@@ -9,6 +10,8 @@ const LEAST = Math.cos(STEEPEST / 2);
 /** As a share of the radius, or of the length of a normal. */
 const ROUNDING = 1e-3;
 
+/** So far the edge of an open end moves into the hole, as a share of its size: the kernel fails where many edges end almost on the cylinder that it cuts. */
+const INWARD = 0.01;
 /** Of points */
 const MANY = 2 ** 26;
 
@@ -17,6 +20,11 @@ const unit = (a: Point): Point => {
   return [a[0] / length, a[1] / length, a[2] / length];
 };
 const ahead = (a: Point, way: Point, by: number): Point => [a[0] + by * way[0], a[1] + by * way[1], a[2] + by * way[2]];
+
+export interface RoundHole extends Pocket {
+  /** What the cylinder takes away from the filled body */
+  readonly volume: number;
+}
 
 interface Round {
   readonly wall: readonly number[];
@@ -135,41 +143,86 @@ function roundOf(mesh: Mesh, wall: readonly number[]): Round | null {
   return isInside ? { wall, center: ahead(origin, center, 1), along, radius } : null;
 }
 
-/** Fills a hole that is open at both ends, or at one and has a flat floor at the other. */
-function fill(mesh: Mesh, { wall, center, along, radius }: Round, inward: number): Pocket | null {
+/** Whether anything of the surface is in this cylinder */
+function isOccupied(mesh: Mesh, pocket: Pocket): boolean {
+  const { u, v, along, length } = frameOf(pocket);
+  return mesh.triangles.some((corners) => {
+    if (corners === null) return false;
+    const off = corners.map((p) => minus(mesh.at(p), pocket.from));
+    const heights = off.map((p) => dot(p, along));
+    if (heights.every((z) => z < 0) || heights.every((z) => z > length)) return false;
+    let inside = off.map((p, i): Point => [dot(p, u), dot(p, v), heights[i] ?? 0]);
+    // What of the triangle is between both ends
+    for (const over of [([,, z]: Point) => z, ([,, z]: Point) => length - z]) {
+      inside = inside.flatMap((p, i, all) => {
+        const before = all.at(i - 1) ?? p;
+        const cut = over(p) * over(before) < 0 ? [ahead(before, minus(p, before), over(before) / (over(before) - over(p)))] : [];
+        return over(p) >= 0 ? [...cut, p] : cut;
+      });
+    }
+    return inside.length > 0 && distanceOfAxis(inside) < pocket.radius;
+  });
+}
+
+/** Of a polygon as seen along the axis; 0 if it is around that. */
+function distanceOfAxis(polygon: readonly Point[]): number {
+  let [least, turns] = [Infinity, 0];
+  polygon.forEach((b, i) => {
+    const [x, y] = polygon.at(i - 1) ?? b;
+    const way = [b[0] - x, b[1] - y] as const;
+    const length = way[0] ** 2 + way[1] ** 2;
+    const share = length > 0 ? Math.min(1, Math.max(0, -(x * way[0] + y * way[1]) / length)) : 0;
+    least = Math.min(least, Math.hypot(x + share * way[0], y + share * way[1]));
+    turns += Math.atan2(x * b[1] - y * b[0], x * b[0] + y * b[1]);
+  });
+  return Math.abs(turns) > Math.PI ? 0 : least;
+}
+
+/** Fills a hole that is open at both ends, or at one and has a flat floor at the other, and in which nothing else of the body is. */
+function fill(mesh: Mesh, round: Round): RoundHole | null {
+  const { wall, center, along, radius } = round;
   const loops = mesh.loops(wall);
   if (loops?.length !== 2) return null;
   const from = (p: number) => minus(mesh.at(p), center);
-  const middle = loops.flat().reduce((sum, p, _, all) => sum + dot(from(p), along) / all.length, 0);
   const ends = loops.map((loop) => {
-    const heights = loop.map((p) => dot(from(p), along) - middle);
+    const heights = loop.map((p) => dot(from(p), along));
     const [least, most] = [Math.min(...heights), Math.max(...heights)];
     const beyond = loop.map((p, i) => mesh.across([p, loop[(i + 1) % loop.length] ?? 0]) ?? -1);
     const isOutside = (t: number) => (mesh.triangles[t] ?? []).some((p) => Math.hypot(...ahead(from(p), along, -dot(from(p), along))) > (1 + ROUNDING) * radius);
     const isOpen = beyond.every(isOutside);
     const floor = isOpen || beyond.some(isOutside) ? [] : mesh.around(beyond, 1 - ROUNDING);
     const isFlat = most - least < ROUNDING * radius && floor.every((t) => Math.abs(dot(mesh.normal(t), along)) > 1 - ROUNDING) && mesh.loops(floor)?.length === 1;
-    return { loop, floor, at: middle + (Math.abs(least) > most ? least : most), fits: isOpen || (floor.length > 0 && isFlat) };
+    return { loop, floor, least, most, fits: isOpen || (floor.length > 0 && isFlat) };
   });
-  const [a, b] = ends;
-  if (!a?.fits || !b?.fits || (a.floor.length > 0 && b.floor.length > 0)) return null;
-  const [low, high] = b.floor.length > 0 ? [b, a] : [a, b];
-  for (const t of [...wall, ...low.floor]) mesh.remove(t);
-  for (const { loop, floor } of ends) {
-    if (floor.length > 0) continue;
-    const inside = loop.reduce<Point>((sum, p) => ahead(sum, mesh.at(p), 1 / loop.length), [0, 0, 0]);
-    // Toward a point in the mouth, so that a flat one stays flat
-    for (const p of loop) mesh.points.splice(3 * p, 3, ...ahead(mesh.at(p), minus(inside, mesh.at(p)), inward));
-    const number = mesh.points.push(...inside) / 3 - 1;
-    loop.forEach((p, i) => { mesh.add([number, p, loop[(i + 1) % loop.length] ?? 0]); });
-  }
+  const [low, high] = ends.sort((a, b) => a.least + a.most - b.least - b.most);
+  if (!low?.fits || !high?.fits) return null;
+  if (high.floor.length > 0) return low.floor.length > 0 ? null : fill(mesh, { ...round, along: minus([0, 0, 0], along) });
+  const at = (height: number) => ahead(center, along, height);
   // Without a floor the cut begins before the hole.
-  const start = low.at + (low.floor.length > 0 ? 0 : 0.01 * radius * Math.sign(low.at - high.at));
-  return { from: ahead(center, along, start), to: ahead(center, along, high.at), radius };
+  const hole: Pocket = { from: at(low.least - (low.floor.length > 0 ? 0 : LONGER * radius)), to: at(high.most), radius };
+  if (isOccupied(mesh, { from: at(low.least + (low.floor.length > 0 ? 1 : -1) * LONGER * radius), to: at(high.most + LONGER * radius), radius: LEAST * radius })) return null;
+
+  const pyramid = (corners: readonly number[]) => {
+    const [a, b, c] = corners.map(from) as [Point, Point, Point];
+    return dot(a, cross(b, c)) / 6;
+  };
+  const gone = [...wall, ...low.floor];
+  let empty = -gone.reduce((sum, t) => sum + pyramid(mesh.triangles[t] ?? []), 0);
+  const polygon = Math.abs(high.loop.reduce((sum, p, i) => sum + dot(cross(from(p), from(high.loop[(i + 1) % high.loop.length] ?? p)), along) / 2, 0));
+  for (const t of gone) mesh.remove(t);
+  for (const { loop } of low.floor.length > 0 ? [high] : [low, high]) {
+    const inside = loop.reduce<Point>((sum, p) => ahead(sum, mesh.at(p), 1 / loop.length), [0, 0, 0]);
+    const number = mesh.points.push(...inside) / 3 - 1;
+    const cap = loop.map((p, i) => [number, p, loop[(i + 1) % loop.length] ?? 0] as const);
+    empty = cap.reduce((sum, corners) => sum + pyramid(corners), empty);
+    // Toward a point in the mouth, so that a flat one stays flat
+    for (const p of loop) mesh.points.splice(3 * p, 3, ...ahead(mesh.at(p), minus(inside, mesh.at(p)), INWARD));
+    for (const corners of cap) mesh.add(corners);
+  }
+  return { ...hole, volume: (empty * Math.PI * radius ** 2) / polygon };
 }
 
-/** `inward`: how far the edges around the holes move into them, so that they do not end on the cylinders, as a share of the radius. */
-export function withoutRoundHoles(part: Surface, inward = 0): { readonly surface: Surface; readonly holes: readonly Pocket[] } {
+export function withoutRoundHoles(part: Surface): { readonly surface: Surface; readonly holes: readonly RoundHole[] } {
   const mesh = new Mesh(part);
   const seen = new Set<number>();
   const rounds: Round[] = [];
@@ -182,6 +235,6 @@ export function withoutRoundHoles(part: Surface, inward = 0): { readonly surface
   }
   // A narrow hole may end in the floor of a wide one.
   rounds.sort((a, b) => a.radius - b.radius);
-  const holes = rounds.flatMap((round) => fill(mesh, round, inward) ?? []);
+  const holes = rounds.flatMap((round) => fill(mesh, round) ?? []);
   return { surface: { points: Float64Array.from(mesh.points), triangles: Uint32Array.from(mesh.triangles.flatMap((corners) => corners ?? [])) }, holes };
 }

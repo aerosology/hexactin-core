@@ -130,24 +130,26 @@ The stress directly at supports and within solid zones is not evaluated: at the 
 As plane facets the smooth surface would yield a STEP file of 70 to 240 MB, in which no strut can be selected or measured. For
 [saving a STEP file](results.md#export) the part is therefore composed anew:
 
-1. **Struts.** Wherever the surface is round over at least one diameter, with a distance of at most 2 % of the diameter from the ideal cylinder, this
-   section of the strut becomes a true cylinder with exactly the designed diameter.
+1. **Struts.** In each strut the longest section in which the surface lies within 2 % of the diameter from the ideal cylinder becomes a true cylinder with
+   exactly the designed diameter. It has to be at least 1.8 diameters long.
 2. **Joints.** The remaining surface is reduced to fewer, larger triangles by shrinking its edges to points, beginning where the enclosed volume changes
    least [[4]](#references). No point of the old surface lies farther than `deviation` from the new one, and no new point farther than that from the old
    one. Each triangle becomes a plane facet.
 3. **Transitions.** A cylinder ends in a circle, a facet in a straight edge. Narrow curved faces between the two close the solid without a gap.
 4. **Sides of the part.** The solid is intersected with the original part. If that was a STEP file, its faces keep their exact geometry. In a part of
    triangles the round holes are recognized and become true cylinders again: holes with at least 12 sides that are open at both ends or have a flat
-   floor. A hole whose wall is interrupted, or that the CAD kernel cannot cut, keeps its plane sides.
+   floor. A hole keeps its plane sides if its wall is interrupted or something else of the part stands in it, and all do if the CAD kernel cannot cut
+   them out.
 
 A thirtieth of the thinnest diameter is a good value for `deviation`. Two parts computed with it:
 
 | Part | Triangles of the smooth surface | Faces in the STEP file | File size | Struts with a true cylinder |
 |---|---|---|---|---|
-| Frame, thinnest strut 5 mm | 104,000 | 6,800 | 18 MB | 16 of 28 |
-| Bracket, thinnest strut 1 mm | 585,000 | 12,300 | 39 MB | 74 of 82 |
+| Frame, thinnest strut 5 mm | 104,000 | 6,900 | 18 MB | 16 of 28 |
+| Bracket, thinnest strut 1 mm | 585,000 | 12,500 | 40 MB | 74 of 82 |
 
-Struts without a cylinder are shorter than about two diameters between their joints, or cut by a side of the part over their length.
+Struts without a cylinder are too short between the roundings of their joints. A strut that a side of the part cuts lengthwise does have one, which is cut as
+well.
 
 The file differs from the recalculated part in two respects. The cylinders are round, while the triangles on them lie within the circle; the STEP file is
 therefore up to 3 % heavier than the STL file. The joints have blunt edges between the facets, which raise the stress a little: the bracket was analyzed

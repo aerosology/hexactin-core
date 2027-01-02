@@ -42,8 +42,8 @@ export function solidOf(kernel: OcctKernel, surface: Surface, bodies: readonly B
  * off.
  */
 const VOLUME_OFF = 0.01;
-/** So much more may true cylinders have than the triangles on them: those of a strut five cells thick lack 2.7 %. */
-const ROUNDER = 0.03;
+/** For struts: before the cut, as true cylinders have up to 2.7 % more than the triangles on them, and few triangles less than many; and after it. */
+const STRUTS_OFF = [0.05, 0.02] as const;
 
 /** What the core made of a part of struts */
 export interface StrutFaces {
@@ -53,22 +53,18 @@ export interface StrutFaces {
   readonly leastVolume: number;
 }
 
-/** A circle encloses so much more than a polygon in it with the fewest sides that still counts as round. */
-const ROUND_HOLE = 0.05;
-/** In a side that is not flat the kernel may fail when many edges end almost on the cylinder that it cuts. */
-const INWARD = [0, 0.01];
-
 /** The bodies of a part of triangles, their round holes as true cylinders if the kernel can cut them out. */
 export function roundBodiesOf(kernel: OcctKernel, part: Surface): Shape[] {
-  return bodiesOf(part).flatMap(({ shells, volume }) => {
+  return bodiesOf(part).flatMap(({ shells }) => {
     const body = compact(part.points, Uint32Array.from(shells.flat().flatMap((t) => cornersOf(part, t))));
-    for (const inward of INWARD) {
-      const { surface, holes } = withoutRoundHoles(body, inward);
-      if (holes.length === 0) break;
+    const { surface, holes } = withoutRoundHoles(body);
+    if (holes.length > 0) {
       const filled = bodiesOf(surface);
       const solid = kernel.cutAll(solidOf(kernel, surface, filled), holes.map((hole) => pocketInStep(kernel, hole)));
-      const empty = filled.reduce((sum, { volume }) => sum + volume, -volume);
-      if (kernel.isValid(solid) && Math.abs(volume - kernel.getVolume(solid)) < ROUND_HOLE * empty) return kernel.getSubShapes(solid, 'solid');
+      const expected = filled.reduce((sum, { volume }) => sum + volume, 0) - holes.reduce((sum, { volume }) => sum + volume, 0);
+      const least = holes.reduce((least, { volume }) => Math.min(least, volume), Infinity);
+      // No hole may be missing.
+      if (kernel.isValid(solid) && Math.abs(kernel.getVolume(solid) - expected) < least / 2) return kernel.getSubShapes(solid, 'solid');
     }
     return kernel.getSubShapes(solidOf(kernel, body, bodiesOf(body)), 'solid');
   });
@@ -89,6 +85,7 @@ export function* cutWithPart(
   yield 0.2;
   const surface = struts?.surface ?? uncut;
   const result = kernel.fromBREP(brepOf(surface, bodiesOf(surface), struts?.bars));
+  const share = struts ? kernel.getVolume(result) / bodiesOf(uncut).reduce((sum, { volume }) => sum + volume, 0) : 1;
   yield 0.35;
   const cut = kernel.common(result, part);
   yield 0.8;
@@ -102,9 +99,9 @@ export function* cutWithPart(
   });
   const joined = struts ? wanted.map((solid) => withFlatSides(kernel, solid)) : wanted;
   const shape = joined.length === 1 && joined[0] !== undefined ? joined[0] : kernel.makeCompound(joined);
-  const expected = kept.reduce((sum, { volume }) => sum + volume, 0);
-  const more = kernel.getVolume(shape) / expected - 1;
-  if (!kernel.isValid(shape) || more < -VOLUME_OFF || more > VOLUME_OFF + (struts ? ROUNDER : 0)) {
+  const expected = share * kept.reduce((sum, { volume }) => sum + volume, 0);
+  const isCut = Math.abs(share - 1) < STRUTS_OFF[0] && Math.abs(kernel.getVolume(shape) / expected - 1) < (struts ? STRUTS_OFF[1] : VOLUME_OFF);
+  if (!isCut || !kernel.isValid(shape)) {
     throw issue('bad-input', 'the solid could not be cut cleanly. Another largest deviation may help');
   }
   return shape;
