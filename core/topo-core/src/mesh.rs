@@ -28,7 +28,8 @@ use filter::Filter;
 use multigrid::{Estimates, Multigrid, Nodes, Smoothing};
 use sheet::{Layer, Sheet};
 use sorted::{NONE, Sorted};
-use sparse::{Graph, Groups, Pattern};
+pub(crate) use sparse::Groups;
+use sparse::{Graph, Pattern};
 use std::sync::Arc;
 
 pub use folded::{Folded, Match, turns_of};
@@ -672,9 +673,11 @@ impl Free {
             let (x, y) = (x.as_chunks::<3>().0, y.as_chunks_mut::<3>().0);
             self.graph.add_product(pool, factor, &self.matrix, x, y);
         };
-        let Gradients { b, x, r, .. } = &mut self.gradients;
-        r[0].copy_from_slice(&b[0]);
-        add_product(-1.0, x, r);
+        if tolerance < 1.0 {
+            let Gradients { b, x, r, .. } = &mut self.gradients;
+            r[0].copy_from_slice(&b[0]);
+            add_product(-1.0, x, r);
+        }
         self.gradients.solve(
             cx,
             kind,
@@ -937,6 +940,18 @@ impl Discretization for Free {
         self.give_back(cx.pool, 1.0, |gradients| &mut gradients.r[0], left);
         self.give_back(cx.pool, self.stiffness, |gradients| &mut gradients.x[0], u);
         Ok(())
+    }
+
+    fn multiply(&mut self, cx: &Context<'_>, u: &[f64], f: &mut [f64]) {
+        self.take_in(cx.pool, f, u);
+        let Gradients { x, r, .. } = &mut self.gradients;
+        r[0].fill(0.0);
+        let (from, to) = (x[0].as_chunks::<3>().0, r[0].as_chunks_mut::<3>().0);
+        self.graph.add_product(cx.pool, 1.0, &self.matrix, from, to);
+        for (to, held) in to.iter_mut().zip(&self.supports.held) {
+            *to = std::array::from_fn(|c| if held[c] { 0.0 } else { to[c] });
+        }
+        self.give_back(cx.pool, 1.0, |gradients| &mut gradients.r[0], f);
     }
 
     fn add_energy(

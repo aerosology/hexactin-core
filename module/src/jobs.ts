@@ -1,6 +1,7 @@
 import { createSurfaceAdjustment } from './adjust';
 import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
+import { createFindBuckling } from './finished';
 import { issue } from './issue';
 import {
   shownFrom, SYMMETRIES, type EvaluatedStress, type FaceCondition, type FindSymmetryResult, type HalfPart, type Hole, type Iteration, type JobId, type JobProgress, type JobResult, type JobSpec,
@@ -648,6 +649,9 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         choice = newChoice();
         coarse = spec.kind === 'optimize-part' ? (spec.continuation?.coarseIterations ?? 0) : 0;
         return optimization(kept);
+      case 'find-buckling':
+        release();
+        return createFindBuckling(api, id, spec, graphics);
       case 'analyze-part':
         return analyzePart(id, spec);
       case 'evaluate':

@@ -866,8 +866,8 @@ impl Optimization {
     }
 
     /// The same in a fraction of the time, for a method that improves on it: the displacement under `force` without what is
-    /// `left`. About `tolerance` of the displacement is missing; the forces left can be larger than `force`. Does not ask whether the supports hold the part: `None` only if
-    /// there is no solution.
+    /// `left`. About `tolerance` of the displacement is missing, with a `tolerance` of 1 what a single step of the solver leaves; the forces left
+    /// can be larger than `force`. Does not ask whether the supports hold the part: `None` only if there is no solution.
     pub fn displace_roughly(
         &mut self,
         cx: &Context<'_>,
@@ -875,9 +875,9 @@ impl Optimization {
         force: &[f64],
         tolerance: f64,
     ) -> Result<Option<Rough>, JobError> {
-        if !(tolerance > 0.0 && tolerance < 1.0) {
+        if !(tolerance > 0.0 && tolerance <= 1.0) {
             return Err(JobError::BadInput(format!(
-                "the tolerance has to be between 0 and 1, not {tolerance}"
+                "the tolerance has to be above 0 and at most 1, not {tolerance}"
             )));
         }
         self.stand_ready(cx, number, force)?;

@@ -405,7 +405,7 @@ impl Symmetry {
         grid: &Grid,
         values: &'a [T],
         mirrored: impl Fn(T, usize) -> T + 'a,
-    ) -> impl Iterator<Item = T> + 'a {
+    ) -> impl ExactSizeIterator<Item = T> + 'a {
         let cells = grid.cells;
         let of = self.clone();
         (0..grid.node_count()).map(move |node| {

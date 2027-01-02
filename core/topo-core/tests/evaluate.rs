@@ -583,6 +583,12 @@ fn a_rough_displacement_is_the_exact_one_under_the_force_without_what_is_left() 
         );
     }
     close(missing(2, 1e-3, 1e3, 0.1), missing(2, 1.0, 1.0, 0.1), 1e-6);
+    // In a single step
+    for n in [1, 2, 3] {
+        let share = missing(n, 1.0, 1.0, 1.0);
+        assert!(share > 0.01 && share < 0.7, "{n} {share}");
+        close(missing(n, 1e-3, 1e3, 1.0), share, 1e-6);
+    }
 }
 
 #[test]
@@ -597,7 +603,9 @@ fn a_single_layer_moves_roughly_as_well() {
         .for_each(|fixed| *fixed = true);
     let mut job = start(&grid, problem, PARAMETERS);
     placed(&mut job, &nodal(&grid, |[_, y, _]| f64::from(y < 5.5)), 0.5);
-    assert!(check_rough(&mut job, &beam(&grid, &[ASIDE]).load, 0.1) < 0.2);
+    for tolerance in [0.1, 1.0] {
+        assert!(check_rough(&mut job, &beam(&grid, &[ASIDE]).load, tolerance) < 0.2);
+    }
 }
 
 #[test]
@@ -613,7 +621,7 @@ fn a_rough_displacement_needs_a_part_and_a_tolerance() {
     };
     assert!(refusal(&mut job, 0.1).contains("no finished part"));
     placed(&mut job, &[1.0; 175], 0.5);
-    for tolerance in [0.0, 1.0, -0.1, f64::NAN] {
+    for tolerance in [0.0, 1.1, -0.1, f64::NAN] {
         assert!(refusal(&mut job, tolerance).contains("tolerance"));
     }
 }
@@ -676,7 +684,9 @@ fn a_design_moves_roughly_as_well() {
     let grid = grid([12, 4, 4], 1.0);
     let mut job = start(&grid, beam(&grid, &[DOWN]), PARAMETERS);
     evaluate(&mut job, &uneven(192, 0.2), 4.0);
-    assert!(check_rough(&mut job, &beam(&grid, &[ASIDE]).load, 0.1) < 0.2);
+    for tolerance in [0.1, 1.0] {
+        assert!(check_rough(&mut job, &beam(&grid, &[ASIDE]).load, tolerance) < 0.2);
+    }
 }
 
 #[test]

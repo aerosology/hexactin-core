@@ -14,7 +14,7 @@ use super::differentiate::Evaluated;
 use super::lightest::Largest;
 use super::{Optimization, Rough, loaded_by_any};
 use crate::discretization::Discretization;
-use crate::eigen::{Found, Part, Search, Start, smooth_of_all_kinds};
+use crate::eigen::{Found, Known, Part, Search, smooth_of_all_kinds};
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::masses::{Component, Masses};
 use crate::pool::Pool;
@@ -24,7 +24,7 @@ use crate::vector::change;
 /// So many of the slowest count.
 const COUNTED: usize = 4;
 /// Of a movement, for the value and the derivative: they are off by about the square and by this. More where one counts less.
-const EXACT: f64 = 0.03;
+const EXACT: f64 = 0.001;
 /// So often, in iterations, movements without symmetry are looked at beside those of the design before. From one design to the next hardly any
 /// other comes to the front. The search for a finished part always looks at them.
 const AFRESH: usize = 3;
@@ -190,13 +190,19 @@ impl Vibration {
         })
     }
 
-    /// The movements found last
-    fn last(&self) -> Result<Vec<Start>, JobError> {
-        let copies = self
-            .shapes
-            .iter()
-            .map(|shape| Ok((0, try_collect(shape.iter().copied())?)));
-        copies.collect()
+    /// The movements found last, in the part that is `held` now
+    fn last(&self, cx: &Context<'_>, held: &mut Held<'_>) -> Result<Vec<Known>, JobError> {
+        let of = |shape: &Vec<f64>| {
+            let [whole, force, _] = &mut held.whole;
+            of_all(cx, self.own.as_slice(), shape, whole);
+            held.on.multiply(cx, whole, force);
+            Ok(Known {
+                kind: 0,
+                movement: try_collect(shape.iter().copied())?,
+                held: of_part(cx, &self.at, force)?,
+            })
+        };
+        self.shapes.iter().map(of).collect()
     }
 
     /// Of the design with these `physical` densities, whose stiffness `on` has; `slope` is their derivative with respect to the filtered ones.
@@ -211,12 +217,13 @@ impl Vibration {
         let own = self.at.iter().zip(&self.full).map(|(node, full)| full * at(*node)[0]);
         let masses = Masses::new(try_collect(own)?, &self.places, &self.carried)?;
         let mut held = self.held(&mut *on, masses)?;
-        let mut from = self.last()?;
-        if from.is_empty() || number.is_multiple_of(AFRESH) {
-            from.extend(smooth_of_all_kinds(&self.places, 1)?);
-        }
-        let search = Search::only_from(cx, &held, COUNTED, 0.0, &from)?;
-        drop(from);
+        let others = match self.shapes.is_empty() || number.is_multiple_of(AFRESH) {
+            true => smooth_of_all_kinds(&self.places, 1)?,
+            false => vec![],
+        };
+        let known = self.last(cx, &mut held)?;
+        let search = Search::new(cx, &held, (COUNTED, 0.0), known, &others)?;
+        drop(others);
         let found = found(cx, search.rough(EXACT, power), &mut held)?;
         let [mut u, ..] = held.whole;
         let Some(slowest) = found.first().map(|one| one.value) else {
@@ -279,7 +286,9 @@ impl Vibration {
         let own = self.at.iter().map(|node| self.density * volumes[*node as usize]);
         let masses = Masses::new(try_collect(own)?, &self.places, &carried)?;
         let mut held = self.held(on, masses)?;
-        let search = Search::new(cx, &held, &self.places, 1, 0.0, self.last()?)?;
+        let others = smooth_of_all_kinds(&self.places, 1)?;
+        let known = self.last(cx, &mut held)?;
+        let search = Search::new(cx, &held, (1, 0.0), known, &others)?;
         match found(cx, search.rough(EXACT, power), &mut held) {
             Err(JobError::NotConverged { .. }) => Ok(None),
             found => Ok(found?.first().map(|one| one.value)),
@@ -374,7 +383,7 @@ mod tests {
     use crate::job::CancelWord;
     use crate::problem::{Block, Condition, Material, Parameters};
 
-    /// A rod whose movements so far are along it alone: bending it, which is slower, has nothing in common with them.
+    /// A rod whose movements so far are the vibrations along it: bending it, which is slower, has nothing in common with them.
     #[test]
     fn a_vibration_of_another_kind_is_found_within_a_few_iterations() {
         let (pool, cancel) = (Pool::new(), CancelWord::new());
@@ -390,7 +399,7 @@ mod tests {
         };
         let material = Material {
             young: 1.0,
-            poisson: 0.3,
+            poisson: 0.0,
         };
         let held = Condition::Fixed {
             blocks: vec![Block {
@@ -428,7 +437,9 @@ mod tests {
         job.on.set_density(&cx, &job.physical).unwrap();
         let mut vibration = job.vibration.take().unwrap();
         let [known, found] = [1, AFRESH].map(|number| {
-            vibration.shapes = vec![vibration.places.iter().flat_map(|x| [x[0], 0.0, 0.0]).collect()];
+            let along = |j: usize, x: f64| ((j as f64 + 0.5) * std::f64::consts::PI * x / 12.0).sin();
+            let of = |j: usize| vibration.places.iter().flat_map(move |p| [along(j, p[0]), 0.0, 0.0]);
+            vibration.shapes = (0..COUNTED).map(|j| of(j).collect()).collect();
             let design = vibration.of_design(&cx, &mut *job.on, [&job.physical, &job.slope], number);
             design.unwrap().slowest
         });

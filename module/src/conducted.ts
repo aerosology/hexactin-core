@@ -2,7 +2,6 @@
 import { EngineClient, EngineError, type EngineWorker } from '../../interface/client';
 import type { CarriedMass, FindBucklingSpec, FindFrequenciesSpec } from '../../interface/cases';
 import type { JobSpec } from '../../interface/protocol';
-import { findBuckling } from './buckling/factors';
 import type { Conducted } from './conductor';
 import { findFrequencies } from './vibration/frequencies';
 
@@ -20,9 +19,6 @@ export function createConducted(core: () => EngineWorker): Conducted {
         checkFinished(spec);
         checkMasses(spec.masses, spec.massDensity);
         return { kind: 'find-frequencies', vibrations: await findFrequencies(engine, spec, signal, found) };
-      case 'find-buckling':
-        checkFinished(spec);
-        return findBuckling(engine, spec, signal, found);
       default:
         throw new Error(`“${spec.kind}” is a job of the core alone`);
     }

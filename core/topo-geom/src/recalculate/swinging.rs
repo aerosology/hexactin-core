@@ -8,7 +8,7 @@ use crate::place::{Effect, FaceCondition, Swinging, place_on_mesh};
 use crate::scan::bad;
 use crate::vector::Vec3;
 use crate::{Surface, Volume};
-use topo_core::eigen::{Part, Search};
+use topo_core::eigen::{Part, Search, smooth_of_all_kinds};
 use topo_core::job::{Context, JobError, try_collect, try_vec};
 use topo_core::masses::{Component, Masses};
 use topo_core::mesh::Folded;
@@ -165,8 +165,9 @@ impl Recalculation {
             carried: carried.transpose()?,
             ways: ways.len(),
         };
+        let movements = smooth_of_all_kinds(&places, ways.len())?;
         Ok(Swing {
-            search: Search::new(cx, &part, &places, 1, 0.0, vec![])?,
+            search: Search::new(cx, &part, (1, 0.0), vec![], &movements)?,
             part,
             solved: 0,
             slowest: 0.0,

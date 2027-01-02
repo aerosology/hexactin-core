@@ -9,6 +9,7 @@
 pub mod accelerator;
 mod banded;
 mod bodies;
+pub mod buckling;
 pub mod check;
 pub mod discretization;
 pub mod eigen;

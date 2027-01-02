@@ -7,6 +7,7 @@
 
 mod angle;
 mod fewer;
+pub mod finished;
 mod fitted;
 mod iso;
 mod memory;

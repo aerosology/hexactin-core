@@ -287,6 +287,7 @@ impl Problem {
         for (n, load) in self.load.chunks_exact(3 * nodes).enumerate() {
             require(
                 load.iter().any(|f| *f != 0.0)
+                    || n > 0 && self.weights.is_empty()
                     || !self.turning.is_empty()
                     || self.body_force_beside(n) != [0.0; 3]
                     || self.swinging.is_some(),
@@ -307,6 +308,7 @@ impl Problem {
             require(
                 load.iter().zip(&self.fixed).any(|(f, fixed)| *f != 0.0 && !fixed)
                     || self.turning.iter().any(moves)
+                    || n > 0 && self.weights.is_empty()
                     || sags(n)
                     || self.swinging.is_some(),
                 || of_load(n, "all loads act on fixed places, where they do nothing"),

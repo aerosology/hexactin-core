@@ -9,6 +9,7 @@ mod multigrid;
 mod plane;
 mod solid;
 mod stencil;
+pub mod stress_forces;
 #[cfg(test)]
 mod tests;
 
@@ -399,8 +400,10 @@ impl Cubes {
                 }
             });
         };
-        let Gradients { b, x, r, .. } = &mut self.gradients;
-        residual(b, x, r);
+        if tolerance < 1.0 {
+            let Gradients { b, x, r, .. } = &mut self.gradients;
+            residual(b, x, r);
+        }
         if let Some(accelerated) = self.accelerator.as_mut().filter(|a| a.ready)
             && let Some(iterations) = accelerated.solve(
                 cx,
@@ -636,6 +639,19 @@ impl Discretization for Cubes {
             layout.scatter(pool, 3, c, -1.0, &r[c], left, true);
         }
         Ok(())
+    }
+
+    fn multiply(&mut self, cx: &Context<'_>, u: &[f64], f: &mut [f64]) {
+        let (pool, layout) = (cx.pool, self.layout.clone());
+        let Gradients { x, r, .. } = &mut self.gradients;
+        for (c, x) in x.iter_mut().enumerate() {
+            layout.gather(pool, 3, c, self.stiffness, u, x);
+        }
+        self.elasticity.apply(pool, &layout, &self.density, x, r);
+        self.held.apply(x, r);
+        for (c, r) in r.iter().enumerate() {
+            layout.scatter(pool, 3, c, 1.0, r, f, false);
+        }
     }
 
     fn add_energy(
