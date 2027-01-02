@@ -66,6 +66,7 @@ fn bytes_per_cell(filled: Option<usize>, uncertain: usize, mechanism: bool) -> f
         max_compliance: mechanism.then_some(1.0),
         max_displacement: None,
         max_stress: None,
+        least_frequency: None,
         conservatism: (uncertain > 0).then_some(1.0),
         bending_modes: false,
         solver_tolerance: None,

@@ -5,7 +5,7 @@ use crate::part::Result;
 use crate::struts::StrutsEntry;
 use serde::Deserialize;
 use std::path::Path;
-use topo_geom::place::Per;
+use topo_geom::place::{FaceCondition, Mass, Per, Swinging};
 
 /// The names are those of `OptimizePartSpec` in `interface/protocol.ts`, with faces instead of triangles.
 #[derive(Deserialize)]
@@ -24,6 +24,8 @@ pub struct JobFile {
     /// The highest compliance of the cases, each times its weight, is to become small instead of their mean.
     #[serde(default)]
     pub worst: bool,
+    /// The slowest natural frequency is to become high, or the part light with a least one.
+    pub vibration: Option<VibrationEntry>,
     #[serde(default)]
     pub symmetry: Vec<String>,
     pub continuation: Option<ContinuationEntry>,
@@ -45,6 +47,55 @@ pub struct CaseEntry {
     pub weight: f64,
     /// Their numbers among the conditions, from 0
     pub forces: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VibrationEntry {
+    /// Per volume of solid material
+    pub mass_density: f64,
+    #[serde(default)]
+    pub masses: Vec<MassEntry>,
+    pub least_frequency: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MassEntry {
+    pub faces: Vec<u32>,
+    pub within: Option<SpotEntry>,
+    pub mass: f64,
+    /// Its center of gravity, which may be beside the part
+    pub at: [f64; 3],
+}
+
+impl VibrationEntry {
+    /// `on_faces` finds the triangles of a condition.
+    pub fn read(self, on_faces: &dyn Fn(Entry) -> Result<FaceCondition>) -> Result<Swinging> {
+        let masses = self.masses.into_iter().map(|one| one.read(on_faces));
+        Ok(Swinging {
+            density: self.mass_density,
+            masses: masses.collect::<Result<_>>()?,
+        })
+    }
+}
+
+impl MassEntry {
+    pub fn read(self, on_faces: &dyn Fn(Entry) -> Result<FaceCondition>) -> Result<Mass> {
+        let pull = Entry::Force {
+            faces: self.faces,
+            within: self.within,
+            force: [1.0, 0.0, 0.0],
+            per: PerEntry::Total,
+            aim: None,
+            at: None,
+        };
+        Ok(Mass {
+            mass: self.mass,
+            at: self.at,
+            pull: on_faces(pull)?,
+        })
+    }
 }
 
 #[derive(Deserialize)]

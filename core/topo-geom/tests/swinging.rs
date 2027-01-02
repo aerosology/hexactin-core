@@ -7,8 +7,8 @@ use topo_core::discretization::Grid;
 use topo_core::job::{CancelWord, Context, Job, Status};
 use topo_core::pool::NativePool;
 use topo_core::problem::Material;
-use topo_geom::place::{FaceCondition, Per};
-use topo_geom::recalculate::{Mass, Recalculation, Swinging};
+use topo_geom::place::{FaceCondition, Mass, Per, Swinging};
+use topo_geom::recalculate::Recalculation;
 
 const YOUNG: f64 = 70_000.0;
 const DENSITY: f64 = 2.7e-9;

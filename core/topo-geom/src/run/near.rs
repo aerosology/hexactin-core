@@ -1,7 +1,7 @@
 //! Small cubes near the material only, which move along with it: one optimization takes over from another.
 
 use super::{PartInGrid, Run, Start, View, spare};
-use crate::place::{Acts, Placed, place, symmetry};
+use crate::place::{Acts, Placed};
 use std::ops::{Deref, DerefMut};
 use topo_core::accelerator::Accelerator;
 use topo_core::job::{Context, JobError, try_collect};
@@ -66,15 +66,7 @@ impl Small {
             parameters,
             ..
         } = self;
-        let mut placed = place(
-            &part.surface,
-            &part.grid,
-            part.material,
-            &part.conditions,
-            Some(symmetry),
-            cx,
-        )?
-        .split(&part.together, &part.weights, part.worst)?;
+        let mut placed = part.placed(&part.grid, symmetry, cx)?;
         spare(
             &mut placed.problem,
             &part.surface,
@@ -120,15 +112,7 @@ impl Run {
         reach: f64,
         cx: &Context<'_>,
     ) -> Result<Self, JobError> {
-        let symmetry = symmetry(
-            &part.surface,
-            &part.conditions,
-            &part.together,
-            &part.chosen,
-            part.mirror_each,
-            cx,
-        )?;
-        start.take_half(&part.conditions, &part.grid, &symmetry)?;
+        let symmetry = part.symmetry(&mut start, cx)?;
         let Start {
             parameters,
             from: state,

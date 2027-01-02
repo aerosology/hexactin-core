@@ -101,7 +101,7 @@ iteration. This requires incompatible modes. For solid parts they offer no advan
 
 ### Small cells near the material only
 
-- **Selection.** `opt/near.rs` starts from the cells with a physical density above 0.3, the solid zones and the cells with loads or contacts,
+- **Selection.** `opt/near.rs` starts from the cells with a physical density above 0.3, the solid zones and the cells with loads, contacts or masses of devices,
   and adds all cells within the distance, from center to center. With a threshold of one half, struts that are still forming would be lost. In a
   design with diagonal symmetry, cells that have to be equal are selected together.
 - **Designs not yet formed.** The selection is used only if the material alone joins each load with supports that hold it along all axes along which

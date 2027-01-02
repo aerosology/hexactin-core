@@ -13,6 +13,7 @@ mod near;
 mod projection;
 mod stress;
 mod update;
+mod vibration;
 mod weight;
 
 use crate::accelerator::Accelerator;
@@ -31,11 +32,12 @@ use directions::Directions;
 pub use evaluate::Evaluation;
 use kept::Best;
 pub use kept::Kept;
-use lightest::Lightest;
+use lightest::{Lightest, Limit};
 pub use near::{Near, Remains};
 use std::borrow::Cow;
 pub use stress::Stress;
 use stress::Stressed;
+use vibration::{Vibration, frequency_of};
 use weight::{Acting, Weight};
 
 /// Frees the nodes that no cell uses: what holds only them holds nothing. Refuses a load on one with the message for
@@ -76,8 +78,9 @@ pub struct State {
     pub asymptotes: Vec<f64>,
     /// With a [limited displacement](Parameters::max_displacement) how many times as far as the design the finished part
     /// moves, with a [limited stress](Parameters::max_stress) how many times the mean stress of the design its highest one
-    /// is, and that below zero as long as the finished part does not carry the load, see [`Optimization::follow_finished`]. One for each load;
-    /// empty otherwise, and before the first iteration, which stands for 1.
+    /// is, with a [limited frequency](Parameters::least_frequency) the same for 1 / frequency², and below zero as long as the finished part does
+    /// not carry a load or a mass, except with a displacement alone, see [`Optimization::follow_finished`]. One after another for the first
+    /// load, then for the next ones, then for the frequency; empty without a limit, and before the first iteration, which stands for 1.
     pub finished: Vec<f64>,
 }
 
@@ -97,6 +100,10 @@ pub struct Iteration {
     /// The highest stress, where this is [limited](Parameters::max_stress) and not [spared](Problem::spared). As for the
     /// displacement, but the finished part is looked at in every third iteration only; the others estimate it.
     pub stress: Option<f64>,
+    /// The slowest one of the design, with [masses](Problem::swinging)
+    pub frequency: Option<f64>,
+    /// That of the finished part, where it is [limited](Parameters::least_frequency), as for the stress
+    pub finished_frequency: Option<f64>,
     pub volume: f64,
     /// Of a cell density.
     pub change: f64,
@@ -225,6 +232,7 @@ pub struct Optimization {
     void: Vec<bool>,
     mechanism: Option<Movement>,
     lightest: Option<Lightest>,
+    vibration: Option<Vibration>,
     /// From [`Optimization::keep_best`] on
     best: Option<Best>,
     /// As in [`Problem::spared`]
@@ -303,6 +311,9 @@ impl Optimization {
             (share, planes) = (&folded.mesh, folded.planes(!problem.turning.is_empty())?);
         }
         let on = Box::new(Free::new(share, &problem, &parameters, &planes)?);
+        let vibration = problem.swinging.as_ref();
+        let vibration = vibration.map(|swinging| Vibration::new(swinging, &share.points, &*on));
+        let vibration = vibration.transpose()?;
         let solid = on.volume_of(|cell| problem.zones[cell] == Zone::Solid);
         check_solid_share(solid, &parameters)?;
         check_saved(
@@ -313,6 +324,7 @@ impl Optimization {
             &parameters,
         )?;
         let mut job = Self::new(on, problem, parameters, from)?;
+        job.vibration = vibration;
         if let Some(folded) = folded {
             job.orbits = folded.orbits.clone();
             job.copies = folded.copies() as f64;
@@ -421,7 +433,7 @@ impl Optimization {
                 &parameters,
             )?;
             let on = Box::new(Cubes::new(grid, None, None, &problem, &parameters, mirrored)?);
-            return Self::new(on, problem, parameters, from);
+            return Self::in_grid(grid, on, problem, parameters, from);
         };
         check_shares(inside, grid)?;
         let part = shares_of_cells(inside)?;
@@ -447,11 +459,28 @@ impl Optimization {
             &parameters,
         )?;
         let on = Box::new(Cubes::new(grid, Some(inside), whole, &problem, &parameters, mirrored)?);
-        let mut job = Self::new(on, problem, parameters, from)?;
+        let mut job = Self::in_grid(grid, on, problem, parameters, from)?;
         for (x, share) in job.state.design.iter_mut().zip(&part) {
             *x = if *share > 0.0 { *x } else { 0.0 };
         }
         Ok(job)
+    }
+
+    fn in_grid(
+        grid: &Grid,
+        on: Box<Cubes>,
+        problem: Problem,
+        parameters: Parameters,
+        from: Option<State>,
+    ) -> Result<Self, JobError> {
+        let vibration = match &problem.swinging {
+            Some(swinging) => Some(Vibration::new(swinging, &grid.places()?, &*on)?),
+            None => None,
+        };
+        Ok(Self {
+            vibration,
+            ..Self::new(on, problem, parameters, from)?
+        })
     }
 
     fn new(
@@ -473,6 +502,7 @@ impl Optimization {
             zones,
             output,
             spared,
+            swinging,
             ..
         } = problem;
         // A light run finds its own start, from the full part.
@@ -551,7 +581,7 @@ impl Optimization {
             void: on.nodes_inside(&|cell| zones[cell] == Zone::Void)?,
             load,
             weights,
-            worst: worst && loads > 1 && lightest.is_none(),
+            worst: worst && loads > 1 && lightest.is_none() && swinging.is_none(),
             weight,
             directions,
             springs,
@@ -562,6 +592,7 @@ impl Optimization {
             computed: None,
             mechanism,
             lightest,
+            vibration: None,
             best: None,
             spared,
             stressed: None,
@@ -942,17 +973,20 @@ fn check_saved(
     problem: &Problem,
     parameters: &Parameters,
 ) -> Result<(), JobError> {
-    let limited = parameters.max_displacement.is_some() || parameters.max_stress.is_some();
+    let of_loads = [parameters.max_displacement, parameters.max_stress];
+    let of_loads = of_loads.iter().flatten().count();
+    let of_swing = usize::from(parameters.least_frequency.is_some());
+    let limited = of_loads + of_swing > 0;
     let loads = problem.load.len() / (3 * nodes);
     let contacts = problem.contacts.len() * loads;
     let has_goal = !problem.output.is_empty() || limited;
     // By the method of moving asymptotes after its first iteration
-    let goals = if problem.worst && !limited {
+    let goals = if problem.worst && !limited && problem.swinging.is_none() {
         problem.weights.len().max(1)
     } else {
         1
     };
-    let moves = has_goal || problem.weighs() || goals > 1;
+    let moves = has_goal || problem.weighs() || goals > 1 || problem.swinging.is_some();
     let is_kept = |iterations, asymptotes: &[f64]| {
         if iterations == 0 || !moves {
             return asymptotes.is_empty();
@@ -980,7 +1014,7 @@ fn check_saved(
             || !(contact.len() == contacts || contact.is_empty())
             || !design.iter().all(|x| (0.0..=1.0).contains(x))
             || !(beta.is_finite() && *beta >= 1.0)
-            || !(finished.len() == loads || finished.is_empty())
+            || !(finished.len() == of_loads * loads + of_swing || finished.is_empty())
             || !finished.iter().all(|x| x.is_finite() && *x != 0.0))
     {
         return Err(JobError::BadInput("the saved design does not fit this problem".into()));
@@ -1013,7 +1047,7 @@ impl Job for Optimization {
             }
             return Ok(Status::Done);
         }
-        let is_loaded = self.directions.is_some() || self.load.iter().any(|f| *f != 0.0);
+        let is_loaded = self.directions.is_some() || self.vibration.is_some() || self.load.iter().any(|f| *f != 0.0);
         if !is_loaded && !self.zones.contains(&Zone::Solid) {
             return Err(JobError::BadInput(
                 "the part has nothing to carry but its own weight, so the best one is none: add a force or a zone that stays solid"
@@ -1036,14 +1070,19 @@ impl Job for Optimization {
             beta *= 2.0;
         }
         let asked = match &self.lightest {
+            Some(lightest) if lightest.of_loads.is_empty() => Asked::Value,
+            None if self.vibration.is_some() => Asked::Value,
             Some(_) => Asked::Product,
             None if self.worst => Asked::Weighted,
             None => Asked::Mean,
         };
         let mut analysis = self.analyze(cx, beta, asked)?;
         if !self.orbits.is_empty() {
-            for (_, change) in &mut analysis.compliances {
+            for (_, change) in analysis.compliances.iter_mut().filter(|(_, change)| !change.is_empty()) {
                 average(&self.orbits, change)?;
+            }
+            if let Some(swung) = &mut analysis.swung {
+                average(&self.orbits, &mut swung.change)?;
             }
             average(&self.orbits, &mut analysis.volume_change)?;
             if let Some((_, change)) = &mut analysis.movement {
@@ -1069,12 +1108,21 @@ impl Job for Optimization {
         let contact = std::mem::replace(&mut self.state.contact, analysis.contact);
         self.state.iterations = number;
         self.state.beta = beta;
+        // Of the limited values of one kind
+        let highest = |is_one: fn(Limit) -> bool| {
+            let (values, lightest) = (finished.values.as_ref()?, self.lightest.as_ref()?);
+            let all = values.iter().zip(lightest.limits(self.loads()));
+            let own = all.filter(|(_, limit)| is_one(*limit)).map(|(value, _)| *value);
+            own.reduce(|a, b| if b > a { b } else { a })
+        };
         let iteration = Iteration {
             number,
             compliance: self.copies * compliance,
             output: analysis.movement.map(|(output, _)| self.copies * output),
-            displacement: finished.highest.filter(|_| self.parameters.max_displacement.is_some()),
-            stress: finished.highest.filter(|_| self.parameters.max_stress.is_some()),
+            displacement: highest(|limit| matches!(limit, Limit::Displacement(_))),
+            stress: highest(|limit| matches!(limit, Limit::Stress(_))),
+            frequency: analysis.slowest.map(frequency_of),
+            finished_frequency: highest(|limit| matches!(limit, Limit::Swing(_))).map(frequency_of),
             volume: analysis.volume,
             change,
             beta,
@@ -1113,6 +1161,7 @@ mod tests {
         max_compliance: None,
         max_displacement: None,
         max_stress: None,
+        least_frequency: None,
         conservatism: None,
         bending_modes: false,
         solver_tolerance: None,

@@ -80,12 +80,32 @@ test('what does not go together is refused before anything is computed', async (
     const { parameters } = cases;
     const vibration = { massDensity: 7.85e-9, masses: [] };
     return Promise.all([
-      { ...cases, cases: [] }, { ...cases, cases: [{ weight: 0, forces: [1] }] }, { ...cases, parameters: { ...parameters, maxDisplacement: 1 } }, { ...cases, vibration, mirrorEach: true },
+      { ...cases, cases: [] }, { ...cases, cases: [{ weight: 0, forces: [1] }] }, { ...cases, parameters: { ...parameters, maxDisplacement: 1 } }, { ...cases, vibration, parameters: { ...parameters, volumeFraction: 1, maxStress: 1 } },
       { ...cases, worst: true, cases: [] }, { ...cases, worst: true, cases: [{ weight: 0, forces: [1] }] }, { ...cases, worst: true, parameters: { ...parameters, maxDisplacement: 1 } },
       { ...cases, vibration: { ...vibration, massDensity: 0 } }, { ...finished, kind: 'find-buckling', density: new Float32Array(3) }, { ...finished, kind: 'find-buckling', loads: [[1]], load: 1 },
     ].map(async (spec) => topo.ending(topo.client().run(spec as typeof cases))));
   });
   expect(seen).toEqual(Array(10).fill('bad-input'));
+});
+
+test('the goals of a frequency go with larger cells first, and with the best design only where there is a limit', async ({ page }) => {
+  const seen = await page.evaluate(async () => {
+    const [, pushed] = cases.conditions;
+    if (pushed?.type !== 'force') throw new Error('it is pushed');
+    const vibration = { massDensity: 7.85e-9, masses: [{ mass: 1e-3, at: [45, 5, 5] as const, triangles: pushed.triangles }] };
+    const go = async (leastFrequency?: number) => {
+      const parameters = { ...cases.parameters, filterRadius: 3, betaInterval: 8, maxIterations: 40, keepsBest: true };
+      const { grid } = (await engine.run({ kind: 'plan-grid', cellSize: 2.5, symmetry: [], continuation: true })).result;
+      const { result } = await engine.run({ ...cases, grid, continuation: { coarseIterations: 4 }, parameters, vibration: { ...vibration, ...(leastFrequency && { leastFrequency }) } });
+      return { frequency: result.frequency ?? NaN, best: result.kept?.finishedFrequency ?? null, volume: result.iterations.at(-1)?.volume ?? NaN };
+    };
+    return { high: await go(), least: await go(200) };
+  });
+  expect(seen.high.best).toBeNull();
+  expect(seen.high.volume).toBeCloseTo(0.5, 1);
+  expect(seen.high.frequency).toBeGreaterThan(200);
+  expect(seen.least.frequency).toBeGreaterThan(0.999 * 200);
+  if (seen.least.best) expect(Math.abs(seen.least.best / seen.least.frequency - 1)).toBeLessThan(1e-3);
 });
 
 test('the lightest part with a least frequency has no given volume that its solid zones could exceed', async ({ page }) => {

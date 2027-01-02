@@ -215,6 +215,11 @@ impl Acts {
         Ok(())
     }
 
+    /// Forgets the loads after the first `count`.
+    pub(super) fn keep_loads(&mut self, count: usize) {
+        self.together.truncate(count);
+    }
+
     /// Lets go what the nodes of a single layer of cells hold instead.
     pub(super) fn free_along_z(&mut self) {
         self.springs.iter_mut().for_each(|s| s.spring.stiffness[2] = 0.0);

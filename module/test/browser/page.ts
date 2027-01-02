@@ -6,7 +6,6 @@ import { shownFrom, type FromEngine, type HalfPart, type JobSpec } from '../../.
 import type { FindBucklingSpec, FindFrequenciesSpec } from '../../../interface/cases';
 import { findBuckling } from '../../src/buckling/factors';
 import { findFrequencies } from '../../src/vibration/frequencies';
-import { DesignFrequencies, type SwingingPart } from '../../src/vibration/of-design';
 import { bracketPart } from '../support/bracket';
 
 /** A binary STL file of a box from the origin on. */
@@ -77,7 +76,6 @@ const tools = {
   /** On any client, unlike the jobs. */
   frequencies: (engine: EngineClient, spec: FindFrequenciesSpec) => findFrequencies(engine, spec, new AbortController().signal, () => undefined),
   buckling: (engine: EngineClient, spec: FindBucklingSpec) => findBuckling(engine, spec, new AbortController().signal, () => undefined),
-  designFrequencies: (engine: EngineClient, spec: SwingingPart) => DesignFrequencies.of(engine, spec, new AbortController().signal),
   beam,
   part,
   bracketPart,

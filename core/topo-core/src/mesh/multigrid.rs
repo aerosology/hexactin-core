@@ -765,6 +765,13 @@ impl<const B: usize, const M: usize> Multigrid<B, M> {
         Ok(estimates)
     }
 
+    /// Raised if they turn out too low, so that [`Multigrid::solve`] is not positive. The next [`Multigrid::update`] starts from them.
+    pub fn scale_estimates(&mut self, by: f64) {
+        self.step.largest *= by;
+        let steps = self.coarser.iter_mut().filter_map(|coarse| coarse.step.as_mut());
+        steps.for_each(|step| step.largest *= by);
+    }
+
     pub fn swap(&mut self, Estimates(finest, coarser): &mut Estimates<B, M>) {
         self.step.swap(finest);
         let steps = self.coarser.iter_mut().filter_map(|coarse| coarse.step.as_mut());

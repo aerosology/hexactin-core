@@ -1,7 +1,7 @@
 /** The supports, loads and zones of a job, as the core takes them. */
 import type { LoadedCore } from './core-load';
 import { issue } from './issue';
-import type { LoadCase } from '../../interface/cases';
+import type { CarriedMass, LoadCase } from '../../interface/cases';
 import type { Block, FaceCondition, FreeMesh, GridSpec, JobSpec, OptimizePartSpec, OptimizeSpec, Vec3 } from '../../interface/protocol';
 
 type Api = LoadedCore['api'];
@@ -94,6 +94,13 @@ export function onPart<T>(api: Api, { surface, conditions, material }: Pick<Opti
   } finally {
     problem.free();
   }
+}
+
+/** `use` gets mass, x, y and z of each one, and a force of 1 along x on its faces. */
+export function onMasses<T>(api: Api, material: OptimizePartSpec['material'], masses: readonly CarriedMass[], use: (masses: Float64Array, pulls: PartProblem) => T): T {
+  const conditions = masses.map(({ triangles, within }) => ({ type: 'force', triangles, force: [1, 0, 0], per: 'total', ...(within && { within }) }) as const);
+  const none = { points: new Float64Array(), triangles: new Uint32Array() };
+  return onPart(api, { surface: none, material, conditions }, (pulls) => use(Float64Array.from(masses.flatMap(({ mass, at }) => [mass, ...at])), pulls));
 }
 
 export function actTogether(problem: PartProblem, loads: readonly (Pick<LoadCase, 'forces'> & Partial<LoadCase>)[] = []): void {

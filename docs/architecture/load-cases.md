@@ -48,7 +48,8 @@ $`\sigma_{\max}`$ in every load case, for example the yield strength divided by 
 
 $`\sigma_k`$ is the von Mises stress of the solid part under load case $`k`$. Where it counts is described under [minimum volume under a stress
 limit](optimization.md#minimum-volume-under-a-stress-limit); near the forces of any load case it does not count under the others either. The
-weights of the load cases are not used.
+weights of the load cases are not used. Instead of the stress or together with it the displacement and the lowest natural frequency can be
+limited, see [several limits](optimization.md#several-limits).
 
 **Body force.** Under gravity or another uniform acceleration, the weight of the material acts in every load case together with its forces, and
 $`\mathbf f_k`$ depends on the densities. The solver includes this in the compliances and their derivatives. For an element density $`\rho_e`$,
@@ -77,8 +78,7 @@ only the cells of the computed share and has to be continued with the same value
 
 For the weighted mean the update is that of every [optimization](optimization.md#update-of-the-design), with the derivative of the mean. The worst
 load case and a light and safe part have several objectives or constraints at once and need the method of moving asymptotes
-[[4]](#references) [[5]](#references) in the form described here. The optimizer for [natural frequencies](frequency-goal.md), which is written in
-TypeScript, uses it as well, with other constants.
+[[4]](#references) [[5]](#references) in the form described here. It also serves the goal of the highest [natural frequency](frequency-goal.md).
 
 ### Approximation
 
@@ -107,13 +107,13 @@ replaces the absolute constant of [[5]](#references), which would depend on unit
 For a light and safe part the rule of [[5]](#references) applies always, because the curvature from two designs made hardly a difference in
 [comparisons](../notes/optimization.md#minimum-volume-under-a-stress-limit).
 
-| | Load cases, and a body force | [Natural frequency](frequency-goal.md) |
-|---|---|---|
-| Bounds of $`d_e`$ | 0.002 and 1, for the worst load case 0.002 and 10 | 0.01 and 10 |
-| $`r_e`$ | $`10^{-6} / (2\, d_e)`$ times the mean absolute derivative of the objective | $`10^{-5}\, c\; \partial V / \partial \rho_e`$ |
-| A density between its bounds that has not moved | Gets a step just large enough to show the curvature again, because the difference of its two derivatives is only rounding; not for a light and safe part | Follows the rule above |
-| Volume | Approximated as $`d_e^2 / (\rho_e + d_e - y_e)`$ times its derivative | Linear; in the dual below approximated as well |
-| Prescribed zones | Densities stay within [0.99, 1] and [0, 0.01] | Densities stay 1 and 0 |
+| | |
+|---|---|
+| Bounds of $`d_e`$ | 0.002 and 1, for the worst load case 0.002 and 10 |
+| $`r_e`$ | $`10^{-6} / (2\, d_e)`$ times the mean absolute derivative of the objective |
+| A density between its bounds that has not moved | Gets a step just large enough to show the curvature again, because the difference of its two derivatives is only rounding; not for a light and safe part |
+| Volume | Approximated as $`d_e^2 / (\rho_e + d_e - y_e)`$ times its derivative |
+| Prescribed zones | Densities stay within [0.99, 1] and [0, 0.01] |
 
 With the upper bound 10 the worst load case of a bracket with cells of 2 mm had after 50 iterations the compliance that took more than 80 with the
 bound 1. With a body force the compliance after 100 iterations became between 2 % lower and 2 % higher. For a single objective that consists mostly
@@ -195,8 +195,7 @@ its symmetric half is computed (Chromium on a PC with 32 logical processors).
 
 ## Limitations
 
-Load cases cannot be combined with compliant mechanisms, forces of uncertain direction or the goal of the lightest part with a limited
-displacement.
+Load cases cannot be combined with compliant mechanisms or forces of uncertain direction.
 
 With `maxStress` the same applies as to a [single load](../notes/optimization.md#minimum-volume-under-a-stress-limit): the run finds a light part, not
 provably the lightest, and struts need a thickness of several cells.

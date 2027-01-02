@@ -20,6 +20,7 @@ const PARAMETERS: Parameters = Parameters {
     max_compliance: None,
     max_displacement: None,
     max_stress: Some(MOST),
+    least_frequency: None,
     conservatism: None,
     bending_modes: false,
     solver_tolerance: None,
@@ -300,6 +301,7 @@ fn a_run_for_another_goal_goes_on_with_a_limit() {
             volume_fraction: 0.5,
             max_iterations: 40,
             max_stress: None,
+            least_frequency: None,
             ..PARAMETERS
         };
         let (_, state) = run(None, stiff);
@@ -428,10 +430,8 @@ fn what_cannot_be_is_refused() {
         &refusal(&|_, parameters| parameters.max_stress = Some(0.0)),
         "limit of the stress",
     );
-    says(
-        &refusal(&|_, parameters| parameters.max_displacement = Some(1.0)),
-        "not both",
-    );
+    // Both limits can be set.
+    assert_eq!(refusal(&|_, parameters| parameters.max_displacement = Some(1.0)), "");
     says(
         &refusal(&|_, parameters| parameters.volume_fraction = 0.5),
         "has to be 1",

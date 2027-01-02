@@ -203,8 +203,8 @@ describe.each([
     expect(resultOf('optimize', await run(2, { ...spec, parameters: { ...parameters, maxIterations: 5 }, from: state }))).toMatchObject({ state: { iterations: 5 } });
   });
 
-  it.each([['maxDisplacement', 'displacement'], ['maxStress', 'stress']] as const)('goes on with a part of limited %s from what its optimizer remembers', async (limit, value) => {
-    const from = part(3);
+  it.each([['maxDisplacement', 'displacement', {}], ['maxStress', 'stress', {}], ['maxDisplacement', 'displacement', { cases: [{ weight: 1, forces: [1] }] }]] as const)('goes on with a part of limited %s from what its optimizer remembers', async (limit, value, loads) => {
+    const from = { ...part(3), ...loads };
     const parameters = { ...from.parameters, [limit]: 0.5 };
     readAtOnce(1);
     const { state, iterations } = resultOf('optimize', await run(1, { ...from, parameters }));
@@ -742,6 +742,17 @@ it('hands on how far from the material the small cells are computed', async () =
   await run(1, { ...part(2), continuation: { coarseIterations: 1, nearMaterial: 4 } });
   await run(2, { ...part(2), continuation: { coarseIterations: 1 } });
   expect(standIn.given.filter(([name]) => name === 'coarse')).toEqual([['coarse', 1, 4], ['coarse', 1]]);
+});
+
+it('goes on without the cells that an earlier run has left out', async () => {
+  await start({ shared: false });
+  const spec = { ...part(3), cases: [{ weight: 1, forces: [1] }] };
+  const { state } = resultOf('optimize', await run(1, spec));
+  const from = { ...state, design: state.design.map((x, i) => (i ? x : 0)) };
+  const on = async (id: number, continuation: { coarseIterations: number; nearMaterial?: number }) => resultOf('optimize', await run(id, { ...spec, continuation, from })).state.design[0];
+  expect(await on(2, { coarseIterations: 1, nearMaterial: 4 })).toBe(0);
+  // Without `nearMaterial` only an earlier version has such cells.
+  expect(await on(3, { coarseIterations: 1 })).toBe(1e-3);
 });
 
 it('compares no iteration that also changed the cells', async () => {

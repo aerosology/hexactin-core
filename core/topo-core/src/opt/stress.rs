@@ -137,29 +137,31 @@ impl Optimization {
         };
         swap(&mut self.state.contact, &mut stressed.contact);
         let Stressed { counted, loaded, .. } = &stressed;
-        let found = (0..self.loads()).map(|number| self.highest_stress(cx, counted, loaded, number));
+        let level = shown_from(&self.physical);
+        let found = (0..self.loads()).map(|number| match self.carry_if_solved(cx, level, number)? {
+            Some(part) => self.highest_stress(cx, counted, loaded, &part, level, number),
+            None => Ok(None),
+        });
         let found = found.collect();
         swap(&mut self.state.contact, &mut stressed.contact);
         self.stressed = Some(stressed);
         found
     }
 
-    /// In the finished part under one load, `None` where that does not carry it. `loaded`: nodes with any load
+    /// In the finished `part` under the load `number`, `None` where that is not carried by material. `loaded`: nodes with any load
     pub(super) fn highest_stress(
-        &mut self,
+        &self,
         cx: &Context<'_>,
         counted: &Counted,
         loaded: &[bool],
+        part: &Carried,
+        level: f64,
         number: usize,
     ) -> Result<Option<f64>, JobError> {
-        let level = shown_from(&self.physical);
-        let Some(part) = self.carry_if_solved(cx, level, number)? else {
-            return Ok(None);
-        };
-        if !self.has_material(counted, &part, level, number)? {
+        if !self.has_material(counted, part, level, number)? {
             return Ok(None);
         }
-        counted.highest(cx, &*self.on, loaded, &part, level).map(Some)
+        counted.highest(cx, &*self.on, loaded, part, level).map(Some)
     }
 
     /// Whether material of the design carries the load. What is solid under the loads only because they have to act on something may be
@@ -170,16 +172,18 @@ impl Optimization {
         let is_void = try_collect(self.physical.iter().map(|rho| *rho <= level))?;
         let size = part.displacement.len();
         let on_faces = &self.load[size * number..][..size];
-        let load = weight::with(on_faces, self.weight_on(number, part.weighing.as_deref()))?;
+        let weight = self.weight_on(number, part.weighing.as_deref());
+        let weighs = weight.as_ref().is_some_and(|(force, _)| *force != [0.0; 3]);
+        let load = weight::with(on_faces, weight)?;
         let work = |node: usize| -> f64 {
             let at = 3 * node..3 * node + 3;
             let both = load[at.clone()].iter().zip(&part.displacement[at]);
             both.map(|(f, u)| f * u).sum()
         };
         let all: f64 = (0..is_void.len()).map(work).sum();
-        // Without work there is only a weight, and nothing that has one.
+        // Either only a weight acts and nothing has one, or nothing acts where the part can move, which a natural frequency allows.
         if all <= 0.0 {
-            return Ok(false);
+            return Ok(!weighs);
         }
         let in_every_body = |material: &dyn Fn(usize) -> bool| -> Result<bool, JobError> {
             let joined = self.on.around_bodies(&part.density, level, material)?;

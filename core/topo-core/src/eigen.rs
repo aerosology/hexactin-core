@@ -98,6 +98,10 @@ pub struct Search {
     wanted: usize,
     /// No value below this is wanted.
     least: f64,
+    /// [`EXACT`] or as from [`Search::rough`]
+    exact: f64,
+    /// As from [`Search::rough`]
+    counts: Option<fn(f64) -> f64>,
     /// So many vectors are kept, each with its forces; then the best `kept` of them are, and the search goes on.
     most: usize,
     kept: usize,
@@ -132,7 +136,7 @@ fn made(pool: &Pool, vectors: &[Vec<f64>], shares: &[f64]) -> Result<Vec<f64>, J
 
 /// Smooth movements of the whole part that share no symmetry, so that nothing that is looked for is missing in them. They depend on the place
 /// only, not on the mesh.
-fn smooth_movements(places: &[[f64; 3]]) -> Result<Vec<Vec<f64>>, JobError> {
+pub fn smooth_movements(places: &[[f64; 3]]) -> Result<Vec<Vec<f64>>, JobError> {
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for p in places {
         low = std::array::from_fn(|d| low[d].min(p[d]));
@@ -167,19 +171,32 @@ impl Search {
         places: &[[f64; 3]],
         wanted: usize,
         least: f64,
-        from: Vec<Vec<f64>>,
+        mut from: Vec<Vec<f64>>,
     ) -> Result<Self, JobError> {
-        let mut asked = vec![];
-        for movement in from.into_iter().chain(smooth_movements(places)?) {
-            if movement.len() != 3 * places.len() || !movement.iter().all(|x| x.is_finite()) {
-                return Err(JobError::BadInput("a movement needs three values for each node".into()));
-            }
-            asked.push(part.forces(cx, &movement)?);
+        let fits = |movement: &Vec<f64>| movement.len() == 3 * places.len() && movement.iter().all(|x| x.is_finite());
+        if !from.iter().all(fits) {
+            return Err(JobError::BadInput("a movement needs three values for each node".into()));
         }
+        from.extend(smooth_movements(places)?);
+        Self::only_from(cx, part, wanted, least, &from)
+    }
+
+    /// The same with these movements alone. What shares nothing with any of them, as with another symmetry, is not found.
+    pub fn only_from(
+        cx: &Context<'_>,
+        part: &dyn Part,
+        wanted: usize,
+        least: f64,
+        from: &[Vec<f64>],
+    ) -> Result<Self, JobError> {
+        let asked = from.iter().map(|movement| part.forces(cx, movement));
+        let asked = asked.collect::<Result<Vec<_>, _>>()?;
         let kept = wanted + 2 * BLOCK;
         Ok(Self {
             wanted,
             least,
+            exact: EXACT,
+            counts: None,
             most: 4 * kept,
             kept,
             vectors: vec![],
@@ -190,6 +207,16 @@ impl Search {
             wrong: None,
             rounds: 0,
         })
+    }
+
+    /// For a sum in which a value counts by `counts` of its share of the largest, at most 1: what is wrong with a movement may be `exact`
+    /// relative to its value, and the more the less it counts. After the last round the values are what they are.
+    pub fn rough(self, exact: f64, counts: fn(f64) -> f64) -> Self {
+        Self {
+            exact,
+            counts: Some(counts),
+            ..self
+        }
     }
 
     /// Solves for one force. Those found at the end, the largest first
@@ -210,13 +237,20 @@ impl Search {
                 let value = best[from + i].value;
                 // Below 0 only where the solver stopped far too early to tell.
                 let off = dot(cx.pool, &moved.displacement, force).sqrt();
-                off <= EXACT * value.abs() || value + 2.0 * off < self.least
+                // As if its value were as large as what is wrong with it allows
+                let share = ((value + off) / best[0].value).min(1.0);
+                let counts = self.counts.map_or(1.0, |counts| counts(share));
+                off * counts <= self.exact * value.abs() || value + 2.0 * off < self.least
             };
             let exact = asked.iter().zip(&moved).enumerate().map(is_exact);
             found = from + exact.take_while(|is| *is).count();
             let is_below = found > 0 && best[found - 1].value < ALIKE * self.least;
             if found >= self.wanted.min(best.len()) || is_below {
                 return Ok(Some(self.end(before, found)));
+            }
+            if self.rounds >= MOST_ROUNDS && self.counts.is_some() {
+                let all = best.len();
+                return Ok(Some(self.end(before, all)));
             }
             if self.rounds >= MOST_ROUNDS {
                 return Err(JobError::NotConverged {
