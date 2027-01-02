@@ -5,7 +5,7 @@ import type { SaveResultResult, SaveResultSpec, Surface } from '../../interface/
 import type { Struts } from '../../interface/struts';
 import { cutResult, loadCutter, stlOf, type CutResult } from './result-mesh';
 import { tidy } from './result-tidy';
-import { uncutSmooth, withoutSplinters, type SmoothFaces } from './smooth';
+import { cellOf, uncutSmooth, withoutSplinters, type SmoothFaces } from './smooth';
 import { kernelIssue, loadKernel } from './step-file';
 import { cutWithPart, partInStep, solidOf, uncutOf, uncutStruts, type Shape, type StrutFaces } from './step-save';
 import { uncutShape, type StrutShape } from './strut-shape';
@@ -50,7 +50,7 @@ export async function createSaving(
     }
     if (shape) {
       try {
-        const faces = curvedOf(cut, CURVED * Math.max(...grid.size));
+        const faces = curvedOf(cut, CURVED * cellOf(grid));
         return { solid: yield* solidOfCurves(kernel, faces, cut, whole), isSmooth: true, farthest: faces.farthest };
       } catch (e) {
         // Not after a cancel or without enough memory
@@ -67,7 +67,7 @@ export async function createSaving(
 
   function* solidOfCurves(kernel: OcctKernel, faces: SmoothFaces, cut: CutResult, known?: Shape): Generator<number, Shape> {
     if (faces.bodies.patches.length + faces.hollows.patches.length + (original ? 0 : part.triangles.length / 3) > MOST.faces) throw tooLarge();
-    const kept = withoutSplinters(cut.kept, Math.max(...grid.size));
+    const kept = withoutSplinters(cut.kept, cellOf(grid));
     yield 0.2;
     const whole = known ?? partInStep(kernel, original ?? part, pockets);
     yield 0.35;
@@ -107,7 +107,8 @@ export async function createSaving(
     if (count > MOST.faces) throw tooLarge();
     yield 0.9;
     const ofSolid = { faces: { ofResult: count, ofPart: 0 }, bodies: kernel.subShapeCount(solid, 'solid'), smooth: isSmooth };
-    return { ...about, ...((ofStruts ?? curved) && ofSolid), ...(farthest !== undefined && { volume: kernel.getVolume(solid), farthest }), bytes: new TextEncoder().encode(kernel.exportStep(solid)) };
+    const volume = kernel.getVolume(solid);
+    return { ...about, ...((ofStruts ?? curved) && ofSolid), ...(farthest !== undefined && { volume, farthest, more: volume / about.volume - 1 }), bytes: new TextEncoder().encode(kernel.exportStep(solid)) };
   }
 
   const steps = work();
