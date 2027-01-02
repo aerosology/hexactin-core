@@ -7,6 +7,7 @@
 //!   Int. J. Numer. Methods Eng. 10 (1976), 1211-1219
 
 use super::elasticity::{GAUSS, slopes};
+use crate::at_part::AtPart;
 use crate::discretization::{Grid, number, place};
 use crate::job::{JobError, room_for, try_vec};
 use crate::mesh::Groups;
@@ -44,7 +45,7 @@ const WAYS: [[isize; 3]; 13] = [
 pub type Filled<'a> = &'a [[f64; 8]];
 
 /// For movements with three values for each node at a cell with material
-pub struct StressForces {
+pub(crate) struct StressForces {
     /// The numbers of these cells in the grid
     cells: Vec<u32>,
     /// By the numbers of the nodes at them
@@ -85,8 +86,8 @@ fn lame(material: Material) -> (f64, f64) {
 }
 
 impl StressForces {
-    /// `cells` and the number of each node of the grid among those at them: as from [`with_material`](crate::finished::with_material). `moved`: three values for each node of the
-    /// grid under the load.
+    /// `cells` and the nodes `at` them: as from [`with_material`](crate::finished::with_material). `moved`: three values for each node of the grid
+    /// under the load.
     pub fn new(
         pool: &Pool,
         grid: &Grid,
@@ -94,17 +95,21 @@ impl StressForces {
         filled: Filled<'_>,
         moved: &[f64],
         cells: Vec<u32>,
-        (own, nodes): (&dyn Fn(usize) -> u32, usize),
+        at: &AtPart,
     ) -> Result<Self, JobError> {
         let gradients: [_; 8] = std::array::from_fn(|q| slopes(grid.size, q));
         let weight = grid.size.iter().product::<f64>() / 8.0;
         let (lambda, mu) = lame(material);
         let (mut corners, mut shares) = (room_for(cells.len())?, room_for(cells.len())?);
         for cell in &cells {
+            let own = |node: usize| {
+                at.number(node as u32)
+                    .expect("the nodes of a cell with material are at the part")
+            };
             corners.push(super::corners(grid.cells, *cell as usize).map(own));
             shares.push(filled[*cell as usize].map(|share| share as f32));
         }
-        let moved = moved.as_chunks::<3>().0;
+        let (moved, nodes) = (moved.as_chunks::<3>().0, at.nodes.len());
         let mut matrices = try_vec([0.0f32; PAIRS], cells.len())?;
         let sums = change_by(pool, 256, 1, [&mut matrices], |piece, [to]| {
             let (mut squares, mut whole) = (0.0, 0.0);

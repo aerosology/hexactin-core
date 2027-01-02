@@ -7,8 +7,9 @@
 //! like those on a group of bolts). That the fit and the spreading are each other's transpose follows from the virtual work.
 
 use crate::eigen::eigen;
-use crate::job::{JobError, try_vec};
+use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::pool::Pool;
+use crate::symmetry::{Mirrored, Turn};
 use crate::vector::change;
 
 type Vec3 = [f64; 3];
@@ -135,6 +136,65 @@ impl Masses {
             one.add(u, to);
         }
         Ok(forces)
+    }
+}
+
+/// The nodes that the masses are on, of the whole part also where only a share is computed. The masses have numbers of their own for them.
+#[derive(Default)]
+pub(crate) struct Bearers {
+    /// The number in the part of the one that stands for it, and what lays that there
+    pub nodes: Vec<(u32, Turn)>,
+    pub places: Vec<[f64; 3]>,
+}
+
+impl Bearers {
+    /// Takes the nodes of these masses in. `find` gives for each number the one in the part, if it has any, what lays that there, and where
+    /// that is.
+    pub fn take(
+        &mut self,
+        carried: &[Component],
+        find: impl Fn(u32) -> Option<(u32, Turn, [f64; 3])>,
+    ) -> Result<Vec<Component>, JobError> {
+        let mut all = room_for(carried.len())?;
+        for one in carried {
+            let mut shares = room_for(one.shares.len())?;
+            for (node, share) in one.shares.iter().filter(|(_, share)| *share > 0.0) {
+                if let Some((own, turn, place)) = find(*node) {
+                    shares.push((self.nodes.len() as u32, *share));
+                    self.nodes.push((own, turn));
+                    self.places.push(place);
+                }
+            }
+            if shares.is_empty() {
+                return Err(JobError::BadInput("a mass is not joined to the part".into()));
+            }
+            all.push(Component { shares, ..one.clone() });
+        }
+        Ok(all)
+    }
+
+    /// Adds to the forces on a share what these masses do in a movement of this kind.
+    pub fn add(
+        &self,
+        cx: &Context<'_>,
+        masses: &Masses,
+        kind: &Mirrored,
+        u: &[f64],
+        to: &mut [f64],
+    ) -> Result<(), JobError> {
+        let (u, to) = (u.as_chunks::<3>().0, to.as_chunks_mut::<3>().0);
+        let whole = self.nodes.iter().map(|(node, turn)| {
+            let image = turn.vector(u[*node as usize]);
+            turn.under(kind).of(image)
+        });
+        let forces = masses.on(cx.pool, try_collect(whole)?.as_flattened())?;
+        let copies = 1 << kind.iter().flatten().count();
+        for ((node, turn), force) in self.nodes.iter().zip(forces.as_chunks::<3>().0) {
+            let back = turn.under(kind).of(turn.back().vector(*force));
+            let to = &mut to[*node as usize];
+            (0..3).for_each(|c| to[c] += back[c] / f64::from(copies));
+        }
+        Ok(())
     }
 }
 

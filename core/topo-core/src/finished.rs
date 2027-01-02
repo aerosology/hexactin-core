@@ -3,70 +3,15 @@
 pub mod buckling;
 pub mod vibrations;
 
-use crate::discretization::{Grid, place};
+use crate::at_part::AtPart;
+use crate::discretization::Grid;
 use crate::eigen::{Part, Start, smooth_of_all_kinds};
 use crate::grid::corners;
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::opt::{Optimization, Rough};
-use crate::vector::change;
 
 /// Of a cell with a smaller share of material nothing is counted.
 const SLIVER: f64 = 0.01;
-const NONE: u32 = u32::MAX;
-
-/// Of the nodes of a grid those at the part, of which the movements are
-struct AtPart {
-    /// Their numbers in the grid
-    nodes: Vec<u32>,
-    /// For each node of the grid its number among them, or [`NONE`]
-    own: Vec<u32>,
-}
-
-impl AtPart {
-    fn new(nodes: Vec<u32>, count: usize) -> Result<Self, JobError> {
-        let mut own = try_vec(NONE, count)?;
-        (0u32..).zip(&nodes).for_each(|(n, node)| own[*node as usize] = n);
-        Ok(Self { nodes, own })
-    }
-
-    /// Three values for each of these nodes, from those of all
-    fn of_part(&self, cx: &Context<'_>, all: &[f64]) -> Result<Vec<f64>, JobError> {
-        let mut own = try_vec(0.0, 3 * self.nodes.len())?;
-        let all = all.as_chunks::<3>().0;
-        change(cx.pool, [own.as_chunks_mut::<3>().0], |piece, [to]| {
-            to.iter_mut()
-                .zip(&self.nodes[piece])
-                .for_each(|(to, node)| *to = all[*node as usize]);
-        });
-        Ok(own)
-    }
-
-    /// The same for all from those of the part; 0 for the others
-    fn of_all(&self, cx: &Context<'_>, part: &[f64]) -> Result<Vec<f64>, JobError> {
-        let mut all = try_vec(0.0, 3 * self.own.len())?;
-        let part = part.as_chunks::<3>().0;
-        change(cx.pool, [all.as_chunks_mut::<3>().0], |piece, [to]| {
-            for (to, node) in to.iter_mut().zip(&self.own[piece]).filter(|(_, node)| **node != NONE) {
-                *to = part[*node as usize];
-            }
-        });
-        Ok(all)
-    }
-
-    fn places(&self, grid: &Grid) -> Result<Vec<[f64; 3]>, JobError> {
-        let count = grid.cells.map(|c| c + 1);
-        let of = |node: &u32| {
-            let at = place(count, *node as usize);
-            std::array::from_fn(|d| grid.origin[d] + at[d] as f64 * grid.size[d])
-        };
-        try_collect(self.nodes.iter().map(of))
-    }
-
-    /// Movements of each kind for a search to begin with
-    fn smooth(&self, grid: &Grid, kinds: usize) -> Result<Vec<Start>, JobError> {
-        smooth_of_all_kinds(&self.places(grid)?, kinds)
-    }
-}
 
 /// The cells with material, and the nodes at them by their numbers in the grid, in rising order
 pub(crate) fn with_material(grid: &Grid, filled: &[[f64; 8]]) -> Result<(Vec<u32>, Vec<u32>), JobError> {
@@ -92,23 +37,40 @@ trait Acts {
     }
 }
 
+/// A part that was placed in the `job`, whose [kinds](Optimization::kinds) of movements are looked for
 struct Moving<A> {
     job: Optimization,
     at: AtPart,
     acts: A,
-    kinds: usize,
-    /// The load of the `job` that stands for the first kind; those after it stand for the others.
-    first: usize,
+}
+
+impl<A> Moving<A> {
+    /// The number of a kind of movements for the `job`
+    fn number(&self, kind: usize) -> usize {
+        self.job.loads() + kind
+    }
+
+    fn of_all(&self, cx: &Context<'_>, part: &[f64]) -> Result<Vec<f64>, JobError> {
+        let mut all = try_vec(0.0, 3 * self.at.count())?;
+        self.at.of_all(cx, part, &mut all);
+        Ok(all)
+    }
+
+    /// Movements of each kind for a search to begin with
+    fn smooth(&self, grid: &Grid) -> Result<Vec<Start>, JobError> {
+        let places = try_collect(self.at.nodes.iter().map(|node| grid.place_of(*node as usize)))?;
+        smooth_of_all_kinds(&places, self.job.kinds().len())
+    }
 }
 
 impl<A: Acts> Part for Moving<A> {
     fn kinds(&self) -> usize {
-        self.kinds
+        self.job.kinds().len()
     }
 
     fn displace(&mut self, cx: &Context<'_>, kind: usize, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
-        let force = self.at.of_all(cx, force)?;
-        let moved = self.job.displace_roughly(cx, self.first + kind, &force, tolerance)?;
+        let force = self.of_all(cx, force)?;
+        let moved = self.job.displace_roughly(cx, self.number(kind), &force, tolerance)?;
         let Rough { displacement, left } = moved.ok_or_else(loose)?;
         Ok(Rough {
             displacement: self.at.of_part(cx, &displacement)?,

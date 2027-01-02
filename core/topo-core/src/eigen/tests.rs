@@ -86,7 +86,9 @@ fn with<T>(run: impl FnOnce(&Context<'_>) -> T) -> T {
 }
 
 fn end(cx: &Context<'_>, row: &mut Row, search: &mut Search) -> Result<Vec<Found>, JobError> {
-    let most = search.asked.len().max(search.wanted + BLOCK * (3 + row.last.len()));
+    let kinds = row.last.len();
+    // Those that are kept, those of the round before, and new ones
+    let most = search.wanted + BLOCK * (1 + kinds) + 2 * BLOCK.max(LOOKED_AT * kinds);
     loop {
         if let Some(found) = search.step(cx, row)? {
             return Ok(found);
@@ -207,7 +209,7 @@ fn a_half_has_the_values_of_the_whole_in_two_kinds_of_movements() {
     assert!([0, 1].iter().all(|kind| of_half.iter().any(|one| one.kind == *kind)));
     // Each takes half the work. Without the movements of the round before, a search with few vectors takes longer.
     assert!(
-        half.solves <= whole.solves + whole.solves / 2 && whole.solves <= 160,
+        half.solves <= whole.solves + whole.solves / 2 && whole.solves <= 180,
         "{} {}",
         half.solves,
         whole.solves
@@ -331,5 +333,29 @@ fn no_kind_of_movements_is_forgotten_in_any_symmetric_row() {
         for (one, exact) in all.iter().zip(&exact) {
             assert!((one.value / exact - 1.0).abs() < EXACT, "{n}: {} {exact}", one.value);
         }
+    }
+}
+
+/// Of rows with a few heavy masses, the search first takes the wrong kind for the one with the largest value.
+#[test]
+fn no_kind_is_left_out_that_seems_to_be_smaller_at_first() {
+    let mut random = random();
+    for n in 0..300 {
+        let mut random = || 0.5 * (random() + 1.0);
+        let masses: Vec<f64> = (0..40).map(|_| random().powi(12)).collect();
+        let last: Vec<f64> = (0..4).map(|_| 1.0 + 0.1 * random()).collect();
+        let largest = |last: Vec<f64>| {
+            let mut row = Row {
+                masses: masses.clone(),
+                last,
+                springs: [1.0, 1.01, 1.02],
+                excess: None,
+                solves: 0,
+            };
+            found(&mut row, 1, 0.0, vec![])[0].value
+        };
+        let each = last.iter().map(|one| largest(vec![*one])).fold(0.0, f64::max);
+        let all = largest(last.clone());
+        assert!((all / each - 1.0).abs() < EXACT, "{n}: {all} {each}");
     }
 }

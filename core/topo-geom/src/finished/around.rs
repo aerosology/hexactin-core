@@ -1,6 +1,6 @@
 use topo_core::discretization::{Grid, number, place};
 use topo_core::job::{JobError, room_for, try_collect, try_vec};
-use topo_core::symmetry::Symmetry;
+use topo_core::symmetry::{Mirrored, Symmetry, Turn};
 
 /// Goes on with what the nodes of a part have, layer by layer to the end of the whole grid: each node has the mean of its neighbors that are
 /// known already.
@@ -61,8 +61,11 @@ impl<'a> Around<'a> {
     }
 
     /// Of a movement of this kind, given for each node of the share
-    pub fn movement(&self, share: &[[f64; 3]], kind: usize) -> Result<Vec<[f32; 3]>, JobError> {
-        let mirrored = |u, axis| self.symmetry.displacement(u, axis, kind);
+    pub fn movement(&self, share: &[[f64; 3]], kind: Mirrored) -> Result<Vec<[f32; 3]>, JobError> {
+        let mirrored = |u, axis: usize| {
+            let image = Turn::mirror(axis).vector(u);
+            kind[axis].map_or(image, |like| like.of(image))
+        };
         let whole = self.symmetry.unfold(self.grid, share, mirrored);
         self.go_on(try_collect(whole.map(|u| u.map(|x| x as f32)))?)
     }

@@ -145,7 +145,7 @@ describe('a job', () => {
     const conditions = job.conditions.map((c) => ('body' in c && c.body.kind === 'file' ? { ...c, body: { kind: 'surface', ...inFile } } : 'faces' in c ? (({ faces, ...rest }) => ({ ...rest, triangles: trianglesOf(faces) }))(c) : c)) as FaceCondition[];
     const { material, parameters, cases, worst } = job;
     const vibration = job.vibration && { ...job.vibration, masses: job.vibration.masses.map(({ faces, ...mass }) => ({ ...mass, triangles: trianglesOf(faces) })) };
-    const { density, frequency, deformation, deformations = [deformation] } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters, ...(cases && { cases }), ...(cases && !vibration && { mirrorEach: true }), ...(worst && { worst }), ...(vibration && { vibration }) });
+    const { density, frequency, deformation, deformations = [deformation] } = await run({ kind: 'optimize-part', surface, grid, material, conditions, symmetry, parameters, ...(cases && { cases }), ...(cases && { mirrorEach: true }), ...(worst && { worst }), ...(vibration && { vibration }) });
     const { stdout } = await natively;
     if (vibration) expect(stdout).toContain(`slowest natural frequency of the finished part ${frequency?.toFixed(6) ?? ''}\n`);
     expect(deformations).toHaveLength(cases?.length ?? 1);

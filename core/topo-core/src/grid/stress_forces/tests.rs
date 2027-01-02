@@ -31,19 +31,11 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// Under pressure along x, that shortens it by 1 %, and the nodes that it has
 fn pressed(filled: &[[f64; 8]], poisson: f64) -> (StressForces, Vec<u32>) {
     let (cells, nodes) = with_material(&grid(), filled).unwrap();
-    let own = |node: usize| nodes.iter().position(|one| *one as usize == node).unwrap() as u32;
+    let at = AtPart::new(nodes, 27).unwrap();
     let under_load = moved(|[x, ..]| [-0.01 * x, 0.0, 0.0]);
     let material = Material { young: YOUNG, poisson };
-    let forces = StressForces::new(
-        &Pool::new(),
-        &grid(),
-        material,
-        filled,
-        &under_load,
-        cells,
-        (&own, nodes.len()),
-    );
-    (forces.unwrap(), nodes)
+    let forces = StressForces::new(&Pool::new(), &grid(), material, filled, &under_load, cells, &at);
+    (forces.unwrap(), at.nodes)
 }
 
 fn work(forces: &StressForces, u: &[f64]) -> f64 {

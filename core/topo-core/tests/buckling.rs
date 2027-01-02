@@ -10,7 +10,7 @@ use topo_core::job::{CancelWord, Context};
 use topo_core::opt::Optimization;
 use topo_core::pool::NativePool;
 use topo_core::problem::{Material, Parameters, Problem};
-use topo_core::symmetry::{Loads, Mirrored, Symmetry, Turn};
+use topo_core::symmetry::{Symmetry, Turn};
 
 const LENGTH: f64 = 100.0;
 const YOUNG: f64 = 210_000.0;
@@ -66,7 +66,7 @@ impl Strut {
         }
     }
 
-    fn problem(&self, kinds: usize) -> Problem {
+    fn problem(&self) -> Problem {
         let grid = self.grid();
         let count = grid.cells.map(|c| c + 1);
         let mut problem = Problem {
@@ -84,58 +84,37 @@ impl Strut {
                 problem.load[3 * node] = self.force * share[0] * share[1] / faces;
             }
         }
-        problem.load = problem.load.repeat(kinds);
         problem
     }
 
-    fn search<'a>(&self, cx: &Context<'a>, density: Vec<f64>, wanted: usize) -> Buckling {
+    fn search(&self, cx: &Context<'_>, wanted: usize) -> Buckling {
         let grid = self.grid();
         let parameters = Parameters {
             filter_radius: 1.5 * grid.size[0],
             ..SOLID
         };
-        let like = |n: usize| if n == 0 { Loads::Kept } else { Loads::Reversed };
-        let kinds: Vec<Mirrored> = match self.quarter {
-            true => (0..4).map(|n| [None, Some(like(n & 1)), Some(like(n >> 1))]).collect(),
-            false => vec![[None; 3]],
+        let turns = if self.quarter {
+            vec![Turn::mirror(1), Turn::mirror(2)]
+        } else {
+            vec![]
         };
-        let problem = self.problem(kinds.len());
+        let symmetry = Symmetry::new(&turns, [false, self.quarter, self.quarter]).with_all_kinds();
         let full = vec![[1.0; 8]; grid.cell_count()];
-        if !self.quarter {
-            let job = Optimization::on_cut_grid(&grid, &full, problem, parameters, None).unwrap();
-            return Buckling::new(cx, job, (grid, self.material()), kinds, (density, 0.5), wanted).unwrap();
-        }
-        let reversed = kinds.iter().map(|like| like.map(|like| like == Some(Loads::Reversed)));
-        let symmetry = Symmetry::new(&[Turn::mirror(1), Turn::mirror(2)], [false, true, true]);
-        let symmetry = symmetry.with_reversed(reversed.collect());
-        let job = Optimization::on_symmetric_grid(&grid, Some(full), problem, &symmetry, parameters, None).unwrap();
+        let job =
+            Optimization::on_symmetric_grid(&grid, Some(full), self.problem(), &symmetry, parameters, None).unwrap();
         let share = Grid {
             cells: symmetry.computed(grid.cells),
             ..grid
         };
-        let own = (0..share.node_count()).map(|node| {
-            let at = place(share.cells.map(|c| c + 1), node);
-            density[topo_core::discretization::number(grid.cells.map(|c| c + 1), at)]
-        });
-        let own = own.collect();
-        Buckling::new(cx, job, (share, self.material()), kinds, (own, 0.5), wanted).unwrap()
+        let density = vec![1.0; share.node_count()];
+        Buckling::new(cx, job, (share, self.material()), (density, 0.5), wanted).unwrap()
     }
 
     fn buckled(&self, wanted: usize) -> Vec<Buckled> {
         with(self.threads, |cx| {
-            let mut search = self.search(cx, vec![1.0; self.grid().node_count()], wanted);
-            let mut steps = 0;
+            let mut search = self.search(cx, wanted);
             loop {
-                steps += 1;
                 if let Some(found) = search.step(cx).unwrap() {
-                    eprintln!(
-                        "steps {steps} {:?} {:?}",
-                        found
-                            .iter()
-                            .map(|one| (one.factor, one.kind, one.thickness))
-                            .collect::<Vec<_>>(),
-                        search.at_most()
-                    );
                     return found;
                 }
             }

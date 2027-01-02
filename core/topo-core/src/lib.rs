@@ -7,6 +7,7 @@
 #![feature(portable_simd)]
 
 pub mod accelerator;
+mod at_part;
 mod banded;
 mod bodies;
 pub mod check;

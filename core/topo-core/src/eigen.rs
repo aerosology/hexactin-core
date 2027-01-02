@@ -40,6 +40,9 @@ const AT_ONCE: f64 = 1.0;
 /// A movement whose value is below another one by so many times what is wrong with it does not come before that any more. Of 6000 symmetric
 /// rows of masses as in the tests, 2 left out a movement in 4, and 6 in none.
 const FAR: f64 = 6.0;
+/// So many movements of each kind are made exact, or known to be below, behind those that are found. With only one of them, 5 of 6000 rows
+/// with a few heavy masses ended with a movement instead of another one whose value is 1 % larger; that costs a tenth fewer forces.
+const LOOKED_AT: usize = 2;
 /// A value that grows by more than this, relative to itself, is not that of the same movement: what was wrong with an exact one is less.
 const NEW: f64 = 1e-4;
 /// So many rounds go on after a second beginning, for what stands behind the movements found and may come before them once it is exact.
@@ -150,6 +153,13 @@ struct Movement {
     kind: usize,
     /// Of each vector; there can be more by now, of which it has nothing.
     shares: Vec<f64>,
+}
+
+/// Of those from `from` on, the next ones of this kind that are looked at
+fn next_of(best: &[Movement], from: usize, kind: usize) -> impl Iterator<Item = usize> {
+    (from..best.len())
+        .filter(move |i| best[*i].kind == kind)
+        .take(LOOKED_AT)
 }
 
 /// What the forces asked for are to make exact
@@ -415,9 +425,11 @@ impl Search {
             let best = best.into_iter().enumerate();
             best.filter(|(i, _)| asked.contains(i)).map(|(_, one)| one).collect()
         });
-        let next = |kind: usize| (from..best.len()).find(|i| best[*i].kind == kind);
         let asked: Vec<usize> = match &open {
-            Some(open) if open.contains(&true) => (0..open.len()).filter(|kind| open[*kind]).filter_map(next).collect(),
+            Some(open) if open.contains(&true) => {
+                let kinds = (0..open.len()).filter(|kind| open[*kind]);
+                kinds.flat_map(|kind| next_of(&best, from, kind)).collect()
+            }
             _ => (from..best.len().min(from + BLOCK)).collect(),
         };
         let forces = self.left(cx, part, &asked.iter().map(|i| &best[*i]).collect::<Vec<_>>())?;
@@ -458,9 +470,9 @@ impl Search {
             _ => return (found, None),
         };
         // The first vectors tell little of a kind: its largest value may look far too low.
-        let next = |kind: usize| (enough..best.len()).find(|i| best[*i].kind == kind);
         let was_open = |kind: usize| wrong.open.as_ref().is_none_or(|open| open[kind]);
-        let is_open = |kind| was_open(kind) && next(kind).is_some_and(|i| i >= found && !is_settled(i, least));
+        let may_hide = |i: usize| i >= found && !is_settled(i, least);
+        let is_open = |kind| was_open(kind) && next_of(best, enough, kind).any(may_hide);
         (found, Some((0..self.kinds.len()).map(is_open).collect()))
     }
 

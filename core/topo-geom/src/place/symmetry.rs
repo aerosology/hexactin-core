@@ -2,7 +2,7 @@ use super::bolt::holes;
 use super::shape::Shape;
 use super::tree::Tree;
 use super::zone::distance;
-use super::{Checked, FaceCondition, Spot};
+use super::{Checked, FaceCondition, Mass, Spot};
 use crate::Surface;
 use crate::memory::room_for;
 use crate::scan::bad;
@@ -169,12 +169,19 @@ pub fn symmetry(
     each: bool,
     cx: &Context<'_>,
 ) -> Result<Symmetry, JobError> {
-    let images = images(surface, conditions, together, chosen, each, cx)?;
+    Ok(halved(
+        chosen,
+        &images(surface, conditions, together, chosen, each, cx)?,
+    ))
+}
+
+/// The same from what [`images`] gives
+pub(crate) fn halved(chosen: &[Turn], images: &[Vec<Image>]) -> Symmetry {
     let along = |images: &Vec<Image>| {
         let of = |axis| images.iter().find(|image| image.turn == Turn::mirror(axis));
         [0, 1, 2].map(|axis| of(axis)?.loads)
     };
-    Ok(halved(chosen, &images.iter().map(along).collect::<Vec<_>>()))
+    halved_along(chosen, &images.iter().map(along).collect::<Vec<_>>())
 }
 
 /// The half along the axes given for itself, whose forces go on beyond the plane like this. The part, its loads and its
@@ -202,7 +209,7 @@ pub fn half_alone(
 }
 
 /// `images`: along each axis what becomes of a load, for one or several
-fn halved(chosen: &[Turn], images: &[[Option<Kind>; 3]]) -> Symmetry {
+fn halved_along(chosen: &[Turn], images: &[[Option<Kind>; 3]]) -> Symmetry {
     let reversed = images
         .iter()
         .map(|image| image.map(|loads| loads == Some(Kind::Reversed)));
@@ -239,7 +246,7 @@ pub fn symmetry_of_box(grid: &Grid, problem: &Problem, chosen: &[Turn]) -> Resul
         // A box has one load.
         Allowed::ByEach | Allowed::ByPart | Allowed::No => None,
     };
-    Ok(halved(chosen, &[[0, 1, 2].map(image)]))
+    Ok(halved_along(chosen, &[[0, 1, 2].map(image)]))
 }
 
 /// The cells along each axis that a grid needs so that it falls onto itself, with a border between cells in the middle
@@ -259,6 +266,46 @@ pub fn counts(mut count: [f64; 3], chosen: &[Turn]) -> [f64; 3] {
         }
     }
     count
+}
+
+/// Whether the turn lays each of the masses on one that is the same.
+pub(crate) fn masses_fall_onto_themselves(
+    surface: &Surface,
+    masses: &[Mass],
+    turn: Turn,
+    cx: &Context<'_>,
+) -> Result<bool, JobError> {
+    let shape = Shape::new(surface, cx)?;
+    let pulls: Vec<_> = masses.iter().map(|one| one.pull.clone()).collect();
+    let on_faces = Loads::new(surface, &shape, &pulls, &[], cx)?.on_faces;
+    let mut left: Vec<_> = on_faces.iter().zip(masses).collect();
+    for (pull, mass) in on_faces.iter().zip(masses) {
+        let mut image = None;
+        for (n, (other, there)) in left.iter().enumerate() {
+            if (mass.mass - there.mass).abs() <= SAME_VALUE * there.mass
+                && shape.is_image(mass.at, there.at, turn)
+                && pull.spot_falls_onto(other, turn)
+                && pull.pieces.falls_onto(&other.pieces, turn, cx)?
+            {
+                image = Some(n);
+                break;
+            }
+        }
+        let Some(image) = image else {
+            return Ok(false);
+        };
+        left.swap_remove(image);
+    }
+    Ok(true)
+}
+
+impl Shape {
+    /// Whether the turn about the middle of the part lays the first place, which may lie beside the part, on the second.
+    fn is_image(&self, at: Vec3, there: Vec3, turn: Turn) -> bool {
+        let middle = scale(add(self.min, self.max), 0.5);
+        let image = add(turn.vector(sub(at, middle)), middle);
+        length(sub(image, there)) <= SAME_SPOT * length(sub(self.max, self.min))
+    }
 }
 
 struct Pieces<'a> {
@@ -497,10 +544,7 @@ impl Load<'_> {
         else {
             return true;
         };
-        let Shape { min, max, .. } = self.pieces.shape;
-        let middle = scale(add(*min, *max), 0.5);
-        let image = add(turn.vector(sub(*at, middle)), middle);
-        length(sub(image, *there)) <= SAME_SPOT * length(sub(*max, *min))
+        self.pieces.shape.is_image(*at, *there, turn)
     }
 
     fn spot_falls_onto(&self, other: &Self, turn: Turn) -> bool {

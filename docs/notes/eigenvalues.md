@@ -5,7 +5,8 @@ validation. They contain what has to be known in order to change the code. Symbo
 
 `module/src/vibration/` also contains what both functions share: the search (`search.ts`), the exchange with the solver (`displace.ts`) and the
 computation in halves (`half.ts`, `side-by-side.ts`). For the [frequency as the goal](../architecture/frequency-goal.md) the same search exists in Rust
-(`core/topo-core/src/eigen.rs`); it is meant to replace `search.ts` as soon as it covers buckling and halves.
+(`core/topo-core/src/eigen.rs`); it is meant to replace `search.ts` as soon as it covers buckling.
+It needs no search of its own for each half: one goes through all ways in which the part beyond the planes may move.
 
 ## Accuracy of approximate solutions
 

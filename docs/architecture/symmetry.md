@@ -62,6 +62,9 @@ Let $`\mathbf n`$ be the normal of the plane and $`\mathbf u`$ the displacement 
 | Unchanged (symmetric) | $`\mathbf u \cdot \mathbf n = 0`$; tangential displacements free |
 | Reversed (antisymmetric) | Tangential displacements zero; $`\mathbf u \cdot \mathbf n`$ free |
 
+With a [natural frequency as the goal](frequency-goal.md#course-of-an-iteration) the reduced model is analyzed with both conditions, since a symmetric
+part also has antisymmetric shapes. Diagonal reflections then lead to averaged sensitivities on free meshes as well.
+
 Loads, outputs and nodal springs on the plane enter the reduced model with half their value. The stress at the nodes of the plane takes the
 mirrored cells into account.
 
