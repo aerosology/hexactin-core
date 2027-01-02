@@ -260,6 +260,34 @@ fn a_strut_askew_in_the_grid_buckles_at_nearly_the_same_load() {
     assert!((2.0..4.5).contains(&thick), "{thick}");
 }
 
+/// Pushed in its plane at its end, a thin plate gives way to its side and turns: after Prandtl. The stress on one side of its middle is the
+/// opposite of that on the other one.
+#[test]
+fn a_plate_gives_way_to_its_side_as_is_known_and_as_a_whole_like_its_half() {
+    let of = |uneven| {
+        let surface = block([LENGTH, 20.0, 5.0]);
+        let conditions = vec![
+            held(end(&surface, ALONG, 0.0)),
+            pull(end(&surface, ALONG, LENGTH), [0.0, FORCE, 0.0]),
+        ];
+        Case {
+            uneven,
+            ..case(surface, conditions, 1.25)
+        }
+    };
+    let (half, whole) = (of(false), of(true));
+    let bends = YOUNG * 20.0 * 5.0f64.powi(3) / 12.0;
+    let twists = YOUNG / 2.0 * 20.0 * 5.0f64.powi(3) / 3.0 * (1.0 - 0.63 * 5.0 / 20.0);
+    // That it bends in its plane before makes it a little stronger.
+    let known = 4.013 * (bends * twists / (1.0 - 0.25f64.powi(2))).sqrt() / LENGTH.powi(2) / FORCE;
+    all_close(&half.factors()[..1], &[known], 0.05);
+    all_close(&half.factors(), &whole.factors(), 1e-4);
+    assert_eq!(
+        half.mirrored(&half.buckling().unwrap().all[0].shape),
+        [false, false, true]
+    );
+}
+
 #[test]
 fn only_the_chosen_load_buckles_a_part() {
     let mut part = strut(20.0, 10.0, 2.5);
@@ -467,6 +495,15 @@ fn a_bolt_touches_the_half_of_a_part_as_it_does_the_whole() {
             assert_eq!(part.mirrored(&first.shape)[1], kept, "{force:?}");
         }
     }
+    let mut both = of([0.0, 0.0, -FORCE], false);
+    let mut other = both.conditions[1].clone();
+    if let FaceCondition::Force { force, .. } = &mut other {
+        *force = [0.0, FORCE, 0.0];
+    }
+    both.conditions.push(other);
+    both.together = vec![vec![1], vec![2]];
+    both.load = 1;
+    all_close(&both.frequencies(), &of([0.0, FORCE, 0.0], false).frequencies(), 1e-4);
 }
 
 #[test]
