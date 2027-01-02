@@ -8,6 +8,7 @@ use crate::place::zone::Reach;
 use crate::surface::{measure, sides_by_edge};
 use crate::vector::{Vec3, bounds, cross, dot, length, scale, sub};
 use topo_core::job::{Context, JobError, try_vec};
+use topo_core::math::{exp, ln};
 
 /// The first size of cells at most, as a share of the mean thickness, twice the volume by the area. Meshes of thin parts begin to fit at about
 /// this size.
@@ -27,7 +28,8 @@ const FLAT: f64 = 1e-6;
 /// The size of cells to begin with
 pub fn first_size(part: &Surface) -> f64 {
     let (area, volume) = measure(part);
-    (SHARE * 2.0 * volume.abs() / area).min((volume.abs() / CELLS).cbrt())
+    let of_cells = exp(ln(volume.abs() / CELLS) / 3.0);
+    (SHARE * 2.0 * volume.abs() / area).min(of_cells)
 }
 
 impl Recalculation {
