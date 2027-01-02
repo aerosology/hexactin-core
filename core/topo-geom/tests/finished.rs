@@ -83,12 +83,12 @@ fn neither_the_wall_nor_the_rim_of_a_hole_is_a_sharp_inner_edge() {
 
 #[test]
 fn the_first_size_follows_the_part_and_not_its_triangles() {
-    let size = first_size(&step(1.0, 1));
-    close(first_size(&step(1.0, 7)), size, 1e-6);
-    close(first_size(&step(1e-3, 1)), 1e-3 * size, 1e-5);
+    let size = first_size(&step(1.0, 1)).unwrap();
+    close(first_size(&step(1.0, 7)).unwrap(), size, 1e-6);
+    close(first_size(&step(1e-3, 1)).unwrap(), 1e-3 * size, 1e-5);
     // About half the thickness of a sheet
     close(
-        first_size(&surface(&cuboid([0.0; 3], [1000.0, 1000.0, 1.0], 1))),
+        first_size(&surface(&cuboid([0.0; 3], [1000.0, 1000.0, 1.0], 1))).unwrap(),
         0.55,
         0.01,
     );
@@ -151,7 +151,7 @@ fn a_finished_part_is_tried_with_smaller_cells_for_longer() {
 fn the_size_found_gives_the_stress_at_a_hole() {
     // Howland 1930: 2.43 times the mean stress beside a hole as wide as a quarter of the strip.
     let part = surface(&finer_tile(10.0, 2.5, 2.0, 96));
-    let made = calculate(&part, pulled(&part, 20.0), first_size(&part), true).unwrap();
+    let made = calculate(&part, pulled(&part, 20.0), first_size(&part).unwrap(), true).unwrap();
     assert!(made.larger.is_some());
     let at_hole = |p: &Vec3| (p[0] - 10.0).hypot(p[1] - 10.0) < 2.6;
     let beside = made.surface.points.iter().zip(&made.stress).filter(|(p, _)| at_hole(p));

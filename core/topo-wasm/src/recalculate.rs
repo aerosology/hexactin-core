@@ -201,7 +201,7 @@ impl RecalculatedResult {
 /// The size of cells to begin with for a part that is no result of an optimization
 #[wasm_bindgen]
 pub fn first_cell_size(points: &js_sys::Float64Array, triangles: &js_sys::Uint32Array) -> Result<f64, Failure> {
-    Ok(first_size(&surface(points, triangles)?))
+    Ok(first_size(&surface(points, triangles)?)?)
 }
 
 /// 1 for each of the `places` at most `reach` away from a sharp inner edge of the part

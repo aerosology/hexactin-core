@@ -59,8 +59,8 @@ grows without limit as the mesh is refined and has no physical significance.
 
 - **Cell size.** No optimization has set one. The search starts with 55 % of the mean thickness $`2V/A`$, and with at least 30,000 cells, and takes up to
   25 sizes, each 7 % smaller than the one before. The second mesh gets three attempts, since each takes longer than the whole first analysis.
-- **Tolerance.** 1 % of the points of a mesh may be farther than 0.6 cells from the surface, and 0.1 % farther than 0.9 cells. For results the limits are ten
-  times stricter. They refuse nearly every mesh of a smooth STEP part, although the values hardly differ.
+- **Tolerance.** 1 % of the points of a mesh may be farther than 0.6 cells from the surface, and 0.1 % farther than 0.9 cells. For results these limits are
+  0.1 % and no point at all. They refuse nearly every mesh of a smooth STEP part, although the values hardly differ.
 - **Sharp edges.** The result marks the points within two cells of a re-entrant edge of 30° or more. The stress there has no final value.
 
 | Part | Cells | Time, 4 threads | Natural frequency | Highest stress |

@@ -80,4 +80,6 @@ it('needs no frequency, and says why it cannot calculate a part', async () => {
   expect((await run({ ...spec, conditions: [...conditions, pull] })).frequency).toBeNull();
   const torn = { points: surface.points, triangles: surface.triangles.slice(3) };
   await expect(run({ ...spec, surface: torn, conditions: [...conditions, pull] })).rejects.toThrow('bad-input');
+  const missing = { points: surface.points.slice(0, -3), triangles: surface.triangles };
+  await expect(run({ ...spec, surface: missing, conditions: [...conditions, pull] })).rejects.toThrow('bad-input');
 });

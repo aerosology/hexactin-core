@@ -205,6 +205,13 @@ pub(crate) fn found_on(result: &Surface, part: &Surface, cx: &Context<'_>) -> Re
     Ok(all)
 }
 
+fn has_its_points(s: &Surface) -> Result<(), JobError> {
+    if s.triangles.as_flattened().iter().any(|p| *p as usize >= s.points.len()) {
+        return bad("a triangle has a point that does not exist");
+    }
+    Ok(())
+}
+
 fn too_many_cells() -> JobError {
     JobError::BadInput("the surface of the result needs more cells than fit here".into())
 }
@@ -287,15 +294,8 @@ impl Recalculation {
         grid: Grid,
         cx: &Context<'_>,
     ) -> Result<Self, JobError> {
-        let known = |s: &Surface| {
-            s.triangles
-                .as_flattened()
-                .iter()
-                .all(|p| (*p as usize) < s.points.len())
-        };
-        if !known(&result) || !known(part) {
-            return bad("a triangle has a point that does not exist");
-        }
+        has_its_points(&result)?;
+        has_its_points(part)?;
         let (report, links) = surface::examine(&mut result, 0, None, cx)?;
         let of_part = found_on(&result, part, cx)?;
         let (min, max) = bounds(&part.points);

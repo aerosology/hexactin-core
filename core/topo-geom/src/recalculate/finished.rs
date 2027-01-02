@@ -1,7 +1,7 @@
 //! A finished part instead of the result of an optimization, such as one from a STEP file: nobody knows a size of cells for it, and its edges are
 //! as sharp as they were drawn.
 
-use super::{FEW_ONCE, Recalculation, corners};
+use super::{FEW_ONCE, Recalculation, corners, has_its_points};
 use crate::Surface;
 use crate::memory::make_room;
 use crate::place::zone::Reach;
@@ -26,10 +26,11 @@ const SHARP: f64 = 0.866;
 const FLAT: f64 = 1e-6;
 
 /// The size of cells to begin with
-pub fn first_size(part: &Surface) -> f64 {
+pub fn first_size(part: &Surface) -> Result<f64, JobError> {
+    has_its_points(part)?;
     let (area, volume) = measure(part);
     let of_cells = exp(ln(volume.abs() / CELLS) / 3.0);
-    (SHARE * 2.0 * volume.abs() / area).min(of_cells)
+    Ok((SHARE * 2.0 * volume.abs() / area).min(of_cells))
 }
 
 impl Recalculation {
