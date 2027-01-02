@@ -453,7 +453,7 @@ export interface OptimizePartSpec extends CasesOfPart {
   /**
    * Mirror planes that loads and supports share halve what is computed: in a grid those normal to an axis, in a `mesh` all that
    * `find-symmetry` calls `divided`. From version 1.6.0 on also with an `aim`, across planes normal to an axis; a `from` of the whole part,
-   * as older versions saved it then, goes on. From version 1.16.0 on also with `vibration`, across planes normal to an axis that map the masses onto
+   * as older versions saved it then, goes on. From version 1.17.0 on also with `vibration`, across planes normal to an axis that map the masses onto
    * each other; where they do not, the whole is computed. A `from` of the whole part goes on as the whole.
    */
   readonly symmetry?: readonly Symmetry[];

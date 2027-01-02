@@ -439,7 +439,7 @@ fn a_plane_across_the_axes_does_not_divide_the_part() {
     assert_eq!(cells, 6 * 8 * 2 * 2);
 }
 
-/// Up to version 1.15 the whole part was computed.
+/// Up to version 1.16 the whole part was computed.
 #[test]
 fn a_saved_run_of_the_whole_goes_on() {
     let rows = |rod: &Rod| {
