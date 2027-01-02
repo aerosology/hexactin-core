@@ -16,8 +16,6 @@ const AROUND: usize = 16;
 const SHORTEST: f64 = 0.1;
 /// Between two joints without such a stretch the strut becomes a cylinder all the same, if they are at least so far apart.
 const APART: f64 = 0.6;
-/// How much longer what leads through a face becomes: the joint before it has to end somewhere, and beyond the face nothing counts.
-const THROUGH: f64 = 4.0;
 
 // In diameters of the thinnest strut
 /// A strut is nothing but a cylinder where the formula is so close to it.
@@ -92,9 +90,6 @@ impl Part {
         // What leads through a face within a zone changes nothing there, and zones go on beyond the part themselves.
         let mut through = rods.split_off(form.struts);
         through.retain(|rod| !(is_in_zone(rod.from) && is_in_zone(rod.to())));
-        for rod in through.iter_mut().filter(|rod| !is_in_zone(rod.to())) {
-            rod.long += THROUGH * 2.0 * rod.radius;
-        }
         rods.extend(through);
         let all = images(&rods, form.planes);
         Self {

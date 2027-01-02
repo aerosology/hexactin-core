@@ -260,7 +260,7 @@ impl Design {
         for plate in plates {
             zones[0].extend(Exact::of(&plate.region, part.as_ref(), beyond)?);
         }
-        Some(Form {
+        let form = Form {
             middle: self.struts.middle,
             planes: case.planes,
             struts: self.layout().bars.len(),
@@ -269,7 +269,8 @@ impl Design {
                 .into_iter()
                 .map(|zones| Exact::without_hidden(zones, HIDDEN * self.thinnest()))
                 .collect(),
-        })
+        };
+        Some(form.through(part.as_ref()))
     }
 
     /// Diameter of the thinnest strut, which decides how finely the part is cut and calculated
