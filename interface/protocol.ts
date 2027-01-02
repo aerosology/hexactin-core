@@ -788,9 +788,16 @@ export interface SaveResultSpec {
   readonly struts?: Struts;
   /**
    * From version 1.15.0 on, with `struts`: `shape` of `design-struts`. All faces are then smooth: true cylinders, and a few curved ones at each joint. Where
-   * that fails, the joints have flat faces as without it, see `smooth` of the result.
+   * that fails, from version 1.16.0 on many curved faces follow `around` as with `smooth`, and only where that fails as well the joints have flat faces as
+   * without it, see `smooth` of the result.
    */
   readonly shape?: Float64Array;
+  /**
+   * From version 1.16.0 on, for the format `step` and without `struts`: the surface of the result becomes few curved faces. `deviation` has to be above
+   * zero, about a fifth of a cell is a good one. A few places may be farther off, up to three quarters of a cell, or twice
+   * `deviation` up to a whole cell. What cannot be followed that closely, or only with a tenth more or less volume, is refused. A result that fills the part is written as without `smooth`.
+   */
+  readonly smooth?: boolean;
   /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */
   readonly deviation: number;
   /** Triangles with a support, and with a force. Without any force every body at a support is kept, without a support all are. */
@@ -809,15 +816,19 @@ export interface SaveResultSpec {
 export interface SaveResultResult {
   readonly kind: 'save-result';
   readonly bytes: Uint8Array;
-  /** Flat faces left of the surface of the result, and triangles of the part. With `struts` all faces of the file count as those of the result. */
+  /** Flat faces left of the surface of the result, and triangles of the part. With `struts` or `smooth` all faces of the file count as those of the result. */
   readonly faces: { readonly ofResult: number; readonly ofPart: number };
   readonly volume: number;
   readonly bodies: number;
   readonly loose: number;
   /** False: the bodies do not join all that they have to, and none was left out. */
   readonly joined: boolean;
-  /** From version 1.15.0 on, for struts in the format `step`: whether the file has smooth faces instead of flat ones at the joints. */
+  /** From version 1.15.0 on, for struts in the format `step`: whether the file has smooth faces instead of flat ones at the joints. True also for curved faces. */
   readonly smooth?: boolean;
+  /** From version 1.16.0 on, for curved faces as with `smooth` of `SaveResultSpec`: the farthest that they are from the surface of the result. */
+  readonly farthest?: number;
+  /** Together with `farthest`: the share by which the file has more volume than the surface of the result, or less if it is negative. At most about 0.1. */
+  readonly more?: number;
 }
 
 export interface SaveResultProgress {
