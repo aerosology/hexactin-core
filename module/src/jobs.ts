@@ -1,3 +1,4 @@
+import { createSurfaceAdjustment } from './adjust';
 import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
@@ -587,6 +588,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return createStrutReading(api, id, spec);
       case 'design-struts':
         return createStrutDesign(api, id, spec);
+      case 'adjust-surface':
+        return createSurfaceAdjustment(api, id, spec, () => surfaceAround(id, spec));
       case 'optimize':
       case 'optimize-part':
         release(); // first, so that there is room for the next one

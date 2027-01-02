@@ -67,6 +67,11 @@ fn outside_round(p: Vec3, start: Vec3, end: Vec3, radii: [f64; 2]) -> (f64, Vec3
     (off, add(scale(out, way[0]), scale(axis, way[1])))
 }
 
+/// How far a place is outside of a body
+pub fn outside(body: &Body, p: Vec3) -> f64 {
+    Region::Body(*body).outside(p).0
+}
+
 impl Region {
     /// What lies straight behind triangles of a surface whose largest coordinate is `largest`. Each piece that hangs together counts for
     /// itself, since a place beside one may lie behind another that is further away.
