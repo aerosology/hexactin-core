@@ -103,7 +103,14 @@ s(\mathbf p) = -r \ln \sum_i \exp \left( -\frac{s_i(\mathbf p)}{r} \right),
 ```
 
 which rounds the transitions at the joints. Zones and plates enter with one common distance, that of the nearest. The radius $`r`$ is proportional to the
-smallest diameter. Empty zones are subtracted, and the result is intersected with the original part, as for [saving a result](results.md#export). Where
+smallest diameter $`d_{\min}`$.
+
+Between two struts at an acute angle this minimum alone would leave a sharp throat: at 24° its radius is only $`0.04\, d_{\min}`$. In a bracket the
+stress there exceeded 900 N/mm², with a limit of 587 N/mm². The cells of the recalculation are too large to show this. From version 1.15.0 on the
+throat is therefore filled up to a radius of $`0.5\, d_{\min}`$. This applies fully to angles below 55° and fades out up to 75°. Half this radius would
+not be sufficient: the stress stays as high as without it.
+
+Empty zones are subtracted, and the result is intersected with the original part, as for [saving a result](results.md#export). Where
 a zone or a side cuts a strut, a rim thinner than about a third of the smallest diameter is left out: it would be sharp, and no mesh could follow it. Under
 each load the part receives a plate, at first of the least thickness, which distributes the force. It lies straight behind the loaded face and ends where the
 load ends. Where zones overlap, the last one counts, as in the optimization.
@@ -128,36 +135,63 @@ The stress directly at supports and within solid zones is not evaluated: at the 
 ## STEP file
 
 As plane facets the smooth surface would yield a STEP file of 70 to 240 MB, in which no strut can be selected or measured. For
-[saving a STEP file](results.md#export) the part is therefore composed anew:
+[saving a STEP file](results.md#export) the part is therefore composed anew, from the same formula as the smooth solid. `design-struts` returns what
+this requires as `shape`. All faces are then smooth and can be selected one by one:
 
-1. **Struts.** In each strut the longest section in which the surface lies within 2 % of the diameter from the ideal cylinder becomes a true cylinder with
-   exactly the designed diameter. It has to be at least 1.8 diameters long.
-2. **Joints.** The remaining surface is reduced to fewer, larger triangles by shrinking its edges to points, beginning where the enclosed volume changes
-   least [[4]](#references). No point of the old surface lies farther than `deviation` from the new one, and no new point farther than that from the old
-   one. Each triangle becomes a plane facet.
-3. **Transitions.** A facet needs a straight edge, a cylinder has none. Flat faces lead from these edges outward at an angle of 3.8° or less, and the
-   cylinder ends in the arcs of ellipses in which they meet it.
-4. **Sides of the part.** The solid is intersected with the original part. If that was a STEP file, its faces keep their exact geometry. In a part of
+```mermaid
+flowchart LR
+    A["Struts:<br>cylinders"] --> C["Closed<br>solid"]
+    B["Joints:<br>B-spline faces"] --> C
+    C --> D["Zones joined<br>or cut out"] --> E["Cut with the<br>original part"] --> F["Check of volume<br>and topology"]
+    F -- "passed" --> G["STEP file"]
+    F -- "failed" --> H["Plane facets<br>at the joints"] --> G
+```
+
+1. **Struts.** Where the formula differs from a strut by less than 0.2 % of its diameter, the surface is a true cylinder of exactly the designed
+   diameter.
+2. **Joints.** Around a joint every direction belongs to the strut that is nearest to it, which divides the surface between the struts like a Voronoi
+   diagram on a sphere. Between each border of such a share and the circle where the cylinder begins lies one B-spline face of degree 5. Its points are
+   found on rays from the middle of the joint. Each face gets as many control points as it needs to follow the formula within 0.2 % of the smallest
+   diameter and 1° of its direction. Where a joint goes around the edge of a zone, 0.5 % and 10° are permitted. Neighboring faces share their edge exactly
+   and have the same tangent plane along it.
+3. **Joints close to each other.** If no cylinder fits between two joints, their faces meet in a plane section across the strut.
+4. **Zones.** Boxes, cylinders, cones, tubes and plates under loads are exact solids. They are joined with the struts or cut out of them in the order in
+   which they count. In the formula the edges of a zone are rounded where a joint reaches it, so that the joint stays smooth there; the edges of the zone
+   itself are sharp.
+5. **Sides of the part.** The solid is intersected with the original part. If that was a STEP file, its faces keep their exact geometry. In a part of
    triangles the round holes are recognized and become true cylinders again: holes with at least 12 sides that are open at both ends or have a flat
    floor. A hole keeps its plane sides if its wall is interrupted or something else of the part stands in it, and all do if the CAD kernel cannot cut
    them out.
 
-A thirtieth of the thinnest diameter is a good value for `deviation`. Two parts computed with it:
+With symmetry only the joints of the computed share are determined, the others are their mirror images.
 
-| Part | Triangles of the smooth surface | Faces in the STEP file | File size | Struts with a true cylinder |
+Afterwards the volume has to lie between 99 and 104 % of that of the part of triangles, which has a little less because its corners lie on the surface.
+If it does not, if the faces of a joint do not fit, or if a zone has no exact faces, the joints are written as plane facets, and `smooth` of the result
+is `false`. Without `shape` this is always the case.
+
+Two parts:
+
+| Part | Faces in the STEP file | Of these cylinders | File size | Difference in volume from the part of triangles |
 |---|---|---|---|---|
-| Frame, thinnest strut 5 mm | 104,000 | 6,900 | 18 MB | 16 of 28 |
-| Bracket, thinnest strut 1 mm | 585,000 | 12,500 | 36 MB | 74 of 82 |
+| Frame, thinnest strut 5 mm | 334 | 48 | 10 MB | +0.2 % |
+| Bracket, thinnest strut 1 mm | 1,357 | 136 | 31 MB | +0.8 % |
 
-Struts without a cylinder are too short between the roundings of their joints. A strut that a side of the part cuts lengthwise does have one, which is cut as
-well.
+STRESS
 
-The file differs from the recalculated part in two respects. The cylinders are round, while the triangles on them lie within the circle; the STEP file is
-therefore up to 3 % heavier than the STL file. The joints have blunt edges between the facets, which raise the stress there by about a tenth: the bracket
-was analyzed from its STEP file with another program and had at most 607 N/mm² instead of 546 N/mm², above its limit of 587 N/mm². For a part that is
-made from the STEP file, `maxStress` should leave this reserve. The value does not include the screw seats and the sharp inner edges of the original
-part, where the stress grows without limit as the mesh is refined. They remain in the file, and `design-struts` does not evaluate the stress in the solid
-zones around them either.
+### Plane facets at the joints
+
+Without smooth faces the surface of the smooth solid itself is simplified:
+
+1. **Struts.** In each strut the longest section in which the surface lies within 2 % of the diameter from the ideal cylinder becomes a true cylinder with
+   exactly the designed diameter. It has to be at least 1.8 diameters long. Struts that are too short between the roundings of their joints get none.
+2. **Joints.** The remaining surface is reduced to fewer, larger triangles by shrinking its edges to points, beginning where the enclosed volume changes
+   least [[4]](#references). No point of the old surface lies farther than `deviation` from the new one, and no new point farther than that from the old
+   one. Each triangle becomes a plane facet. A thirtieth of the thinnest diameter is a good value for `deviation`.
+3. **Transitions.** A facet needs a straight edge, a cylinder has none. Flat faces lead from these edges outward at an angle of 3.8° or less, and the
+   cylinder ends in the arcs of ellipses in which they meet it.
+
+The same bracket then has 12,500 faces and 36 MB. It is up to 3 % heavier than the part of triangles. The blunt edges between the facets raise the
+stress at the joints by about a tenth, to 607 N/mm²; a part that is made from such a file needs this reserve in `maxStress`.
 
 ## Accuracy and limits
 
