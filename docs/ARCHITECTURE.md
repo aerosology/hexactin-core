@@ -82,14 +82,13 @@ flowchart TD
 | `core/topo-geom` | Readers, surface topology, faces, boundary conditions, mesh generation, surface extraction. Depends on `topo-core`, never the reverse. |
 | `core/topo-wasm` | Exports of both crates to JavaScript. |
 | `core/topo-cli` | [Command-line program](command-line.md). |
-| `module` | Workers and job control in the browser; STEP files by OpenCascade, solid modeling by Manifold; natural frequencies and buckling of a finished part. |
+| `module` | Workers and job control in the browser; STEP files by OpenCascade, solid modeling by Manifold. |
 | `interface` | [Message protocol](../interface/README.md) between a page and the core, under the MIT license. |
 
 ## Design principles
 
-1. **Reproducibility.** For the same input, native and WebAssembly builds agree bit for bit, for any number of threads. There are two
-   exceptions: the optional [graphics card](architecture/solver.md#graphics-card), whose rounding depends on the device, and the last digits of
-   [natural frequencies and buckling factors computed by halves](architecture/eigenvalues.md#solution-method).
+1. **Reproducibility.** For the same input, native and WebAssembly builds agree bit for bit, for any number of threads. The only exception is the
+   optional [graphics card](architecture/solver.md#graphics-card), whose rounding depends on the device.
 2. **Invariance.** Results depend neither on the system of units nor, within the discretization error, on the mesh. No unit is assumed: length,
    force and stiffness only have to be consistent.
 3. **Explicit approximations.** Approximations that shorten the computation but shift the result, such as [mesh
