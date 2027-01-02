@@ -298,15 +298,16 @@ impl Search {
                 let value = best[*n].value;
                 // Below 0 only where the solver stopped far too early to tell.
                 let off = dot(cx.pool, &moved.displacement, force).sqrt();
-                // As if its value were as large as what is wrong with it allows
-                let share = ((value + off) / best[0].value).min(1.0);
-                let counts = self.counts.map_or(1.0, |counts| counts(share));
-                let is_exact = off * counts <= self.exact * value.abs();
-                if *n == next && (is_exact || value + 2.0 * off < self.least) {
+                // As if its value were larger by so many times what is wrong with it
+                let is_exact_with = |times: f64| {
+                    let share = ((value + times * off) / best[0].value).min(1.0);
+                    off * self.counts.map_or(1.0, |counts| counts(share)) <= self.exact * value.abs()
+                };
+                if *n == next && (is_exact_with(1.0) || value + 2.0 * off < self.least) {
                     next += 1;
                 }
                 if *n == first_of(best, best[*n].kind) {
-                    self.kinds[best[*n].kind].seen = Some([value, if is_exact { 0.0 } else { off }]);
+                    self.kinds[best[*n].kind].seen = Some([value, if is_exact_with(FAR) { 0.0 } else { off }]);
                 }
             }
             found = next;
@@ -549,6 +550,16 @@ mod tests {
     }
 
     fn found(row: &mut Row, wanted: usize, least: f64, from: Vec<Start>) -> Vec<Found> {
+        found_by(row, wanted, least, from, |search| search)
+    }
+
+    fn found_by(
+        row: &mut Row,
+        wanted: usize,
+        least: f64,
+        from: Vec<Start>,
+        how: impl Fn(Search) -> Search,
+    ) -> Vec<Found> {
         let (pool, cancel) = (NativePool::new(2).unwrap(), CancelWord::new());
         let cx = Context {
             pool: &pool,
@@ -556,7 +567,7 @@ mod tests {
             id: 1,
         };
         let places: Vec<[f64; 3]> = (0..row.masses.len()).map(|i| [i as f64, 0.0, 0.0]).collect();
-        let mut search = Search::new(&cx, row, &places, wanted, least, from).unwrap();
+        let mut search = how(Search::new(&cx, row, &places, wanted, least, from).unwrap());
         loop {
             if let Some(found) = search.step(&cx, row).unwrap() {
                 return found;
@@ -661,18 +672,19 @@ mod tests {
         for case in 0..100 {
             let masses: Vec<f64> = (0..40).map(|_| random().powi(12)).collect();
             let last: Vec<f64> = (0..4).map(|_| 1.0 + 0.1 * random()).collect();
-            let largest = |last: Vec<f64>| {
-                let mut row = Row {
-                    masses: masses.clone(),
-                    last,
-                    springs: [1.0, 1.01, 1.02],
-                    solves: 0,
-                };
-                found(&mut row, 1, 0.0, vec![])[0].value
+            let row = |last: Vec<f64>| Row {
+                masses: masses.clone(),
+                last,
+                springs: [1.0, 1.01, 1.02],
+                solves: 0,
             };
-            let each = last.iter().map(|one| largest(vec![*one])).fold(0.0, f64::max);
-            let all = largest(last.clone());
+            let alone = |one: &f64| found(&mut row(vec![*one]), 1, 0.0, vec![])[0].value;
+            let each = last.iter().map(alone).fold(0.0, f64::max);
+            let all = found(&mut row(last.clone()), 1, 0.0, vec![])[0].value;
             assert!((all / each - 1.0).abs() < 1e-3, "{case}: {all} {each}");
+            let rough = |search: Search| search.rough(0.03, |share| share.powi(8));
+            let all = found_by(&mut row(last.clone()), 4, 0.0, vec![], rough)[0].value;
+            assert!((all / each - 1.0).abs() < 1e-2, "{case}, roughly: {all} {each}");
         }
     }
 }

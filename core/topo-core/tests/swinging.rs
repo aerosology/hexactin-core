@@ -508,7 +508,7 @@ fn a_share_swings_as_the_whole_does() {
         assert_eq!(share.2.len() << axes.len(), whole.2.len());
         for (a, b) in whole.0.iter().zip(&share.0) {
             let far = (a.frequency.unwrap() / b.frequency.unwrap() - 1.0).abs();
-            // What the searches leave open grows with β. With `EXACT` of 1e-5 both stay within 3e-6 to the end.
+            // What the searches leave open grows with β. With `EXACT` of 1e-5 both stay within 6e-6 to the end.
             let most = if a.number <= 30 { 1e-4 } else { 0.1 };
             assert!(far < most && (a.volume - b.volume).abs() < most, "{a:?} {b:?}");
         }
