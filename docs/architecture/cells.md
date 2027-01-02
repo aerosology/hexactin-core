@@ -93,7 +93,7 @@ stiffness after 120 iterations, three times at most 0.5 %.
 | Property | Consequence |
 |---|---|
 | A strut that the coarse design does not show is not found later. | The coarse phase needs enough iterations to form all struts. |
-| As long as the material does not join each load with a support, the design does not yet show where material is needed. | All cells are computed until it does, which is checked every 10 iterations. |
+| As long as the material does not join each load with a support, the design does not yet show where material is needed. | All cells are computed until it does, which is checked every 10 iterations. If a strut becomes thin later, the cells computed so far stay selected. |
 | A design with a steep projection hardly changes any more. | The small cells start with $`\beta \le 2`$, and the run needs enough iterations to reach the largest $`\beta`$ again. |
 
 ---

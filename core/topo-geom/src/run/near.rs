@@ -189,6 +189,7 @@ impl Run {
         let near = Near::Material {
             physical,
             reach: *reach,
+            goes_on: true,
         };
         let placed = small.place(cx)?;
         // Two solvers at a time would take twice the memory.

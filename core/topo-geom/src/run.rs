@@ -629,6 +629,7 @@ impl Run {
                 Some(Near::Material {
                     physical: try_collect(there.into_iter().map(|[x]| x))?,
                     reach: *reach,
+                    goes_on: false,
                 })
             }
             None => None,

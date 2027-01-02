@@ -14,8 +14,13 @@ use crate::symmetry::Symmetry;
 /// Which cells of a part are computed, see [`Optimization::near_material`]
 pub enum Near {
     /// Those up to `reach` away from the material. `physical` is the density of every node that is computed. All of them as long as the
-    /// material alone does not join every load with a support: then the design does not show yet what goes where.
-    Material { physical: Vec<f32>, reach: f64 },
+    /// material alone does not join every load with a support: then the design does not show yet what goes where. But if the state
+    /// `goes_on` from such a run, only those computed before as well, as a strut may turn thin for a while.
+    Material {
+        physical: Vec<f32>,
+        reach: f64,
+        goes_on: bool,
+    },
     /// Those with a design, for a [`State`] of such a run: everywhere else it is exactly 0. Without a state all.
     Design,
 }
@@ -96,7 +101,14 @@ pub(super) fn leave_out(
                 .zip(&state.design)
                 .for_each(|(to, x)| *to = *x > 0.0);
         }
-        (Near::Material { physical, reach }, from) => {
+        (
+            Near::Material {
+                physical,
+                reach,
+                goes_on,
+            },
+            from,
+        ) => {
             if physical.len() != grid.node_count() || !(reach.is_finite() && reach > 0.0) {
                 return Err(JobError::BadInput(
                     "what is near the material needs a density for each node and a distance above 0".into(),
@@ -105,13 +117,16 @@ pub(super) fn leave_out(
             let loaded = loaded(problem, grid.node_count())?;
             computed = needed(grid, &part, problem, &physical, &loaded)?;
             let mut is_held = hold(&computed, grid, problem, Some(&loaded))?;
-            if is_held {
+            let before = from.as_ref().filter(|_| goes_on).map(|state| &state.design);
+            if is_held || before.is_some() {
                 grow(&mut computed, grid, reach)?;
                 // Weight acts on what hangs on nothing as well.
-                is_held = !problem.weighs() || hold(&computed, grid, problem, None)?;
+                is_held = is_held && (!problem.weighs() || hold(&computed, grid, problem, None)?);
             }
-            if !is_held {
-                computed.fill(true);
+            match before {
+                _ if is_held => {}
+                Some(before) => computed.iter_mut().zip(before).for_each(|(to, x)| *to |= *x > 0.0),
+                None => computed.fill(true),
             }
             // The designs of cells that must be equal are so but for rounding.
             for (cell, first) in orbits.iter().enumerate() {
