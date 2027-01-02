@@ -386,8 +386,8 @@ impl Vibration {
         })
     }
 
-    /// 1 / ω² of a finished part that `stands`, whose stiffness `on` has under the first load, with so much material around each node. `None` where a mass is not joined to it, or the
-    /// solver cannot tell.
+    /// 1 / ω² of a finished part that `stands`, whose stiffness `on` has under the first load, with so much material around each node. `None`
+    /// where a mass is not joined to it, or the solver cannot tell.
     fn of_finished(
         &self,
         cx: &Context<'_>,

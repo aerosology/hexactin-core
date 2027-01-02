@@ -74,13 +74,15 @@ determined by the [method of moving asymptotes](load-cases.md#approximation), be
 determines the lowest frequency of the solid part. Unless stress or displacement are limited as well, the compliance of an iteration has no influence on
 the part. It is then solved less accurately and may be off by a few hundredths of a percent.
 
-**Symmetry.** With mirror planes normal to an axis only one [share](symmetry.md) of the part is computed: a half, a quarter or an eighth. A
-symmetric part also has antisymmetric shapes, and the lowest is often one of them. Each shape can however be divided into movements that every plane
-either keeps or reverses, and neither $`\mathbf K`$ nor $`\mathbf M`$ joins two of these kinds: two with one plane, four with two. The share is
-therefore supported in each of these ways in turn, and a single search looks for the four lowest frequencies among all kinds together. It solves for
-about as many forces as on the whole part, each on the share alone. The forces of a round are sorted by kind, because on a grid every change costs a
-setup of the multigrid levels. Device masses act on the faces of the whole part: the movement of the share is continued beyond the planes, and the
-forces are returned to the share.
+**Symmetry.** With mirror planes normal to an axis only one [share](symmetry.md) of the part is computed: a half, a quarter or an eighth. A symmetric
+part also has antisymmetric shapes, and the lowest is often one of them. Each shape can however be divided into movements that every plane either
+keeps or reverses, and neither $`\mathbf K`$ nor $`\mathbf M`$ joins two of these kinds: two with one plane, four with two. The share is therefore
+supported in each of these ways in turn, and a single search looks for the four lowest frequencies among all kinds together. It ends only when the
+slowest shape of every kind is either accurate or clearly faster than those found: its $`\mu`$ plus three times its residual lies below theirs.
+Without this condition the lowest frequency was missed in about 2 % of random symmetric parts, since the first estimate for its kind was too low. On a
+half the search solved for a fifth more forces than on the whole part, on a quarter for three quarters more, each of them on the share alone. The
+forces of a round are sorted by kind, because on a grid every change costs a setup of the multigrid levels. Device masses act on the faces of the
+whole part: the movement of the share is continued beyond the planes, and the forces are returned to the share.
 
 A plane only divides the part if it maps the devices onto devices of the same mass as well. The program checks that itself, since `find-symmetry` does
 not know the masses. Any other chosen symmetry only keeps the design symmetric by averaging the derivatives of equivalent cells. That also applies to
@@ -118,7 +120,7 @@ returns the lightest design that meets the limit in place of the last one.
 | Derivative for a cantilever with a device, on a grid, with cut cells and on a mesh | Differences | Deviation up to 0.005 % |
 | Arm with a device beside its end, 30 % of the material: meters instead of millimeters | 207.6 Hz | 207.6 Hz |
 | The same with cells of 1.67 mm instead of 2.5 mm | 207.6 Hz | 209.0 Hz |
-| A half and a quarter of the arm, with one device and with two, also with loads, a contact and on a mesh | The whole part | Deviation of the frequency below 0.2 % in every iteration |
+| A half and a quarter of the arm, with one device and with two, also with loads, a contact and on a mesh | The whole part | Deviation of the frequency up to 0.003 % in the first four iterations. Later the two designs drift apart, by up to 0.6 % within 24 and 5 % within 60 iterations, because the shapes are found only roughly. With shapes accurate to $`10^{-5}`$ the deviation stays below 0.0003 % |
 | Least frequency of 150 Hz for this arm, 130 iterations | 150 Hz | 151.2 Hz with 18.2 % of the material |
 | The same in meters, and with cells of 1.67 mm | 18.2 % | 18.2 % and 18.9 % |
 | Least frequency of 250 Hz | 250 Hz | 252.6 Hz with 40.1 % |

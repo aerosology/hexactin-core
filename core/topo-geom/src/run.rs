@@ -80,17 +80,13 @@ impl PartInGrid {
         let (surface, conditions, chosen) = (&self.surface, &self.conditions, &self.chosen);
         let mut all = images(surface, conditions, &self.together, chosen, self.mirror_each, cx)?;
         for (n, turn) in chosen.iter().enumerate() {
-            let fits = !self.needs_whole(start)
-                && match &self.swinging {
-                    None => true,
-                    // Across other planes a movement need not be kept or reversed.
-                    Some(swinging) => {
-                        turn.keeps_axes()
-                            && masses_fall_onto_themselves(surface, &swinging.masses, *turn, cx)
-                                .map_err(|why| Together::told(&[], why))?
-                    }
-                };
-            if !fits {
+            let fits = match &self.swinging {
+                Some(swinging) => masses_fall_onto_themselves(surface, &swinging.masses, *turn, cx),
+                None => Ok(true),
+            };
+            // Across other planes a movement need not be kept or reversed.
+            let divides = self.swinging.is_none() || turn.keeps_axes();
+            if !(divides && fits.map_err(|why| Together::told(&[], why))?) || self.needs_whole(start) {
                 all.iter_mut().for_each(|images| images[n].loads = None);
             }
         }

@@ -28,6 +28,9 @@ const EXACT: f64 = 0.003;
 const TOLERANCE: f64 = 0.1;
 /// One this close below the least that is wanted may be that one, but for rounding.
 const ALIKE: f64 = 0.999;
+/// A kind has nothing as large as what was found if its largest value lies below by so many times what is wrong with it. With 2, four of 3000
+/// rows as in the test of this lost their largest value.
+const FAR: f64 = 3.0;
 const NOTHING: f64 = 1e-10;
 
 /// A symmetric matrix as rows. Its values, the largest first, each with its vector (Jacobi).
@@ -101,9 +104,12 @@ struct Movement {
 
 /// What the forces asked for are to make exact
 struct Wrong {
+    /// The largest, and the first ones of each kind
     best: Vec<Movement>,
-    /// The first of `best` that they belong to
+    /// So many of them were exact before.
     from: usize,
+    /// Those that the forces belong to
+    of: Vec<usize>,
 }
 
 pub struct Search {
@@ -136,6 +142,8 @@ struct Kind {
     held: Vec<Vec<f64>>,
     /// `vectors[i]` · G `vectors[j]`
     matrix: Vec<Vec<f64>>,
+    /// Its largest value when that was looked at last, and how far it may be off: 0 if it was exact
+    seen: Option<[f64; 2]>,
 }
 
 /// `to` += `factor` `x`
@@ -143,6 +151,20 @@ fn add(pool: &Pool, factor: f64, x: &[f64], to: &mut [f64]) {
     change(pool, [to], |piece, [to]| {
         to.iter_mut().zip(&x[piece]).for_each(|(to, x)| *to += factor * x);
     });
+}
+
+/// The number of the largest one of a kind that is there
+fn first_of(best: &[Movement], kind: usize) -> usize {
+    best.iter().take_while(|one| one.kind != kind).count()
+}
+
+/// The numbers of the first ones from there on of each of these kinds. Of one that has several alike, a search that goes on with fewer of them
+/// may end with one that is not the largest.
+fn first_of_each(best: &[Movement], from: usize, is_one: impl Fn(usize) -> bool) -> Vec<usize> {
+    let before = |n: usize| best[from..n].iter().filter(|one| one.kind == best[n].kind).count();
+    (from..best.len())
+        .filter(|n| is_one(best[*n].kind) && before(*n) < BLOCK)
+        .collect()
 }
 
 /// The sum of the vectors with these shares
@@ -223,7 +245,7 @@ impl Search {
             .iter()
             .map(|(kind, movement)| Ok((*kind, part.forces(cx, *kind, movement)?)));
         let asked = asked.collect::<Result<Vec<_>, JobError>>()?;
-        let kept = wanted + 2 * BLOCK;
+        let kept = wanted + BLOCK + part.kinds() * BLOCK;
         Ok(Self {
             wanted,
             least,
@@ -269,20 +291,28 @@ impl Search {
         let moved: Vec<Rough> = std::mem::take(&mut self.moved).into_iter().flatten().collect();
         let mut found = 0;
         let before = self.wrong.take();
-        if let Some(Wrong { best, from }) = &before {
-            let is_exact = |(i, ((_, force), moved)): (usize, (&Start, &Rough))| {
-                let value = best[from + i].value;
+        let mut ends = false;
+        if let Some(Wrong { best, from, of }) = &before {
+            let mut next = *from;
+            for ((n, (_, force)), moved) in of.iter().zip(&asked).zip(&moved) {
+                let value = best[*n].value;
                 // Below 0 only where the solver stopped far too early to tell.
                 let off = dot(cx.pool, &moved.displacement, force).sqrt();
                 // As if its value were as large as what is wrong with it allows
                 let share = ((value + off) / best[0].value).min(1.0);
                 let counts = self.counts.map_or(1.0, |counts| counts(share));
-                off * counts <= self.exact * value.abs() || value + 2.0 * off < self.least
-            };
-            let exact = asked.iter().zip(&moved).enumerate().map(is_exact);
-            found = from + exact.take_while(|is| *is).count();
+                let is_exact = off * counts <= self.exact * value.abs();
+                if *n == next && (is_exact || value + 2.0 * off < self.least) {
+                    next += 1;
+                }
+                if *n == first_of(best, best[*n].kind) {
+                    self.kinds[best[*n].kind].seen = Some([value, if is_exact { 0.0 } else { off }]);
+                }
+            }
+            found = next;
             let is_below = found > 0 && best[found - 1].value < ALIKE * self.least;
-            if found >= self.wanted.min(best.len()) || is_below {
+            ends = found >= self.wanted.min(best.len()) || is_below;
+            if ends && self.hidden(best, found).is_empty() {
                 return Ok(Some(self.end(before, found)));
             }
             if self.rounds >= MOST_ROUNDS && self.counts.is_some() {
@@ -307,19 +337,43 @@ impl Search {
             // One that was not seen before may stand in front of those that were exact.
             let is_new = |(now, before): (&Movement, &Movement)| now.value > (1.0 + EXACT) * before.value;
             if best.iter().zip(&before.best).take(found).any(is_new) {
-                found = 0;
+                (found, ends) = (0, false);
             }
         }
         let from = found.min(self.wanted);
-        if from >= best.len() {
-            return Ok(Some(self.end(Some(Wrong { best, from }), from)));
+        let of = if ends {
+            self.hidden(&best, from)
+        } else {
+            let kinds: Vec<usize> = best[from..].iter().take(BLOCK).map(|one| one.kind).collect();
+            first_of_each(&best, from, |kind| kinds.contains(&kind))
+        };
+        if of.is_empty() {
+            return Ok(Some(self.end(Some(Wrong { best, from, of }), from)));
         }
-        for movement in best[from..].iter().take(BLOCK) {
+        for movement in of.iter().map(|n| &best[*n]) {
             self.asked.push((movement.kind, self.left(cx, part, movement)?));
             self.moved.push(None);
         }
-        self.wrong = Some(Wrong { best, from });
+        self.wrong = Some(Wrong { best, from, of });
         Ok(None)
+    }
+
+    /// The first ones of each kind that may have a larger value than the `found` ones, as far as is known. The movements to begin with may
+    /// have little of it, and then it stands behind those of other kinds.
+    fn hidden(&self, best: &[Movement], found: usize) -> Vec<usize> {
+        let last = found
+            .min(self.wanted)
+            .checked_sub(1)
+            .map_or(0.0, |last| best[last].value);
+        let may_hide = |kind: usize| {
+            let value = best[first_of(best, kind)].value;
+            let is_known = |[seen, off]: [f64; 2]| {
+                let is_smaller = seen + FAR * off < last || seen + 2.0 * off < self.least;
+                value <= (1.0 + EXACT) * seen && (off == 0.0 || is_smaller)
+            };
+            !self.kinds[kind].seen.is_some_and(is_known)
+        };
+        first_of_each(best, 0, may_hide)
     }
 
     fn end(&self, wrong: Option<Wrong>, found: usize) -> Vec<Found> {
@@ -358,17 +412,29 @@ impl Search {
         all.collect()
     }
 
-    /// The kind, the value and the shares of each vector of this kind
+    /// So many of all kinds, and at least [`BLOCK`] of every kind that has them: the kind, the value and the shares of each vector of this kind
     fn largest(&self, count: usize) -> Vec<(usize, f64, Vec<f64>)> {
         let of = |(n, kind): (usize, &Kind)| eigen(&kind.matrix).into_iter().map(move |(value, v)| (n, value, v));
         let mut all: Vec<_> = self.kinds.iter().enumerate().flat_map(of).collect();
         all.sort_by(|a, b| b.1.total_cmp(&a.1));
-        all.truncate(count);
+        let (mut rank, mut of_kind) = (0, vec![0; self.kinds.len()]);
+        all.retain(|(kind, ..)| {
+            rank += 1;
+            of_kind[*kind] += 1;
+            rank <= count || of_kind[*kind] <= BLOCK
+        });
         all
     }
 
     fn restart(&mut self, pool: &Pool) -> Result<(), JobError> {
-        let mut kinds: Vec<Kind> = self.kinds.iter().map(|_| Kind::default()).collect();
+        let mut kinds: Vec<Kind> = self
+            .kinds
+            .iter()
+            .map(|Kind { seen, .. }| Kind {
+                seen: *seen,
+                ..Kind::default()
+            })
+            .collect();
         for (n, value, shares) in self.largest(self.kept) {
             let (from, to) = (&self.kinds[n], &mut kinds[n]);
             to.vectors.push(made(pool, &from.vectors, &shares)?);
@@ -582,5 +648,31 @@ mod tests {
             half.solves,
             whole.solves
         );
+    }
+
+    /// Of rows with a few heavy masses, the search first takes the wrong kind for the one with the largest value.
+    #[test]
+    fn no_kind_is_left_out_that_seems_to_be_smaller_at_first() {
+        let mut state = 1u64;
+        let mut random = || {
+            state = state * 48_271 % 2_147_483_647;
+            state as f64 / 2_147_483_647.0
+        };
+        for case in 0..100 {
+            let masses: Vec<f64> = (0..40).map(|_| random().powi(12)).collect();
+            let last: Vec<f64> = (0..4).map(|_| 1.0 + 0.1 * random()).collect();
+            let largest = |last: Vec<f64>| {
+                let mut row = Row {
+                    masses: masses.clone(),
+                    last,
+                    springs: [1.0, 1.01, 1.02],
+                    solves: 0,
+                };
+                found(&mut row, 1, 0.0, vec![])[0].value
+            };
+            let each = last.iter().map(|one| largest(vec![*one])).fold(0.0, f64::max);
+            let all = largest(last.clone());
+            assert!((all / each - 1.0).abs() < 1e-3, "{case}: {all} {each}");
+        }
     }
 }
