@@ -89,7 +89,7 @@ The core for the browser.
 | `multipliers.ts` | `sharesOf`: how much each aim and limit counts, so that the highest aim becomes as low as possible. |
 | `symmetry.ts` | Keeps a design symmetric that is computed as a whole: `orbitsOf`, `average`. |
 | `distribution.worker.ts` | Runs it in a worker. |
-| `from-earlier.ts` | `fromEarlier`: goes on with runs for load cases that an earlier version has saved: for the mean or the worst up to 1.6.1, with a limited stress up to 1.9.0. |
+| `from-earlier.ts` | `fromEarlier`: goes on with runs for load cases that an earlier version has saved: for the mean or the worst up to 1.6.1, with a limited stress up to 1.10.0. |
 
 ## `module/src/vibration`
 

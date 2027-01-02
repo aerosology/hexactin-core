@@ -287,7 +287,7 @@ fn a_part_whose_struts_are_all_spared_gets_lighter() {
     });
 }
 
-/// As versions up to 1.9.0 did with load cases
+/// As versions up to 1.10.0 did with load cases
 #[test]
 fn a_run_for_another_goal_goes_on_with_a_limit() {
     with(2, |cx| {

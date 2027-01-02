@@ -957,7 +957,7 @@ fn check_saved(
         if iterations == 0 || !moves {
             return asymptotes.is_empty();
         }
-        // For load cases with a limited stress versions up to 1.9.0 went on from a run for another goal.
+        // For load cases with a limited stress versions up to 1.10.0 went on from a run for another goal.
         if parameters.max_stress.is_some() && asymptotes.is_empty() {
             return true;
         }

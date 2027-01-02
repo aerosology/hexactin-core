@@ -240,14 +240,14 @@ export interface OptimizeParameters {
    * the stiffest part, 1e-6 saves up to a third of the time and shifts the compliance by less than 0.1 %. With `maxDisplacement` and
    * `maxStress` it saves as much; where the material still swings at the end of a run, every value leads to another part, on average as good.
    * A mechanism should keep the default: nobody has examined what a larger one does to it. The evaluation at the end always uses 1e-8.
-   * Ignored with `vibration`, up to version 1.9.0 with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
+   * Ignored with `vibration`, up to version 1.10.0 with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
    */
   readonly solverTolerance?: number;
   /**
    * From version 1.8.0 on, only with `maxDisplacement` or `maxStress`; off when left out. The result is then not the last design but the lightest
    * one whose finished part meets the limit, see `OptimizeResult.kept`: where struts are about as thin as the cells, the last one may be far off
    * by chance. Only designs with the largest β that has one count, from β = 8 on, and with `continuation` only those of the small cells. The
-   * run itself stays the same. Without effect with `vibration`, and up to version 1.9.0 with `cases` and `maxStress`: there such a run took up to 30
+   * run itself stays the same. Without effect with `vibration`, and up to version 1.10.0 with `cases` and `maxStress`: there such a run took up to 30
    * iterations more than `maxIterations` until its part carried the loads, which a later version leaves to this option.
    */
   readonly keepsBest?: boolean;
