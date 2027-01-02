@@ -3,7 +3,7 @@
 //! Everything is a function of the direction, seen from the middle of the joint. For each arm these directions are mapped to a plane in which the
 //! arm lies at infinity, so that straight lines there lead from a border to the circle without crossing each other.
 
-use super::borders::Borders;
+use super::borders::{Borders, Even};
 use super::flat::{Flat, angle, minus, size, towards, turn, turned};
 use super::near::{Near, leaves};
 use super::shape::smooth_step;
@@ -256,6 +256,8 @@ pub struct Laid<'a> {
     pub planes: Vec<Plane>,
     /// Corners on each circle
     pub rings: Vec<Vec<Flat>>,
+    /// Along the lines from the borders of each arm to its circle
+    pub away: Vec<Even>,
     /// The least sine of an angle at which a line meets a border or a circle
     least: f64,
 }
@@ -348,15 +350,20 @@ impl Joint {
             rings.push(ring);
             planes.push(plane);
         }
-        Some(Laid {
+        let mut of = Laid {
             joint: self,
             widest,
             reaches,
             borders,
             planes,
             rings,
+            away: vec![],
             least,
-        })
+        };
+        of.away = (0..self.arms.len())
+            .map(|arm| of.even(near, arm))
+            .collect::<Option<_>>()?;
+        Some(of)
     }
 }
 

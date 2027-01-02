@@ -13,6 +13,8 @@ const FLAT: f64 = 1e-5;
 const ROUND: f64 = 1e-3;
 /// A circle has at least this many sides, as in `module/src/round-holes.ts`.
 const SIDES: usize = 12;
+/// What is left of the part behind the end of a zone is none of it if it is thinner than this share of how far the zone would go on.
+const FILM: f64 = 0.02;
 
 /// A closed line in a plane
 #[derive(Clone, Debug, PartialEq)]
@@ -121,13 +123,12 @@ fn within<const N: usize>(all: [(f64, Vec3); N], radius: f64) -> (f64, Vec3) {
 }
 
 impl Exact {
-    /// Zones with such a form, in the order in which they count: `None` if one of them has none. `near`: far less than the thickness of anything,
-    /// `far`: as far as they have to go on beyond the part
-    pub fn of(region: &Region, part: Option<&Triangles>, near: f64, far: f64) -> Option<Vec<Self>> {
+    /// Zones with such a form, in the order in which they count: `None` if one of them has none. `far`: as far as they have to go on beyond the part
+    pub fn of(region: &Region, part: Option<&Triangles>, far: f64) -> Option<Vec<Self>> {
         let is_open = |at: &[Vec3], way: Vec3| {
-            // As far as nothing behind this end is in the part. Behind a gap it may begin again.
+            // As far as nothing behind this end is in the part, except for a film. Behind a gap it may begin again.
             let is_free = |by: f64| part.is_some_and(|part| !at.iter().any(|p| part.contains(add(*p, scale(way, by)))));
-            let steps = [near, 0.1 * far, 0.2 * far, 0.4 * far, 0.7 * far, far];
+            let steps = [FILM * far, 0.1 * far, 0.2 * far, 0.4 * far, 0.7 * far, far];
             steps.into_iter().take_while(|by| is_free(*by)).last().unwrap_or(0.0)
         };
         match region {
@@ -163,10 +164,7 @@ impl Exact {
                 Some(vec![of])
             }
             Region::Several(all) => {
-                let all: Option<Vec<Vec<Self>>> = all
-                    .iter()
-                    .map(|(_, region)| Self::of(region, part, near, far))
-                    .collect();
+                let all: Option<Vec<Vec<Self>>> = all.iter().map(|(_, region)| Self::of(region, part, far)).collect();
                 Some(all?.concat())
             }
             Region::Behind(..) | Region::Inside(_) | Region::Less(..) => None,
@@ -674,7 +672,7 @@ mod tests {
                 to: [5.0, 5.0, to],
                 radius: 1.0,
             };
-            let all = Exact::of(&Region::Body(body), Some(&part), 0.01, 2.0).unwrap();
+            let all = Exact::of(&Region::Body(body), Some(&part), 2.0).unwrap();
             let Exact::Round { ends, .. } = all[0].beyond() else {
                 panic!()
             };
@@ -684,13 +682,14 @@ mod tests {
         let [low, high] = pin(0.0, 2.0);
         assert!(low == -2.0 && high > 2.5 && high < 3.0, "{low} {high}");
         assert_eq!(pin(0.0, 1.0), [-2.0, 1.0]);
+        assert_eq!(pin(0.03, 1.0), [-1.97, 1.0], "a film below it");
         assert_eq!(pin(0.0, 5.0), [-2.0, 7.0]);
 
         let slab = Body::Box {
             min: [0.0; 3],
             max: [4.0, 10.0, 2.0],
         };
-        let all = Exact::of(&Region::Body(slab), Some(&part), 0.01, 0.5).unwrap();
+        let all = Exact::of(&Region::Body(slab), Some(&part), 0.5).unwrap();
         assert_eq!(
             all[0].beyond(),
             match &all[0] {
@@ -739,7 +738,7 @@ mod tests {
             };
             let exact = |corners: Vec<[Vec3; 3]>| {
                 let region = Region::straight(&triangles(corners), size, 20.0 * size, &cx).unwrap();
-                Exact::of(&region, None, 1e-3 * size, size)
+                Exact::of(&region, None, size)
             };
             // A hole that looks at its axis, with a straight end and with a slanted one
             let hole = exact(sides(&|_| 3.0)).unwrap();

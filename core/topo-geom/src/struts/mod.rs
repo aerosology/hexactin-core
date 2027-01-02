@@ -25,6 +25,7 @@ mod smooth;
 mod solid;
 mod space;
 mod spline;
+mod tangled;
 mod thin;
 mod triangles;
 mod whole;

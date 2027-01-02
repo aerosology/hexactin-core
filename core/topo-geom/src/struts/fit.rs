@@ -1,6 +1,7 @@
 //! The poles of the faces of a joint, as many as they need.
 
-use super::flat::{angle, size, turned};
+use super::borders::{Even, PARTS, on_surface, steps};
+use super::flat::{Flat, angle, turned};
 use super::joint::{Face, Faces, Laid, Reach};
 use super::near::{Near, leaves};
 use super::shares::{square_to, unit};
@@ -13,10 +14,10 @@ const SPANS: [[usize; 2]; 7] = [[3, 4], [4, 6], [6, 8], [8, 12], [12, 18], [18, 
 /// How far the faces may be from the formula, in diameters of the thinnest strut, and by which sine their normals may differ: a degree
 const OFF: f64 = 0.002;
 const TILT: f64 = 0.0175;
-/// The same for the finest faces: where a joint goes around the edge of a zone, its curvature changes suddenly.
-const AT_EDGE: [f64; 2] = [0.005, 0.17];
-/// How much finer the faces are at a border than in the middle
-const FINER: f64 = 3.0;
+/// The same for the finest faces, where only a small place is still off, and for the finest at a zone: where a joint goes around an edge of it, its
+/// curvature changes suddenly.
+const FINEST: [f64; 2] = [0.01, 0.07];
+const AT_EDGE: [f64; 2] = [0.01, 0.17];
 /// At so many places in each direction, less one
 const CHECKS: usize = 12;
 
@@ -205,10 +206,10 @@ impl<'a> Fit<'a> {
     /// Whether a face is close to the formula and has its direction
     fn fits(&self, reach: &Reach<'_>, net: &Net, [u, v]: [usize; 2]) -> bool {
         let in_zone = self.of.joint.in_zone;
-        let [most_off, tilt] = if in_zone && u.max(v) + 1 == SPANS.len() {
-            AT_EDGE
-        } else {
-            [OFF, TILT]
+        let [most_off, tilt] = match u.max(v) + 1 == SPANS.len() {
+            true if in_zone => AT_EDGE,
+            true => FINEST,
+            false => [OFF, TILT],
         };
         let place = |k: usize| (k as f64 + 0.03) / (CHECKS as f64 + 0.06);
         (0..=CHECKS).flat_map(|i| (0..=CHECKS).map(move |j| [i, j])).all(|at| {
@@ -227,8 +228,7 @@ impl<'a> Fit<'a> {
 /// A place on a border, `t` from 0 to 1
 fn on_border(of: &Laid<'_>, near: &Near<'_>, border: usize, t: f64) -> Option<Vec3> {
     let way = of.borders.at(near, of.joint, of.widest, (border, false), t)?;
-    let far = leaves(&|p| near.outside(p), of.joint.middle, way, 1.3 * of.widest)?;
-    Some(add(of.joint.middle, scale(way, far)))
+    on_surface(near, of.joint.middle, way, of.widest)
 }
 
 impl Laid<'_> {
@@ -324,28 +324,48 @@ impl Laid<'_> {
         self.reaches[arm].on_circle(turned(from, s * angle(from, to)))
     }
 
+    /// The line from a place on a border of an arm to its circle, drawn in its plane, and where it ends on the circle
+    fn line(&self, near: &Near<'_>, [arm, side]: [usize; 2], s: f64) -> Option<([Flat; 2], Vec3)> {
+        let (plane, border) = (&self.planes[arm], self.borders.loops[arm][side]);
+        let from = plane.of(self.borders.at(near, self.joint, self.widest, border, s)?);
+        let on_circle = self.on_circle(arm, side, s)?;
+        Some(([from, plane.of(unit(sub(on_circle, self.joint.middle)))], on_circle))
+    }
+
+    /// On the surface
+    fn on_line(&self, arm: usize, [from, to]: [Flat; 2], t: f64) -> Option<Vec3> {
+        let (reach, middle) = (&self.reaches[arm], self.joint.middle);
+        let way = self.planes[arm].back([0, 1].map(|d| from[d] + t * (to[d] - from[d])));
+        let straight = dot(way, reach.way).max(0.0);
+        let slant = straight / (1.0 - straight * straight).max(1e-9).sqrt();
+        let guess = 1.3 * self.widest * (1.0 + slant * slant).sqrt();
+        let far = leaves(&|p| reach.outside(p), middle, way, guess)?;
+        Some(add(middle, scale(way, far)))
+    }
+
+    /// Of the lines from the corners of an arm to its circle, all together
+    pub fn even(&self, near: &Near<'_>, arm: usize) -> Option<Even> {
+        let mut all = [0.0; PARTS];
+        for side in 0..self.rings[arm].len() {
+            let (line, _) = self.line(near, [arm, side], 0.0)?;
+            let own = steps(&|t| self.on_line(arm, line, t))?;
+            let whole = own.iter().sum::<f64>();
+            all.iter_mut().zip(own).for_each(|(sum, step)| *sum += step / whole);
+        }
+        Even::new(&all)
+    }
+
     /// Places between a border of an arm and its circle, those for each of `along` side by side
     fn points(&self, near: &Near<'_>, [arm, side]: [usize; 2], along: &[f64], away: &[f64]) -> Option<Vec<Vec3>> {
-        let (reach, plane, middle) = (&self.reaches[arm], &self.planes[arm], self.joint.middle);
-        let border = self.borders.loops[arm][side];
         let mut points = vec![];
         for s in along {
-            let from = plane.of(self.borders.at(near, self.joint, self.widest, border, *s)?);
-            let on_circle = self.on_circle(arm, side, *s)?;
-            let to = plane.of(unit(sub(on_circle, middle)));
-            let finer = (FINER / size(to)).min(1.0);
+            let (line, on_circle) = self.line(near, [arm, side], *s)?;
             for t in away {
-                if *t == 1.0 {
-                    points.push(on_circle);
-                    continue;
-                }
-                let t = t * (finer + (1.0 - finer) * t);
-                let way = plane.back([0, 1].map(|d| from[d] + t * (to[d] - from[d])));
-                let straight = dot(way, reach.way).max(0.0);
-                let slant = straight / (1.0 - straight * straight).max(1e-9).sqrt();
-                let guess = 1.3 * self.widest * (1.0 + slant * slant).sqrt();
-                let far = leaves(&|p| reach.outside(p), middle, way, guess)?;
-                points.push(add(middle, scale(way, far)));
+                points.push(if *t == 1.0 {
+                    on_circle
+                } else {
+                    self.on_line(arm, line, self.away[arm].at(*t))?
+                });
             }
         }
         Some(points)
@@ -447,7 +467,7 @@ mod tests {
     use super::super::exact::Exact;
     use super::super::joint::{Arm, Joint};
     use super::super::near::SUNK;
-    use super::super::shape::{Rod, Shape};
+    use super::super::shape::{Rod, Shape, images};
     use super::*;
 
     /// Struts of this thickness from one place in these directions, each 8 long
@@ -457,7 +477,10 @@ mod tests {
             let to = add(middle, scale(unit(*way), 8.0 * thick));
             Rod::new(middle, to, 0.5 * thick, [0.5 * wider * thick, 0.5 * thick])
         });
-        let shape = Shape::new(rods.collect(), thick);
+        let rods: Vec<Rod> = rods.collect();
+        let shape = Shape::new(&images(&rods, [false; 3]), rods.len(), thick, &|_| {
+            (f64::INFINITY, [0.0; 3])
+        });
         let arms = (0..ways.len()).map(|rod| Arm {
             rod,
             end: 0,

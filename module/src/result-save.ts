@@ -41,7 +41,9 @@ export async function createSaving(
       try {
         const uncut = uncutShape(kernel, smooth, cut, leastBodyOf(struts));
         yield 0.35;
-        return { solid: yield* cutWithPart(kernel, whole, uncut, cut), isSmooth: true };
+        const solid = yield* cutWithPart(kernel, whole, uncut, cut);
+        const bodies = cut.kept.filter(({ volume }) => volume > uncut.leastBody);
+        if (kernel.subShapeCount(solid, 'solid') === bodies.length) return { solid, isSmooth: true };
       } catch {
         // Other smooth faces may do.
       }

@@ -2,7 +2,7 @@
 
 use super::exact::Exact;
 use super::joint::Arm;
-use super::shape::{Acute, Shape};
+use super::shape::{Acute, AtZone, Shape};
 use super::shares::unit;
 use crate::vector::{Vec3, add, length, scale, sub};
 
@@ -16,6 +16,7 @@ pub struct Near<'a> {
     pub shape: &'a Shape,
     pub rods: Vec<usize>,
     acute: Vec<Acute>,
+    at_zone: Vec<&'a AtZone>,
     zones: Vec<&'a Exact>,
     /// So much smaller the zones are here.
     pub sunk: f64,
@@ -35,6 +36,7 @@ impl<'a> Near<'a> {
         Self {
             shape,
             acute: acute.copied().collect(),
+            at_zone: shape.at_zone.iter().filter(|at| rods.contains(&at.rod)).collect(),
             rods,
             zones: zones.iter().filter(|zone| zone.outside(p, 0.0).0 < reach).collect(),
             sunk,
@@ -70,8 +72,17 @@ impl<'a> Near<'a> {
         let shape = self.shape;
         let rods = self.rods.iter().map(|r| shape.part_of(shape.rods[*r].outside(p).0));
         let sum = rods.fold(0.0, |a, b| a + b);
-        let sum = self.acute.iter().fold(sum, |sum, both| sum + shape.throat_of(*both, p));
-        shape.distance_of(sum + self.part_of_zones(p))
+        shape.distance_of(sum + self.throats(p) + self.part_of_zones(p))
+    }
+
+    fn throats(&self, p: Vec3) -> f64 {
+        let (acute, at_zone) = (self.acute.iter(), self.at_zone.iter());
+        let sum = acute.fold(0.0, |sum, both| sum + self.shape.throat_of(*both, p));
+        if self.at_zone.is_empty() || self.zones.is_empty() {
+            return sum;
+        }
+        let zones = self.to_zones(p).0 + self.sunk;
+        at_zone.fold(sum, |sum, at| sum + self.shape.throat_at_zone(at, zones, p))
     }
 
     fn part_of_zones(&self, p: Vec3) -> f64 {
@@ -91,13 +102,13 @@ impl<'a> Near<'a> {
         if !self.zones.is_empty() {
             slope = add(slope, scale(self.to_zones(p).1, self.part_of_zones(p)));
         }
-        let step = 1e-5 * self.thinnest;
-        for both in &self.acute {
+        if !self.acute.is_empty() || !self.at_zone.is_empty() {
+            let step = 1e-5 * self.thinnest;
             for d in 0..3 {
                 let [before, after] = [-step, step].map(|by| {
                     let mut at = p;
                     at[d] += by;
-                    shape.throat_of(*both, at)
+                    self.throats(at)
                 });
                 slope[d] -= shape.round * (after - before) / (2.0 * step);
             }

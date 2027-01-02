@@ -58,15 +58,15 @@ function designed(scale: number, all = ENDS, round = 0.1, beyond = 0.2): { reado
   };
 }
 
-/** The struts as they are in the formula of the core: up to the sides of the part, and from there on through them as others */
-const RODS = ENDS.flatMap(([from, to]): (readonly [Vec3, Vec3])[] => {
+/** The struts as they are in the formula of the core: up to the sides of the part, and from there on through them as others, as far as this share of them */
+const rodsOf = (beyond: number) => ENDS.flatMap(([from, to]): (readonly [Vec3, Vec3])[] => {
   const at = (share: number): Vec3 => [from[0] + share * (to[0] - from[0]), from[1] + share * (to[1] - from[1]), from[2] + share * (to[2] - from[2])];
   const ceiling = (PART[1][2] - from[2]) / (to[2] - from[2]);
-  return from[2] === PART[0][2] ? [[from, to], [from, at(-0.1)]] : [[from, at(ceiling)], [at(ceiling), at(ceiling + 0.1)]];
+  return from[2] === PART[0][2] ? [[from, to], [from, at(-beyond)]] : [[from, at(ceiling)], [at(ceiling), at(ceiling + beyond)]];
 });
 /** As `shape` of `design-struts`, see `Form` in `core/topo-geom/src/struts/form.rs`. `zones`: what is joined with the struts, what is cut out, and so on */
-function shapeOf(scale: number, zones: readonly (readonly (readonly number[])[])[] = []): Float64Array {
-  const rods = [0, 1].flatMap((odd) => RODS.filter((_, n) => n % 2 === odd)).map(([from, to]) => {
+function shapeOf(scale: number, zones: readonly (readonly (readonly number[])[])[] = [], beyond = 0.5): Float64Array {
+  const rods = [0, 1].flatMap((odd) => rodsOf(beyond).filter((_, n) => n % 2 === odd)).map(([from, to]) => {
     const way = minus(to, from);
     const long = Math.hypot(...way);
     return [...from.map((x) => scale * x), ...way.map((x) => x / long), scale * long, 0.5 * scale, 0.5 * scale, 0.5 * scale];
@@ -75,13 +75,16 @@ function shapeOf(scale: number, zones: readonly (readonly (readonly number[])[])
   return Float64Array.from([1, 0, 0, 0, 0, 0, 0, rods.length / 2, rods.length, ...rods.flat(), zones.length, ...turns]);
 }
 /** Both belong together. */
-const formed = (scale: number) => ({ ...designed(scale, RODS, 0.175, 0), struts: designed(scale).struts, shape: shapeOf(scale) });
+const formed = (scale: number) => ({ ...designed(scale, rodsOf(0.1), 0.175, 0), struts: designed(scale).struts, shape: shapeOf(scale) });
 
 function box([from, to]: readonly [Vec3, Vec3], scale: number): Surface {
   const points = Float64Array.from([0, 1, 2, 3, 4, 5, 6, 7].flatMap((c) => [0, 1, 2].map((d) => scale * ((c >> d & 1 ? to : from)[d] ?? NaN))));
   const sides = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]] as const;
   return { points, triangles: Uint32Array.from(sides.flatMap(([a, b, c, d]) => [a, b, c, a, c, d])) };
 }
+
+/** Too coarse for curved faces that follow the surface */
+const COARSE = { cells: [1, 1, 1], size: [5, 5, 5], origin: [0, 0, 0] } as const;
 
 let id = 10;
 async function save(scale = 1, more: Partial<JobSpec<'save-result'>> = {}): Promise<SaveResultResult> {
@@ -197,10 +200,38 @@ describe('a STEP file of struts', () => {
     expect(curved.smooth).toBe(true);
     expect(curved.farthest).toBeLessThan(0.75);
     expect(read(curved.bytes)).toMatchObject({ isValid: true, solids: 1 });
-    const flat = await save(1, { ...broken, grid: { cells: [1, 1, 1], size: [5, 5, 5], origin: [0, 0, 0] } });
+    const flat = await save(1, { ...broken, grid: COARSE });
     expect(flat.smooth).toBe(false);
     expect(flat.farthest).toBeUndefined();
     expect(read(flat.bytes)).toMatchObject({ isValid: true, solids: 1 });
+  });
+
+  it('has flat facets with numbers that are no shape, or that have another body', async () => {
+    const shape = shapeOf(1);
+    const newer = shape.with(0, 2);
+    // A ball of its own in a corner, as a zone
+    const beside = shapeOf(1, [[[1, 6, 3, 2, 6, 3, 2.5, 0.2, 0.2, 0, 0, 0]]]);
+    for (const other of [newer, new Float64Array(), shape.with(7, 99), beside]) {
+      const { smooth, bytes, bodies } = await save(1, { ...formed(1), shape: other, grid: COARSE });
+      expect([smooth, bodies]).toEqual([false, 1]);
+      expect(read(bytes)).toMatchObject({ isValid: true, solids: 1 });
+    }
+  });
+
+  it('ends at its face if the part begins again behind a gap', async () => {
+    const { Manifold: Solid } = await loadCutter();
+    for (const gap of [1.5, 3]) {
+      const [[x, y, low], [right, back, high]] = PART;
+      const wall = (from: number, to: number) => Solid.cube([right - x, back - y, to - from]).translate(x, y, from);
+      const post = Solid.cube([0.2, back - y, gap]).translate(x, y, high);
+      const mesh = wall(low, high).add(post).add(wall(high + gap, high + gap + 0.2)).getMesh64();
+      const surface = compact(mesh.vertProperties, mesh.triVerts);
+      const { smooth, bytes, bodies } = await save(1, { ...formed(1), shape: shapeOf(1, [], gap / 2 / 7), surface });
+      expect([gap, smooth, bodies]).toEqual([gap, true, 1]);
+      const { shape, ...file } = read(bytes);
+      expect(file).toMatchObject({ isValid: true, solids: 1 });
+      expect(kernel.getBoundingBox(shape).zmax).toBeCloseTo(high, 5);
+    }
   });
 });
 

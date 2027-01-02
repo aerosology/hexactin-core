@@ -16,8 +16,6 @@ const AROUND: usize = 16;
 const SHORTEST: f64 = 0.1;
 /// Between two joints without such a stretch the strut becomes a cylinder all the same, if they are at least so far apart.
 const APART: f64 = 0.6;
-/// How much longer what leads through a face becomes: the joint before it has to end somewhere, and beyond the face nothing counts.
-const THROUGH: f64 = 4.0;
 
 // In diameters of the thinnest strut
 /// A strut is nothing but a cylinder where the formula is so close to it.
@@ -77,6 +75,11 @@ pub struct Part {
     pub thinnest: f64,
 }
 
+fn nearest(zones: &[Exact], p: Vec3) -> (f64, Vec3) {
+    let all = zones.iter().map(|zone| zone.outside(p, 0.0));
+    all.fold((f64::INFINITY, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a })
+}
+
 impl Part {
     /// `zones`: those of the form, as far as they go on beyond the sides of the part
     pub fn new(form: &Form, zones: &[Vec<Exact>]) -> Self {
@@ -87,13 +90,10 @@ impl Part {
         // What leads through a face within a zone changes nothing there, and zones go on beyond the part themselves.
         let mut through = rods.split_off(form.struts);
         through.retain(|rod| !(is_in_zone(rod.from) && is_in_zone(rod.to())));
-        for rod in through.iter_mut().filter(|rod| !is_in_zone(rod.to())) {
-            rod.long += THROUGH * 2.0 * rod.radius;
-        }
         rods.extend(through);
         let all = images(&rods, form.planes);
         Self {
-            shape: Shape::new(all.iter().map(|image| image.rod).collect(), thinnest),
+            shape: Shape::new(&all, form.struts, thinnest, &|p| nearest(&solid, p)),
             struts: form.struts,
             share: rods.len(),
             planes: form.planes,
@@ -132,8 +132,7 @@ impl Part {
     }
 
     pub fn to_zones(&self, p: Vec3) -> (f64, Vec3) {
-        let all = self.solid.iter().map(|zone| zone.outside(p, 0.0));
-        all.fold((f64::INFINITY, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a })
+        nearest(&self.solid, p)
     }
 
     pub fn on_axis(&self, r: usize, along: f64) -> Vec3 {
