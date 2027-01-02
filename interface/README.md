@@ -111,7 +111,9 @@ From version 1.9.0 on a result can be rebuilt as round struts. Input and results
 2. `design-struts` determines diameters and joints, searches for other struts on request, and returns a smooth part with its stress. With `struts` it
    starts from a layout that the user has changed.
 
-Both keep the optimization of the core, so `resume` is still possible afterwards. To save the part, its surface `around` is passed to `save-result`. The
+Both keep the optimization of the core, so `resume` is still possible afterwards. To save the part, its surface `around` is passed to `save-result`. For a
+STEP file `struts` of the result should be passed as well: from version 1.12.0 on the struts then become true cylinders, with few plane facets at the joints
+between them. An older core ignores the field and writes every triangle of `around` as a facet, which yields a file several times as large. The
 method is described in [Rebuilding a result as struts](../docs/architecture/struts.md).
 
 ### Surface

@@ -1,3 +1,4 @@
+mod bars;
 mod beam;
 mod dense;
 mod design;
@@ -17,6 +18,7 @@ mod whole;
 
 #[cfg(test)]
 mod frame_tests;
+pub use bars::{Bar, Strut, with_bars};
 pub use design::{Design, Found, Learned, Wanted};
 pub use frame::Layout;
 pub use pads::{Part, check};
