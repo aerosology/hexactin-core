@@ -13,7 +13,7 @@ mod near;
 mod projection;
 mod stress;
 mod update;
-mod vibration;
+pub(crate) mod vibration;
 mod weight;
 
 use crate::accelerator::Accelerator;
@@ -762,8 +762,7 @@ impl Optimization {
         let mut displacement = try_collect(self.displacement[own].iter().copied())?;
         self.on.solve(cx, tolerance, load, &mut displacement)?;
         let work = dot(cx.pool, load, &displacement);
-        let in_void = self.on.void_energy(cx, &displacement)?;
-        if in_void > MOST_IN_VOID * work {
+        if !self.is_held(cx, &displacement, work)? {
             return Ok(None);
         }
         Ok(Some(Carried {
@@ -861,8 +860,7 @@ impl Optimization {
             return Ok(Some(displacement));
         }
         let work = dot(cx.pool, force, &displacement);
-        let in_void = self.on.void_energy(cx, &displacement)?;
-        Ok((in_void <= MOST_IN_VOID * work).then_some(displacement))
+        Ok(self.is_held(cx, &displacement, work)?.then_some(displacement))
     }
 
     /// The same in a fraction of the time, for a method that improves on it: the displacement under `force` without what is
@@ -889,6 +887,11 @@ impl Optimization {
             Err(JobError::NotConverged { .. }) => Ok(None),
             solved => solved.map(|()| Some(Rough { displacement, left })),
         }
+    }
+
+    /// Whether the supports hold the part with a movement `u` of this energy, and the void does not stand in for material that is missing
+    pub(crate) fn is_held(&self, cx: &Context<'_>, u: &[f64], energy: f64) -> Result<bool, JobError> {
+        Ok(self.on.void_energy(cx, u)? <= MOST_IN_VOID * energy)
     }
 
     /// Checks `force` as well.

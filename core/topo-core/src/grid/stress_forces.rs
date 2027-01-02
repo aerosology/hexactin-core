@@ -15,8 +15,6 @@ use crate::problem::Material;
 use crate::symmetry::{Loads, Mirrored};
 use crate::vector::change_by;
 
-/// Of a cell with a smaller share of material nothing is counted.
-const SLIVER: f64 = 0.01;
 /// A part does not buckle any more where its mean strain would have to be a third.
 const CRUSHED: f64 = 3.0;
 /// From this share on a cell counts as full.
@@ -62,23 +60,6 @@ pub struct StressForces {
     pub least: f64,
 }
 
-/// The cells with material, and the nodes at them by their numbers in the grid, in rising order
-pub fn with_material(grid: &Grid, filled: Filled<'_>) -> Result<(Vec<u32>, Vec<u32>), JobError> {
-    let mut at = try_vec(false, grid.node_count())?;
-    let mut cells = room_for(filled.len())?;
-    for (cell, eighths) in filled.iter().enumerate() {
-        if eighths.iter().sum::<f64>() > 8.0 * SLIVER {
-            cells.push(cell as u32);
-            super::corners(grid.cells, cell)
-                .into_iter()
-                .for_each(|node| at[node] = true);
-        }
-    }
-    let mut nodes = room_for(at.iter().filter(|at| **at).count())?;
-    nodes.extend((0u32..).zip(&at).filter(|(_, at)| **at).map(|(node, _)| node));
-    Ok((cells, nodes))
-}
-
 /// Derivatives (xx, xy, …) of the movement of a cell with these corners
 fn derive(gradient: &[[f64; 3]; 8], own: &[[f64; 3]; 8]) -> [[f64; 3]; 3] {
     let mut d = [[0.0; 3]; 3];
@@ -104,7 +85,7 @@ fn lame(material: Material) -> (f64, f64) {
 }
 
 impl StressForces {
-    /// `cells` and the number of each node of the grid among those at them: as from [`with_material`]. `moved`: three values for each node of the
+    /// `cells` and the number of each node of the grid among those at them: as from [`with_material`](crate::finished::with_material). `moved`: three values for each node of the
     /// grid under the load.
     pub fn new(
         pool: &Pool,

@@ -4,8 +4,8 @@
 mod common;
 
 use common::{SOLID, unloaded};
-use topo_core::buckling::{Buckled, Buckling};
 use topo_core::discretization::{Grid, place};
+use topo_core::finished::buckling::{Buckled, Buckling};
 use topo_core::job::{CancelWord, Context};
 use topo_core::opt::Optimization;
 use topo_core::pool::NativePool;

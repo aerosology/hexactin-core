@@ -6,7 +6,7 @@ use support::*;
 use topo_core::job::{CancelWord, Context, JobError};
 use topo_core::pool::NativePool;
 use topo_core::problem::Material;
-use topo_geom::finished::{FinishedPart, Found};
+use topo_geom::finished::{Bucklings, FinishedPart};
 use topo_geom::place::{FaceCondition, Per, plan};
 use topo_geom::run::PartInGrid;
 
@@ -74,7 +74,7 @@ impl Strut {
         }
     }
 
-    fn found(&self) -> Result<Found, JobError> {
+    fn found(&self) -> Result<Bucklings, JobError> {
         let (pool, cancel) = (NativePool::new(4).unwrap(), CancelWord::new());
         let cx = &Context {
             pool: &pool,
@@ -110,7 +110,54 @@ fn struts() {
         let strut = Strut { section, cell, turned };
         let found = strut
             .found()
-            .map(|found| found.bucklings.iter().map(|one| one.factor).collect::<Vec<_>>());
+            .map(|found| found.all.iter().map(|one| one.factor).collect::<Vec<_>>());
         eprintln!("{section:?} {cell} {turned:?} {found:?}");
+    }
+}
+
+#[test]
+fn rods() {
+    for (cell, sym) in [(2.5, true), (2.5, false), (1.25, true)] {
+        let strut = Strut {
+            section: [20.0, 10.0],
+            cell,
+            turned: [0.0; 2],
+        };
+        let (pool, cancel) = (NativePool::new(4).unwrap(), CancelWord::new());
+        let cx = &Context {
+            pool: &pool,
+            cancel: &cancel,
+            id: 1,
+        };
+        let mut part = strut.part(cx);
+        part.material.poisson = 0.0;
+        part.swinging = Some(topo_geom::place::Swinging {
+            density: 7.85e-9,
+            masses: vec![],
+        });
+        let mut density = vec![1.0; part.grid.node_count()];
+        if !sym {
+            density[7] = 0.99;
+        }
+        let at = std::time::Instant::now();
+        let mut search = FinishedPart {
+            part,
+            load: 0,
+            density,
+            level: 0.5,
+        }
+        .vibrations(None, cx)
+        .unwrap();
+        let mut n = 0;
+        loop {
+            n += 1;
+            if let Some(found) = search.step(cx).unwrap() {
+                eprintln!("{cell} {sym} {n} {:?}", at.elapsed());
+                for one in found {
+                    eprintln!("{} {:?}", one.frequency, one.moving);
+                }
+                break;
+            }
+        }
     }
 }

@@ -1,96 +1,27 @@
 //! How many times its load a finished part in a grid of cubes carries before its slender struts buckle, and how it moves then.
 
+use super::{Acts, AtPart, Moving, loose, with_material};
 use crate::discretization::Grid;
-use crate::eigen::{Found, Part, Search, smooth_of_all_kinds};
-use crate::grid::stress_forces::{StressForces, with_material};
-use crate::job::{Context, JobError, try_collect, try_vec};
-use crate::opt::{Optimization, Rough};
+use crate::eigen::{Found, Part, Search};
+use crate::grid::stress_forces::StressForces;
+use crate::job::{Context, JobError, try_vec};
+use crate::opt::Optimization;
 use crate::problem::Material;
 use crate::symmetry::{Loads, Mirrored};
-use crate::vector::change;
 
 /// A force below this share of the largest is left over from rounding.
 const ROUNDING: f64 = 1e-6;
 /// Of a movement, relative to its value
 const EXACT: f64 = 0.01;
-const NONE: u32 = u32::MAX;
 
-/// Of the nodes of a grid those at the part, of which the movements are
-struct AtPart {
-    /// Their numbers in the grid
-    nodes: Vec<u32>,
-    /// For each node of the grid its number among them, or [`NONE`]
-    own: Vec<u32>,
-}
-
-impl AtPart {
-    fn new(nodes: Vec<u32>, count: usize) -> Result<Self, JobError> {
-        let mut own = try_vec(NONE, count)?;
-        (0u32..).zip(&nodes).for_each(|(n, node)| own[*node as usize] = n);
-        Ok(Self { nodes, own })
+impl Acts for StressForces {
+    fn on(&self, cx: &Context<'_>, _: usize, u: &[f64]) -> Result<Vec<f64>, JobError> {
+        self.on(cx.pool, u)
     }
 
-    /// Three values for each of these nodes, from those of all
-    fn of_part(&self, cx: &Context<'_>, all: &[f64]) -> Result<Vec<f64>, JobError> {
-        let mut own = try_vec(0.0, 3 * self.nodes.len())?;
-        let all = all.as_chunks::<3>().0;
-        change(cx.pool, [own.as_chunks_mut::<3>().0], |piece, [to]| {
-            to.iter_mut()
-                .zip(&self.nodes[piece])
-                .for_each(|(to, node)| *to = all[*node as usize]);
-        });
-        Ok(own)
+    fn excess(&self, cx: &Context<'_>, u: &[f64]) -> Result<Option<Vec<f64>>, JobError> {
+        self.excess_on(cx.pool, u).map(Some)
     }
-
-    /// The same for all from those of the part; 0 for the others
-    fn of_all(&self, cx: &Context<'_>, part: &[f64]) -> Result<Vec<f64>, JobError> {
-        let mut all = try_vec(0.0, 3 * self.own.len())?;
-        let part = part.as_chunks::<3>().0;
-        change(cx.pool, [all.as_chunks_mut::<3>().0], |piece, [to]| {
-            for (to, node) in to.iter_mut().zip(&self.own[piece]).filter(|(_, node)| **node != NONE) {
-                *to = part[*node as usize];
-            }
-        });
-        Ok(all)
-    }
-}
-
-/// What a load does to the part while it moves, as the kinds of movements that the loads of the job stand for
-struct Loaded {
-    job: Optimization,
-    at: AtPart,
-    stress: StressForces,
-}
-
-impl Part for Loaded {
-    fn kinds(&self) -> usize {
-        self.job.loads()
-    }
-
-    fn displace(&mut self, cx: &Context<'_>, kind: usize, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
-        let force = self.at.of_all(cx, force)?;
-        let moved = self.job.displace_roughly(cx, kind, &force, tolerance)?;
-        let Rough { displacement, left } = moved.ok_or_else(loose)?;
-        Ok(Rough {
-            displacement: self.at.of_part(cx, &displacement)?,
-            left: self.at.of_part(cx, &left)?,
-        })
-    }
-
-    fn forces(&self, cx: &Context<'_>, _: usize, u: &[f64]) -> Result<Vec<f64>, JobError> {
-        self.stress.on(cx.pool, u)
-    }
-
-    fn excess(&self, cx: &Context<'_>, _: usize, u: &[f64]) -> Result<Option<Vec<f64>>, JobError> {
-        self.stress.excess_on(cx.pool, u).map(Some)
-    }
-}
-
-fn loose() -> JobError {
-    JobError::BadInput(
-        "no solution was found: the part can still move on its supports, hangs together too loosely or is too thin for its cells"
-            .into(),
-    )
 }
 
 #[derive(Clone, Debug)]
@@ -109,7 +40,7 @@ pub struct Buckled {
 
 /// The search for the smallest factors
 pub struct Buckling {
-    part: Loaded,
+    part: Moving<StressForces>,
     search: Search,
     grid: Grid,
     kinds: Vec<Mirrored>,
@@ -144,11 +75,15 @@ impl Buckling {
         let at = AtPart::new(nodes, grid.node_count())?;
         let own = |node: usize| at.own[node];
         let stress = StressForces::new(cx.pool, &grid, material, &filled, &moved, cells, (&own, at.nodes.len()))?;
-        let all = grid.places()?;
-        let places = try_collect(at.nodes.iter().map(|node| all[*node as usize]))?;
         let least = stress.least;
-        let part = Loaded { job, at, stress };
-        let others = smooth_of_all_kinds(&places, part.kinds())?;
+        let part = Moving {
+            job,
+            at,
+            acts: stress,
+            kinds: kinds.len(),
+            first: 0,
+        };
+        let others = part.at.smooth(&grid, part.kinds())?;
         let search = Search::new(cx, &part, (wanted, least), vec![], &others)?;
         Ok(Self {
             search: search.exact(EXACT).among_many(),
@@ -178,7 +113,7 @@ impl Buckling {
             let at = crate::discretization::place(count, part.at.nodes[node] as usize);
             std::array::from_fn(|d| like[d].filter(|_| at[d] + 1 == count[d]))
         };
-        let own = part.stress.strain_at(cx.pool, shape, beyond)?;
+        let own = part.acts.strain_at(cx.pool, shape, beyond)?;
         let mut strain = try_vec(0.0, grid.node_count())?;
         for (node, x) in part.at.nodes.iter().zip(own) {
             strain[*node as usize] = x;
@@ -189,7 +124,7 @@ impl Buckling {
             kind: *kind,
             shape: part.at.of_all(cx, shape)?,
             strain,
-            thickness: part.stress.thickness_at(cx.pool, grid.cells, shape, halved)?,
+            thickness: part.acts.thickness_at(cx.pool, grid.cells, shape, halved)?,
         })
     }
 

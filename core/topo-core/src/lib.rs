@@ -9,11 +9,11 @@
 pub mod accelerator;
 mod banded;
 mod bodies;
-pub mod buckling;
 pub mod check;
 pub mod discretization;
 pub mod eigen;
 pub mod faces;
+pub mod finished;
 mod fronts;
 mod gradients;
 pub mod grid;

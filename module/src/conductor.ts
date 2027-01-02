@@ -13,7 +13,7 @@ export type Conducted = (spec: JobSpec, options: { readonly signal: AbortSignal;
 /** The ids of the page rise from 1; those of the parts lie above, as the core tells jobs apart by them. */
 const OWN = 2 ** 31;
 
-const isConducted = ({ kind }: JobSpec): boolean => kind === 'find-frequencies';
+const isConducted = (_: JobSpec): boolean => false;
 
 export function createConductor(
   toPage: (message: FromEngine, moved?: Transferable[]) => void,
