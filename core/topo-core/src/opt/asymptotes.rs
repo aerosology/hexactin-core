@@ -14,7 +14,7 @@ use crate::problem::Zone;
 use crate::vector::{change, largest, sum, sums};
 
 /// The asymptotes start this far from a density, by the range of its bounds…
-const START: f64 = 0.5;
+pub const START: f64 = 0.5;
 /// …move away while it keeps its direction, come closer when it turns…
 const AWAY: f64 = 1.2;
 const CLOSER: f64 = 0.7;

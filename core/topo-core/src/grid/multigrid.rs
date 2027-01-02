@@ -8,11 +8,11 @@
 
 use super::coarsen::Coarsening;
 use super::corners;
-use super::elasticity::{BLOCK, Density, Elasticity, FAR, NEAR, cell_matrices, stored_row};
-use super::layout::{Field, Lanes, Layout};
+use super::elasticity::{BLOCK, Density, Elasticity, FAR, NEAR, cell_matrices};
+use super::layout::{Beam, EIGHT, Field, Lanes, Layout, NOWHERE};
 use super::stencil::{Stencil, assemble, invert_diagonal, multiply};
-use crate::accelerator::Grid;
 use crate::banded::Banded;
+use crate::discretization::place;
 use crate::faces::Face;
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::pool::{Parts, Pool};
@@ -104,6 +104,16 @@ enum Matrix {
 
 pub type Estimate = (f64, Field<f32>);
 
+/// What a level has for a graphics card, in the order of its layout.
+pub struct Rows<'a> {
+    pub layout: &'a Layout,
+    pub halved: [bool; 3],
+    pub twice: bool,
+    pub matrix: &'a [f32],
+    pub inverse: &'a [f32],
+    pub steps: [[f64; 2]; 2],
+}
+
 struct Level {
     layout: Layout,
     matrix: Matrix,
@@ -127,7 +137,7 @@ pub struct Supports {
     springs: Vec<Spring>,
     /// In the order of the cells of level 1.
     faces: Vec<FacePlace>,
-    /// For every fine cell the entry in `shares`; cells with the same place and fixed components share one.
+    /// For every fine cell, by [`Beam::own`], the entry in `shares`; cells with the same place and fixed components share one.
     kind: Vec<u32>,
     shares: Vec<Shares>,
 }
@@ -217,14 +227,12 @@ impl<T: Copy + Default + AddAssign + Mul<Output = T>> Held<T> {
 /// Any vector without symmetry, always the same one.
 fn probe(layout: &Layout) -> Result<Field<f32>, JobError> {
     let mut field = field(0.0, layout.len)?;
-    for (c, values) in field.iter_mut().enumerate() {
-        for k in 0..=layout.cells[2] {
-            for j in 0..=layout.cells[1] {
-                for i in 0..=layout.cells[0] {
-                    let mixed = (i * 7919 + j * 104_729 + k * 1_299_709 + c * 15_485_863) % 1000;
-                    values[layout.node(i, j, k)] = mixed as f32 / 500.0 - 1.0;
-                }
-            }
+    let count = layout.cells.map(|c| c + 1);
+    for (node, at) in layout.nodes() {
+        let [i, j, k] = place(count, node);
+        for (c, values) in field.iter_mut().enumerate() {
+            let mixed = (i * 7919 + j * 104_729 + k * 1_299_709 + c * 15_485_863) % 1000;
+            values[at] = mixed as f32 / 500.0 - 1.0;
         }
     }
     Ok(field)
@@ -294,17 +302,18 @@ struct FacePlace {
 
 impl Level {
     fn new(layout: Layout, finest: bool, twice: bool) -> Result<Self, JobError> {
-        let vector = || field(0.0, layout.len);
+        let len = layout.len;
+        let vector = || field(0.0, len);
         Ok(Self {
-            layout,
             matrix: if finest {
                 Matrix::None
             } else {
                 Matrix::Stencil(Stencil::new(&layout)?)
             },
-            inverse: try_vec(0.0, 6 * layout.len)?,
+            inverse: try_vec(0.0, 6 * len)?,
             largest: 0.0,
             probe: probe(&layout)?,
+            layout,
             x: vector()?,
             b: if finest { Field::default() } else { vector()? },
             r: vector()?,
@@ -331,12 +340,10 @@ impl Level {
         !self.first[0][0].is_empty()
     }
 
-    fn grid(&self, halved: [bool; 3], twice: bool) -> Grid<'_> {
+    fn grid(&self, halved: [bool; 3], twice: bool) -> Rows<'_> {
         let mut steps = chebyshev(self.largest / RANGE, self.largest).map(|(keep, add)| [keep, add]);
-        Grid {
-            cells: self.layout.cells,
-            row: self.layout.row,
-            len: self.layout.len,
+        Rows {
+            layout: &self.layout,
             halved,
             twice,
             matrix: match &self.matrix {
@@ -430,27 +437,27 @@ impl Level {
 impl Multigrid {
     /// `held` are the supports, `inside` the shares as in [`Density::inside`].
     pub fn new(
-        finest: Layout,
+        finest: &Layout,
         size: [f64; 3],
         poisson: f64,
         epsilon: f64,
         held: &Held<f64>,
         inside: &[f32],
     ) -> Result<Self, JobError> {
-        let (mut steps, mut layout, mut edge) = (vec![], finest, size);
+        let (mut steps, mut layout, mut edge) = (vec![], finest.clone(), size);
         while steps.is_empty() || layout.cell_count() >= COARSEST {
-            let Some((step, next)) = Coarsening::new(layout, edge) else {
+            let Some((step, next)) = Coarsening::new(&layout, edge)? else {
                 break;
             };
+            (layout, edge) = (step.coarse.clone(), next);
             steps.push(step);
-            (layout, edge) = (step.coarse, next);
         }
         if steps.is_empty() {
-            steps.push(Coarsening::none(finest));
+            steps.push(Coarsening::none(finest.clone()));
         }
-        let mut levels = vec![Level::new(finest, true, false)?];
+        let mut levels = vec![Level::new(finest.clone(), true, false)?];
         for (n, step) in steps.iter().enumerate() {
-            levels.push(Level::new(step.coarse, false, n + 1 < steps.len())?);
+            levels.push(Level::new(step.coarse.clone(), false, n + 1 < steps.len())?);
         }
 
         let cell = cell_matrices(size, poisson);
@@ -553,21 +560,19 @@ impl Multigrid {
     }
 
     fn invert_finest(&mut self, pool: &Pool, density: &Density<f32>) {
-        let level = &mut self.levels[0];
-        let layout = level.layout;
-        level.inverse.fill(0.0);
-        let to = Parts::new(&mut level.inverse);
+        let Level { layout, inverse, .. } = &mut self.levels[0];
+        inverse.fill(0.0);
+        let to = Parts::new(inverse);
         layout.cell_rows(pool, 30, &|j, k| {
-            let around = layout.around(j, k);
-            for i in (0..layout.cells[0]).step_by(8) {
-                let e = self.material.stiffness(&layout, density, j, k, i);
+            for at in layout.beams(j, k, EIGHT) {
+                let e = self.material.stiffness(layout, density, &at);
                 for (corner, entries) in self.blocks.iter().enumerate() {
                     for (entry, shares) in entries.iter().enumerate() {
                         let value = e
                             .iter()
                             .zip(shares)
                             .fold(f32x8::splat(0.0), |sum, (e, share)| sum + e * share);
-                        let start = entry * layout.len + around[corner >> 1] + i + (corner & 1);
+                        let start = entry * layout.len + at.around[corner >> 1] + (corner & 1);
                         // SAFETY: `cell_rows` gives the four rows to nobody else at the same time.
                         let at = unsafe { to.part(start, 8) };
                         (f32x8::load(at) + value).copy_to_slice(at);
@@ -578,13 +583,13 @@ impl Multigrid {
         for (component, springs) in self.supports.held.springs.iter().enumerate() {
             let entry = [0, 3, 5][component];
             for &(node, stiffness) in springs {
-                level.inverse[entry * layout.len + node as usize] += stiffness;
+                inverse[entry * layout.len + node as usize] += stiffness;
             }
         }
         for face in &self.supports.held.faces {
             for (entry, stiffness) in [0, 3, 5].into_iter().zip(face.stiffness) {
                 for (corner, &node) in face.nodes.iter().enumerate() {
-                    level.inverse[entry * layout.len + node as usize] += stiffness * face.shape[corner][corner];
+                    inverse[entry * layout.len + node as usize] += stiffness * face.shape[corner][corner];
                 }
             }
         }
@@ -592,24 +597,27 @@ impl Multigrid {
             for &node in fixed {
                 for (entry, (r, c)) in BLOCK.into_iter().enumerate() {
                     if r == component || c == component {
-                        level.inverse[entry * layout.len + node as usize] = if r == c { 1.0 } else { 0.0 };
+                        inverse[entry * layout.len + node as usize] = if r == c { 1.0 } else { 0.0 };
                     }
                 }
             }
         }
-        invert(pool, &mut level.inverse);
+        invert(pool, inverse);
     }
 
     fn first_matrix(&self, density: &Density<f32>, cell: [usize; 3]) -> Full {
         let fine = &self.levels[0].layout;
         let mut sum = NOTHING;
         for (_, [i, j, k]) in self.steps[0].cells_in(cell) {
-            let kind = self.supports.kind[i + fine.cells[0] * (j + fine.cells[1] * k)];
+            let Some(at) = fine.beam(i, j, k) else {
+                continue;
+            };
+            let kind = self.supports.kind[at.own];
             if kind == OUTSIDE {
                 continue;
             }
             let shares = &self.supports.shares[kind as usize];
-            for (e, share) in stiffness(fine, density, self.void, [i, j, k]).into_iter().zip(shares) {
+            for (e, share) in stiffness(density, self.void, &at).into_iter().zip(shares) {
                 let e = f64x4::splat(e);
                 for (sum, share) in sum.iter_mut().zip(share) {
                     *sum += e * share;
@@ -677,18 +685,18 @@ impl Multigrid {
         stencils: &mut [Stencil],
     ) -> Result<Vec<Packed>, JobError> {
         let stencils: Vec<_> = stencils.iter_mut().map(Stencil::cleared).collect();
-        let layout = |l: usize| self.levels[l].layout;
+        let layout = |l: usize| &self.levels[l].layout;
         if self.steps.len() == 1 {
             let first = layout(1);
-            let mut cells = try_vec(NOTHING, first.cell_count())?;
+            let mut cells = try_vec(NOTHING, first.cell_len)?;
             let kept = Parts::new(&mut cells);
             first.cell_rows(cx.pool, 10_000, &|j, k| {
-                for i in 0..first.cells[0] {
+                for Beam { i, own, .. } in first.beams(j, k, 1) {
                     let matrix = self.first_matrix(density, [i, j, k]);
                     // SAFETY: `cell_rows` gives the rows around the cell to nobody else at the same time.
-                    unsafe { assemble(&first, &stencils[0], [i, j, k], &matrix) };
+                    unsafe { assemble(first, &stencils[0], [i, j, k], &matrix) };
                     // SAFETY: every cell has its own element.
-                    unsafe { kept.part(i + first.cells[0] * (j + first.cells[1] * k), 1)[0] = pack(&matrix) };
+                    unsafe { kept.part(own, 1)[0] = pack(&matrix) };
                 }
             });
             return Ok(cells);
@@ -698,19 +706,22 @@ impl Multigrid {
         for l in 2..=self.steps.len() {
             cx.check_cancelled()?;
             let (step, fine, coarse) = (&self.steps[l - 1], layout(l - 1), layout(l));
-            let mut next = try_vec(NOTHING, coarse.cell_count())?;
+            let mut next = try_vec(NOTHING, coarse.cell_len)?;
             let kept = Parts::new(&mut next);
             coarse.cell_rows(cx.pool, 10_000, &|j, k| {
-                for i in 0..coarse.cells[0] {
+                for Beam { i, own, .. } in coarse.beams(j, k, 1) {
                     let mut sum = [[0.0; 24]; 24];
                     for (place, at) in step.cells_in([i, j, k]) {
+                        let Some(beam) = fine.beam(at[0], at[1], at[2]) else {
+                            continue;
+                        };
                         let matrix = if l == 2 {
                             let matrix = self.first_matrix(density, at);
                             // SAFETY: rows of level 2 without a common node have no common node of level 1 around them.
-                            unsafe { assemble(&fine, &stencils[0], at, &matrix) };
+                            unsafe { assemble(fine, &stencils[0], at, &matrix) };
                             matrix
                         } else {
-                            unpack(&cells[at[0] + fine.cells[0] * (at[1] + fine.cells[1] * at[2])])
+                            unpack(&cells[beam.own])
                         };
                         let projected = project(&self.weights[l - 1][place], &matrix);
                         for (sum, row) in sum.iter_mut().flatten().zip(projected.iter().flatten()) {
@@ -718,9 +729,9 @@ impl Multigrid {
                         }
                     }
                     // SAFETY: `cell_rows` gives the rows around the cell to nobody else at the same time.
-                    unsafe { assemble(&coarse, &stencils[l - 1], [i, j, k], &sum) };
+                    unsafe { assemble(coarse, &stencils[l - 1], [i, j, k], &sum) };
                     // SAFETY: every cell has its own element.
-                    unsafe { kept.part(i + coarse.cells[0] * (j + coarse.cells[1] * k), 1)[0] = pack(&sum) };
+                    unsafe { kept.part(own, 1)[0] = pack(&sum) };
                 }
             });
             cells = next;
@@ -733,9 +744,14 @@ impl Multigrid {
     fn factorize(&mut self, cells: &[Packed]) {
         let Some(level) = self.levels.last() else { return };
         self.direct.clear();
-        for (cell, matrix) in cells.iter().enumerate() {
-            let matrix = unpack(matrix);
-            let nodes = corners(level.layout.cells, cell).map(|node| self.order[node]);
+        let count = level.layout.cells;
+        for cell in 0..level.layout.cell_count() {
+            let [i, j, k] = place(count, cell);
+            let Some(at) = level.layout.beam(i, j, k) else {
+                continue;
+            };
+            let matrix = unpack(&cells[at.own]);
+            let nodes = corners(count, cell).map(|node| self.order[node]);
             for (row, values) in matrix.iter().enumerate() {
                 for (column, value) in values.iter().enumerate() {
                     let at = |i: usize| 3 * nodes[i / 3] + i % 3;
@@ -773,7 +789,7 @@ impl Multigrid {
         Ok(inverse)
     }
 
-    pub fn grids(&self) -> Vec<Grid<'_>> {
+    pub fn grids(&self) -> Vec<Rows<'_>> {
         let halved = self.steps.iter().map(|s| s.halved).chain([[false; 3]]);
         self.levels
             .iter()
@@ -792,15 +808,18 @@ impl Multigrid {
         };
         let (order, solution, direct) = (&self.order, &mut self.solution, &self.direct);
         let mut end = |layout: &Layout, b: &Field<f32>, x: &mut Field<f32>| {
-            let nodes = layout.cells[0] + 1;
-            let place = |node: usize| layout.node(0, 0, 0) + node / nodes * layout.row + node % nodes;
+            let count = layout.cells.map(|c| c + 1);
+            let place = |node: usize| {
+                let [i, j, k] = place(count, node);
+                layout.node(i, j, k)
+            };
             for (node, &index) in order.iter().enumerate() {
                 for (c, b) in b.iter().enumerate() {
                     solution[3 * index + c] = f64::from(b[place(node)]);
                 }
             }
             direct.solve(solution);
-            for (node, &index) in order.iter().enumerate() {
+            for (node, &index) in order.iter().enumerate().filter(|(node, _)| place(*node) != NOWHERE) {
                 for (c, x) in x.iter_mut().enumerate() {
                     x[place(node)] = solution[3 * index + c] as f32;
                 }
@@ -966,33 +985,32 @@ fn kinds(
             held[node as usize] |= 1 << c;
         }
     }
-    let mut kind = try_vec(OUTSIDE, fine.cell_count())?;
+    let mut kind = try_vec(OUTSIDE, fine.cell_len)?;
     let mut shares = vec![];
     let mut known = BTreeMap::new();
     for cell_k in 0..coarse.cells[2] {
         for cell_j in 0..coarse.cells[1] {
             for cell_i in 0..coarse.cells[0] {
                 for (place, [i, j, k]) in step.cells_in([cell_i, cell_j, cell_k]) {
-                    let row = stored_row(fine);
-                    let first = (j + fine.cells[1] * k) * 8 * row + i;
-                    if !inside.is_empty() && (0..8).all(|q| inside[first + q * row] == 0.0) {
+                    let Some(at) = fine.beam(i, j, k) else {
+                        continue;
+                    };
+                    if !inside.is_empty() && (0..8).all(|q| inside[at.eighth + q * at.row] == 0.0) {
                         continue;
                     }
-                    let around = fine.around(j, k);
                     let mask = (0..8).fold(0u32, |mask, c| {
-                        mask | u32::from(held[around[c >> 1] + i + (c & 1)]) << (3 * c)
+                        mask | u32::from(held[at.around[c >> 1] + (c & 1)]) << (3 * c)
                     });
-                    kind[i + fine.cells[0] * (j + fine.cells[1] * k)] =
-                        *known.entry((place, mask)).or_insert_with(|| {
-                            let free = |row: usize| mask >> row & 1 == 0;
-                            shares.push(std::array::from_fn(|q| {
-                                let held: Full = std::array::from_fn(|r| {
-                                    std::array::from_fn(|c| if free(r) && free(c) { cell[q][r][c] } else { 0.0 })
-                                });
-                                pack(&project(&weights[place], &held))
-                            }));
-                            shares.len() as u32 - 1
-                        });
+                    kind[at.own] = *known.entry((place, mask)).or_insert_with(|| {
+                        let free = |row: usize| mask >> row & 1 == 0;
+                        shares.push(std::array::from_fn(|q| {
+                            let held: Full = std::array::from_fn(|r| {
+                                std::array::from_fn(|c| if free(r) && free(c) { cell[q][r][c] } else { 0.0 })
+                            });
+                            pack(&project(&weights[place], &held))
+                        }));
+                        shares.len() as u32 - 1
+                    });
                 }
             }
         }
@@ -1024,13 +1042,11 @@ const POINTS: [f32x8; 8] = {
     lanes
 };
 
-fn stiffness(layout: &Layout, density: &Density<f32>, void: f64, [i, j, k]: [usize; 3]) -> [f64; 8] {
-    let row = stored_row(layout);
-    let first = (j + layout.cells[1] * k) * 8 * row + i;
+/// Of the first cell of a beam
+fn stiffness(density: &Density<f32>, void: f64, at: &Beam) -> [f64; 8] {
     if density.stored.is_empty() {
-        let around = layout.around(j, k);
         let rho = (0..8).fold(f32x8::splat(0.0), |sum, c| {
-            sum + f32x8::splat(density.nodal[around[c >> 1] + i + (c & 1)]) * POINTS[c]
+            sum + f32x8::splat(density.nodal[at.around[c >> 1] + (c & 1)]) * POINTS[c]
         });
         let e = rho.positive().to_array().map(|rho| {
             let rho = f64::from(rho);
@@ -1039,10 +1055,10 @@ fn stiffness(layout: &Layout, density: &Density<f32>, void: f64, [i, j, k]: [usi
         if density.inside.is_empty() {
             e
         } else {
-            std::array::from_fn(|q| e[q] * f64::from(density.inside[first + q * row]))
+            std::array::from_fn(|q| e[q] * f64::from(density.inside[at.eighth + q * at.row]))
         }
     } else {
-        std::array::from_fn(|q| f64::from(density.stored[first + q * row]))
+        std::array::from_fn(|q| f64::from(density.stored[at.eighth + q * at.row]))
     }
 }
 
@@ -1118,7 +1134,7 @@ mod tests {
                 bending_modes: false,
                 solver_tolerance: None,
             };
-            let mut on = Cubes::new(&grid, None, &problem, &parameters, &[[None; 3]]).unwrap();
+            let mut on = Cubes::new(&grid, None, None, &problem, &parameters, &[[None; 3]]).unwrap();
             let (pool, cancel) = (Pool::new(), CancelWord::new());
             let cx = Context {
                 pool: &pool,
@@ -1145,8 +1161,8 @@ mod tests {
             }
 
             // The blocks of the diagonal, column by column of the operator
-            let layout = on.layout;
-            for (_, node) in crate::grid::nodes(&layout) {
+            let layout = on.layout.clone();
+            for (_, node) in layout.nodes() {
                 let mut block = [[0.0; 3]; 3];
                 for c in 0..3 {
                     if fixed_at(&on, c, node as u32) {
@@ -1172,7 +1188,7 @@ mod tests {
             }
 
             // The energy of the springs in a motion of a cell of level 1
-            let step = on.multigrid.steps[0];
+            let step = &on.multigrid.steps[0];
             let coarse = step.coarse.cells;
             let motion: [[f64; 8]; 3] = std::array::from_fn(|c| std::array::from_fn(|i| noise(8 * c + i + 1)));
             let energy = |on: &Cubes, cell: [usize; 3]| -> f64 {
@@ -1262,7 +1278,7 @@ mod tests {
             bending_modes: false,
             solver_tolerance: None,
         };
-        let mut on = Cubes::new(&grid, Some(&inside), &problem, &parameters, &[[None; 3]]).unwrap();
+        let mut on = Cubes::new(&grid, Some(&inside), None, &problem, &parameters, &[[None; 3]]).unwrap();
         let (pool, cancel) = (Pool::new(), CancelWord::new());
         let cx = Context {
             pool: &pool,

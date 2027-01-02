@@ -175,6 +175,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     bending_modes = false;
     for_evaluation = false;
     coarse_iterations: number | undefined;
+    near_material: number | undefined;
     from: { design?: Float64Array; iterations: number; beta: number; contact?: Uint8Array | undefined; asymptotes?: Float64Array | undefined; finished?: Float64Array | undefined } = { iterations: 0, beta: 1 };
     go_on_from(design: Float64Array, iterations: number, beta: number, contact?: Uint8Array, asymptotes?: Float64Array, finished?: Float64Array) {
       this.from = { design, iterations, beta, contact, asymptotes, finished };
@@ -238,6 +239,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     private before = 0;
     private refusal: Error | null = null;
     private withMesh = false;
+    private isNear = false;
     private holds = new Uint8Array();
     private effects = new Float64Array();
     private readonly mechanism: boolean;
@@ -251,12 +253,13 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     private solve: () => void = () => undefined;
     static on_part(id: number, problem: PartProblem, p: OptimizationParameters) {
       problem.take();
-      if (p.coarse_iterations !== undefined) given.push(['coarse', p.coarse_iterations]);
+      if (p.coarse_iterations !== undefined) given.push(['coarse', p.coarse_iterations, ...(p.near_material === undefined ? [] : [p.near_material])]);
       const { design, contact } = p.from;
       const job = new OptimizationJob(id, { cells: problem.cells, nodes: problem.nodes, loads: problem.cases || 1, outputs: problem.outputs, turning: problem.turning }, p);
       job.holds = Uint8Array.from({ length: problem.bolts }, (_, i) => i % 2);
       if (design && String(contact ?? '') !== String(job.holds)) throw error('bad-input', 'the saved design does not fit');
       job.before = 2;
+      job.isNear = p.near_material !== undefined;
       job.withMesh = problem.withMesh;
       job.effects = Float64Array.of(...Array<number>(10).fill(0), 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9);
       if (!problem.loads) job.refusal = noLoad();
@@ -391,6 +394,8 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     }
     private get showing() { return this.showsBest ? (this.best ?? 0) : this.done; }
     converged() { this.running(); return this.done >= 1000; }
+    /** Every ten iterations, near the material only */
+    changed_cells() { this.running(); return this.isNear && this.done > 1 && this.done % 10 === 1; }
     /** Every node shows the number of the iteration. */
     show_density() {
       this.running();

@@ -106,6 +106,7 @@ function createPartOptimization(api: Api, id: JobId, { surface, grid, mesh, mate
       actTogether(problem, spec.cases);
       if (spec.worst && spec.cases) problem.worst();
       p.coarse_iterations = spec.continuation?.coarseIterations;
+      p.near_material = spec.continuation?.nearMaterial;
       const derivatives = (spec.cases?.length ?? 0) + (p.max_stress === undefined ? 0 : 1);
       const weighs = conditions.some(({ type }) => type === 'body-force');
       if (spec.from) goOn(api, p, spec.cases ? fromEarlier(spec.from, spec.worst || p.max_stress !== undefined ? derivatives : 1, weighs) : spec.from);
@@ -526,7 +527,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
           if (choice && last.number === coarse) {
             choice = newChoice();
             set_threads(threads);
-          } else tellChoice(ms, last.solverIterations, waited);
+          } else if (!job.changed_cells()) tellChoice(ms, last.solverIterations, waited);
         }
         return done;
       },

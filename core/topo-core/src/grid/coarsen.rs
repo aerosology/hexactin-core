@@ -3,10 +3,11 @@
 //! A coarse cell has twice the size in every halved direction. With an odd number of cells the last coarse one reaches
 //! beyond the box, and only its first half has cells in it.
 
-use super::layout::Layout;
+use super::layout::{EIGHT, Layout, NOWHERE};
+use crate::job::JobError;
 use crate::pool::{Parts, Pool};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Coarsening {
     pub fine: Layout,
     pub coarse: Layout,
@@ -33,45 +34,46 @@ fn children(i: usize, halved: bool, last: usize) -> impl Iterator<Item = (usize,
 impl Coarsening {
     /// Halves the directions with the smallest cells, so that the cells become cubes on the way down: along a long cell
     /// the smoother does nothing. `None` for a single cell.
-    pub fn new(fine: Layout, size: [f64; 3]) -> Option<(Self, [f64; 3])> {
-        let smallest = (0..3)
-            .filter(|&d| fine.cells[d] > 1)
-            .map(|d| size[d])
-            .min_by(f64::total_cmp)?;
+    pub fn new(fine: &Layout, size: [f64; 3]) -> Result<Option<(Self, [f64; 3])>, JobError> {
+        let directions = (0..3).filter(|&d| fine.cells[d] > 1).map(|d| size[d]);
+        let Some(smallest) = directions.min_by(f64::total_cmp) else {
+            return Ok(None);
+        };
         let halved = std::array::from_fn(|d| fine.cells[d] > 1 && size[d] < 1.9 * smallest);
-        let next = |d: usize| {
+        let cells = std::array::from_fn(|d| {
             if halved[d] {
                 fine.cells[d].div_ceil(2)
             } else {
                 fine.cells[d]
             }
+        });
+        let step = Self {
+            fine: fine.clone(),
+            coarse: fine.coarser(cells, halved)?,
+            halved,
         };
-        Some((
-            Self {
-                fine,
-                coarse: Layout::new([next(0), next(1), next(2)]),
-                halved,
-            },
+        Ok(Some((
+            step,
             std::array::from_fn(|d| if halved[d] { 2.0 * size[d] } else { size[d] }),
-        ))
+        )))
     }
 
     /// The same grid twice, for a box too small to be coarsened.
     pub fn none(fine: Layout) -> Self {
         Self {
+            coarse: fine.clone(),
             fine,
-            coarse: fine,
             halved: [false; 3],
         }
     }
 
     /// The fine cells in a coarse one, each with its place: bit `d` is its half in direction `d`.
     pub fn cells_in(&self, cell: [usize; 3]) -> impl Iterator<Item = (usize, [usize; 3])> {
-        let Self { halved, fine, .. } = *self;
+        let (halved, count) = (self.halved, self.fine.cells);
         (0..8).filter_map(move |place| {
             let part = |d: usize| place >> d & 1;
             let at: [usize; 3] = std::array::from_fn(|d| if halved[d] { 2 * cell[d] + part(d) } else { cell[d] });
-            let there = (0..3).all(|d| (halved[d] || part(d) == 0) && at[d] < fine.cells[d]);
+            let there = (0..3).all(|d| (halved[d] || part(d) == 0) && at[d] < count[d]);
             there.then_some((place, at))
         })
     }
@@ -111,29 +113,51 @@ impl Coarsening {
             coarse: to,
             halved,
         } = self;
-        let (nx, cx) = (from.cells[0], to.cells[0]);
+        assert!(fine.iter().all(|x| x.len() == from.len));
         let coarse = coarse.map(Parts::new);
-        // One place before the row and room behind it, both 0.
-        to.node_rows_with(pool, nx.max(2 * cx) + 3, &|[_, j, k], sum| {
-            for (fine, coarse) in fine.iter().zip(&coarse) {
-                sum.fill(0.0);
+        to.node_rows(pool, &|w, j, k| {
+            for (i, place) in to.node_blocks(w) {
+                // The fine nodes from eight before the first one of the block on
+                let mut sums = [[0.0; 4 * EIGHT]; N];
+                let (first, blocks) = if halved[0] { (2 * i, 4) } else { (i, 2) };
                 for (z, wz) in children(k, halved[2], from.cells[2]) {
                     for (y, wy) in children(j, halved[1], from.cells[1]) {
                         let w = wy * wz;
-                        let row = &fine[from.node(0, y, z)..][..=nx];
-                        for (sum, x) in sum[1..].iter_mut().zip(row) {
-                            *sum += w * x;
+                        for b in 0..blocks {
+                            // Of the two outer blocks only the value next to the others counts.
+                            let values = match b {
+                                0 if i == 0 || !halved[0] => continue,
+                                0 => EIGHT - 1..EIGHT,
+                                3 => 0..1,
+                                _ => 0..EIGHT,
+                            };
+                            let start = first + b * EIGHT - EIGHT;
+                            if start > from.cells[0] {
+                                continue;
+                            }
+                            let start = from.node(start, y, z);
+                            if start == NOWHERE {
+                                continue;
+                            }
+                            for (sum, fine) in sums.iter_mut().zip(&fine) {
+                                let sum = &mut sum[b * EIGHT..][values.clone()];
+                                let row = &fine[start..][values.clone()];
+                                sum.iter_mut().zip(row).for_each(|(sum, x)| *sum += w * x);
+                            }
                         }
                     }
                 }
-                // SAFETY: every item has its own row.
-                let row = unsafe { coarse.part(to.node(0, j, k), cx + 1) };
-                if halved[0] {
-                    for (x, s) in row.iter_mut().zip(sum.windows(3).step_by(2)) {
-                        *x = s[1] + 0.5 * (s[0] + s[2]);
+                let count = EIGHT.min(to.cells[0] + 1 - i);
+                for (sum, coarse) in sums.iter().zip(&coarse) {
+                    // SAFETY: every item has its own row.
+                    let row = unsafe { coarse.part(place, count) };
+                    if halved[0] {
+                        for (x, s) in row.iter_mut().zip(sum[EIGHT - 1..].windows(3).step_by(2)) {
+                            *x = s[1] + 0.5 * (s[0] + s[2]);
+                        }
+                    } else {
+                        row.copy_from_slice(&sum[EIGHT..][..count]);
                     }
-                } else {
-                    row.copy_from_slice(&sum[1..cx + 2]);
                 }
             }
         });
@@ -146,32 +170,50 @@ impl Coarsening {
             coarse: from,
             halved,
         } = self;
-        let (nx, cx) = (to.cells[0], from.cells[0]);
+        assert!(coarse.iter().all(|x| x.len() == from.len));
         let fine = fine.map(Parts::new);
-        to.node_rows_with(pool, cx + 2, &|[_, j, k], sum| {
+        to.node_rows(pool, &|w, j, k| {
             let ((ys, wy), (zs, wz)) = (parents(j, halved[1]), parents(k, halved[2]));
-            for (coarse, fine) in coarse.iter().zip(&fine) {
-                sum.fill(0.0);
+            for (i, place) in to.node_blocks(w) {
+                // The coarse nodes from the first of a block on
+                let mut sums = [[0.0; 2 * EIGHT]; N];
+                let (first, blocks) = if halved[0] { (i / 2, 1 + i / EIGHT % 2) } else { (i, 1) };
+                let offset = first % EIGHT;
                 for z in zs.clone() {
                     for y in ys.clone() {
-                        let row = &coarse[from.node(0, y, z)..][..=cx];
-                        for (sum, x) in sum.iter_mut().zip(row) {
-                            *sum += wy * wz * x;
+                        for b in 0..blocks {
+                            let start = first - offset + b * EIGHT;
+                            if start > from.cells[0] {
+                                continue;
+                            }
+                            let start = from.node(start, y, z);
+                            if start == NOWHERE {
+                                continue;
+                            }
+                            for (sum, coarse) in sums.iter_mut().zip(&coarse) {
+                                let row = &coarse[start..][..EIGHT];
+                                sum[b * EIGHT..]
+                                    .iter_mut()
+                                    .zip(row)
+                                    .for_each(|(sum, x)| *sum += wy * wz * x);
+                            }
                         }
                     }
                 }
-                // SAFETY: every item has its own row.
-                let row = unsafe { fine.part(to.node(0, j, k), nx + 1) };
-                if halved[0] {
-                    for (pair, s) in row.chunks_mut(2).zip(sum.windows(2)) {
-                        pair[0] += s[0];
-                        if let Some(x) = pair.get_mut(1) {
-                            *x += 0.5 * (s[0] + s[1]);
+                let count = EIGHT.min(to.cells[0] + 1 - i);
+                for (sum, fine) in sums.iter().zip(&fine) {
+                    // SAFETY: every item has its own row.
+                    let row = unsafe { fine.part(place, count) };
+                    let sum = &sum[offset..];
+                    if halved[0] {
+                        for (pair, s) in row.chunks_mut(2).zip(sum.windows(2)) {
+                            pair[0] += s[0];
+                            if let Some(x) = pair.get_mut(1) {
+                                *x += 0.5 * (s[0] + s[1]);
+                            }
                         }
-                    }
-                } else {
-                    for (x, s) in row.iter_mut().zip(sum.iter()) {
-                        *x += s;
+                    } else {
+                        row.iter_mut().zip(sum).for_each(|(x, s)| *x += s);
                     }
                 }
             }
@@ -184,7 +226,7 @@ mod tests {
     use super::*;
 
     fn coarsening(cells: [usize; 3], size: [f64; 3]) -> Coarsening {
-        Coarsening::new(Layout::new(cells), size).unwrap().0
+        Coarsening::new(&Layout::new(cells).unwrap(), size).unwrap().unwrap().0
     }
 
     #[test]
@@ -193,7 +235,11 @@ mod tests {
         assert_eq!(halved([9, 4, 6], [1.0; 3]), [true; 3]);
         assert_eq!(halved([9, 4, 6], [1.0, 2.0, 1.5]), [true, false, true]);
         assert_eq!(halved([9, 4, 1], [1.0, 1.0, 0.1]), [true, true, false]);
-        assert!(Coarsening::new(Layout::new([1; 3]), [1.0; 3]).is_none());
+        assert!(
+            Coarsening::new(&Layout::new([1; 3]).unwrap(), [1.0; 3])
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(coarsening([9, 4, 1], [1.0; 3]).coarse.cells, [5, 2, 1]);
     }
 

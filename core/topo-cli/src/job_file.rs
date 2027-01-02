@@ -51,6 +51,7 @@ pub struct CaseEntry {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinuationEntry {
     pub coarse_iterations: usize,
+    pub near_material: Option<f64>,
 }
 
 #[derive(Deserialize)]

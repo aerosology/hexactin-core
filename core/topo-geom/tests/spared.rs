@@ -10,7 +10,7 @@ use topo_core::pool::NativePool;
 use topo_core::problem::{Material, Parameters};
 use topo_core::symmetry::Turn;
 use topo_geom::place::{FaceCondition, Held, Per, plan, sampling_grid};
-use topo_geom::run::{PartInGrid, Run, Stage, Start};
+use topo_geom::run::{Coarse, PartInGrid, Run, Stage, Start};
 use topo_geom::{Surface, Volume, body_fitted};
 
 fn with<T>(run: impl FnOnce(&Context<'_>) -> T) -> T {
@@ -126,7 +126,7 @@ fn begin(
         from: None,
         keeps_best: false,
         kept: None,
-        coarse,
+        coarse: coarse.map(|iterations| Coarse { iterations, near: None }),
         for_evaluation: max_stress.is_none(),
     };
     let mut stage = Stage::Part(part, start);

@@ -1,7 +1,8 @@
 //! What of a grid is solid where the density exceeds a level: its bodies, and the volume around each node.
 
-use super::elasticity::{FAR, NEAR, stored_row};
-use super::{Cubes, corners, holds, nodes};
+use super::elasticity::{FAR, NEAR};
+use super::layout::Beam;
+use super::{Cubes, corners, holds};
 use crate::bodies::{Bodies, around};
 use crate::discretization::{Volumes, number, place, range_of, share_above};
 use crate::job::{JobError, try_vec};
@@ -15,10 +16,14 @@ fn weights() -> [[f64; 8]; 8] {
 
 /// The share of an eighth of a cell in the part
 fn share(cubes: &Cubes, cell: usize, q: usize) -> f64 {
-    let (cells, row) = (cubes.layout.cells, stored_row(&cubes.layout));
-    let [i, j, k] = place(cells, cell);
-    let share = cubes.density.inside.get((8 * (j + cells[1] * k) + q) * row + i);
-    share.map_or(1.0, |share| f64::from(*share))
+    let [i, j, k] = place(cubes.layout.cells, cell);
+    let inside = &cubes.density.inside;
+    let share = |at: Beam| {
+        inside
+            .get(at.eighth + q * at.row)
+            .map_or(1.0, |share| f64::from(*share))
+    };
+    cubes.layout.beam(i, j, k).map_or(0.0, share)
 }
 
 fn eighth(cubes: &Cubes) -> f64 {
@@ -62,13 +67,14 @@ impl Support {
 fn supports(cubes: &Cubes) -> Result<Vec<Support>, JobError> {
     let mut at_place = try_vec(Support::default(), cubes.layout.len)?;
     let mut all = try_vec(Support::default(), cubes.shares.len())?;
-    let everywhere = cubes.held.fixed.each_ref().map(|fixed| fixed.len() >= all.len());
+    let with_place = cubes.layout.nodes().count();
+    let everywhere = cubes.held.fixed.each_ref().map(|fixed| fixed.len() >= with_place);
     // Nodes beside the part are among them.
     for (c, fixed) in cubes.held.fixed.iter().enumerate() {
         fixed.iter().for_each(|place| at_place[*place as usize].along[c] = true);
     }
     let count = cubes.layout.cells.map(|cells| cells + 1);
-    for (node, at) in nodes(&cubes.layout) {
+    for (node, at) in cubes.layout.nodes() {
         let on_plane = |d: usize| place(count, node)[d] + 1 == count[d];
         let by_plane =
             |c: usize| (0..3).any(|d| cubes.mirrored[d].is_some_and(|like| holds(like, d, c)) && on_plane(d));
@@ -82,7 +88,7 @@ fn supports(cubes: &Cubes) -> Result<Vec<Support>, JobError> {
             .iter()
             .for_each(|(place, _)| at_place[*place as usize].along[c] = true);
     }
-    for (node, at) in nodes(&cubes.layout) {
+    for (node, at) in cubes.layout.nodes() {
         let along = at_place[at].along;
         all[node].add(Support {
             along,

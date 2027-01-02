@@ -261,6 +261,15 @@ export interface MeshContinuation {
    * solver do not get along with the large cells, the run goes on with the small ones.
    */
   readonly coarseIterations: number;
+  /**
+   * From version 1.13.0 on, earlier ones ignore it. After the large cells only the small ones up to this distance from the material are computed,
+   * in the length unit of the part, at least `filterRadius`. They move along with the material: every 10 iterations it is determined anew which
+   * ones they are. A thin part in a large space takes less time and memory; the result changes slightly. What the large cells show only faintly
+   * is lost, so they need enough iterations to form all struts; as long as the material does not join every load with a support, all cells are
+   * computed. The small cells start with β = 2 or less and need enough iterations to reach `betaMax` again. Volumes remain those of the whole
+   * part, and the `design` of a cell that is left out is 0.
+   */
+  readonly nearMaterial?: number;
 }
 
 /** What a later run needs to go on from here. */

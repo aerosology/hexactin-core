@@ -98,3 +98,22 @@ iteration. This requires incompatible modes. For solid parts they offer no advan
 - **Continuation of a saved run.** A design whose values are equal in each group of eight fine cells is recognized as a design of the coarse
   phase. This phase is continued if the new job requests mesh continuation as well and the number of coarse iterations has not been reached.
   Otherwise the run starts on the fine grid.
+
+### Small cells near the material only
+
+- **Selection.** `opt/near.rs` starts from the cells with a physical density above 0.3, the solid zones and the cells with loads or contacts,
+  and adds all cells within the distance, from center to center. With a threshold of one half, struts that are still forming would be lost. In a
+  design with diagonal symmetry, cells that have to be equal are selected together.
+- **Designs not yet formed.** The selection is used only if the material alone joins each load with supports that hold it along all axes along which
+  the part is held. Without this check, a cantilever beam with 15 % material after 20 coarse iterations lost its faint struts, and its compliance
+  rose two thousandfold. If the part has a weight, each connected piece of the selection must be held as well.
+  This concerns the first selection. Once there is one, struts may become thin again for some iterations, because $`\beta`$ is small after the
+  transition. The cells computed so far then stay in the selection, and those near the material are added. Returning to all cells would take the
+  time and the memory of the whole part: in the bracket A59 with cells of 0.65 mm for 10 of 70 iterations, with a peak of 1.55 GB instead of
+  0.99 GB.
+- **State of a run.** The design of an omitted cell is exactly 0, that of a computed one at least $`10^{-12}`$. The saved design therefore contains
+  the selection, and a continued run uses the same one. Newly selected cells start with the design 0.001 and new asymptotes, because the
+  optimality criteria multiply the design and could not raise a 0.
+- **Transition.** $`\beta`$ falls to 2 at most and all asymptotes are reset. In trials with a start at $`\beta = 8`$ the part became 2 % heavier.
+- **Every 10 iterations** the part is placed on the grid again and a new `Optimization` is built. The start vectors of the solver are lost,
+  which costs a few solver steps.
