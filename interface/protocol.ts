@@ -3,6 +3,7 @@
  * else passes between them. Arrays are moved, not copied, wherever the sender does not need them any more; no memory is shared.
  * README.md describes the order of the messages.
  */
+import type { CheckPartResult, CheckPartSpec } from './check';
 import type { AdjustSurfaceProgress, AdjustSurfaceResult, AdjustSurfaceSpec } from './adjust';
 import type { CasesOfPart, FindBucklingResult, FindBucklingSpec, FindFrequenciesResult, FindFrequenciesSpec, SearchProgress } from './cases';
 import type { DesignStrutsProgress, DesignStrutsResult, DesignStrutsSpec, ReadStrutsResult, ReadStrutsSpec, Struts } from './struts';
@@ -87,6 +88,11 @@ export interface OpenFileSpec {
   readonly angle: number;
   /** Mends the surface where that has a clear answer; without effect on mesh files, whose surface belongs to the cells. */
   readonly repair?: boolean;
+  /**
+   * From version 1.17.0 on, for STEP files: by how many degrees two triangles of a curved face differ at most, 3 when left out. With 6 a part with many
+   * small faces has about a quarter of the triangles, which is enough for `check-part`.
+   */
+  readonly roundness?: number;
   /**
    * Turns the part in steps of 90° about the origin: for x, y and z the axis of the file that points there, 1 to 3, negative for its
    * opposite. As it is in the file: [1, 2, 3]. Triangles, faces and cells keep their numbers; mirror images are refused.
@@ -1006,6 +1012,7 @@ export interface Jobs {
   readonly 'find-buckling': { readonly spec: FindBucklingSpec; readonly progress: SearchProgress; readonly result: FindBucklingResult };
   readonly 'read-struts': { readonly spec: ReadStrutsSpec; readonly progress: never; readonly result: ReadStrutsResult };
   readonly 'design-struts': { readonly spec: DesignStrutsSpec; readonly progress: DesignStrutsProgress; readonly result: DesignStrutsResult };
+  readonly 'check-part': { readonly spec: CheckPartSpec; readonly progress: RecalculateProgress; readonly result: CheckPartResult };
   readonly 'adjust-surface': { readonly spec: AdjustSurfaceSpec; readonly progress: AdjustSurfaceProgress; readonly result: AdjustSurfaceResult };
   readonly resume: { readonly spec: ResumeSpec; readonly progress: OptimizeProgress; readonly result: OptimizeResult };
 }
