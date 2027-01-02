@@ -644,6 +644,39 @@ fn a_larger_tolerance_ends_earlier() {
     }
 }
 
+/// Two bodies in a plane problem, of which one is clamped
+#[test]
+fn what_only_its_plane_holds_is_loose() {
+    let mesh = cut_box([6, 2, 1], [1.0; 3], CUTS[0]);
+    let mut problem = problem(&mesh);
+    clamp(&mut problem, &mesh);
+    problem
+        .fixed
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .for_each(|held| held[2] = true);
+    let on = Free::new(&mesh, &problem, &PARAMETERS, &[]).unwrap();
+    let physical: Vec<f64> = mesh.points.iter().map(|x| f64::from(x[0] != 3.0)).collect();
+    let carries = |at: f64| {
+        let load: Vec<f64> = mesh
+            .points
+            .iter()
+            .flat_map(|x| [0.0, f64::from(x[0] == at), 0.0])
+            .collect();
+        let volumes = on.solid_volumes(&physical, 0.5, &load).unwrap().of_nodes;
+        let of = |right: bool| {
+            mesh.points
+                .iter()
+                .zip(&volumes)
+                .filter(move |(x, _)| (x[0] > 3.0) == right)
+        };
+        [false, true].map(|right| of(right).any(|(_, volume)| *volume > 0.0))
+    };
+    assert_eq!(carries(2.0), [true, false]);
+    assert_eq!(carries(6.0), [false, false]);
+}
+
 /// As a part with thin struts gave: then the method smooths too much, and no longer comes closer.
 #[test]
 fn estimates_that_are_too_low_are_raised() {
