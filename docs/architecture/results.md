@@ -53,6 +53,23 @@ only the first solution is reported, without an error estimate.
 At re-entrant sharp corners and at the edges of rigid supports the exact solution of linear elasticity is singular. The computed stress there
 grows without limit as the mesh is refined and has no physical significance.
 
+### Finished parts
+
+`check-part` applies the same method to a part whose surface is given, for example a STEP file that was saved before. Three things differ:
+
+- **Cell size.** No optimization has set one. The search starts with 55 % of the mean thickness $`2V/A`$, and with at least 30,000 cells, and takes up to
+  25 sizes, each 7 % smaller than the one before. The second mesh gets three attempts, since each takes longer than the whole first analysis.
+- **Tolerance.** 1 % of the points of a mesh may be farther than 0.6 cells from the surface, and 0.1 % farther than 0.9 cells. For results the limits are ten
+  times stricter. They refuse nearly every mesh of a smooth STEP part, although the values hardly differ.
+- **Sharp edges.** The result marks the points within two cells of a re-entrant edge of 30° or more. The stress there has no final value.
+
+| Part | Cells | Time, 4 threads | Natural frequency | Highest stress |
+|---|--:|--:|--:|--:|
+| Bracket with a smooth free surface | 49,366 and 130,699 | 33 s | 101.5 Hz (101.2) | 17.6 (17.0) |
+| Struts with a mean thickness of 0.76 mm, one mesh | 195,914 | 61 s | 84.6 Hz (85.9) | 650 at a sharp edge (945) |
+
+In parentheses: quadratic tetrahedra with 0.5 mm edges at the sharp edge. Stresses are in N/mm².
+
 ## Export
 
 | Format | Content |

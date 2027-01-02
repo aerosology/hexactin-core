@@ -3,6 +3,7 @@
 
 mod bolted;
 mod conditions;
+mod finished;
 mod swinging;
 
 use crate::fitted::{FEW, Few, Fitted, closely_fitted, is_nearly_mirrored};
@@ -16,6 +17,7 @@ use crate::{Format, Part, Surface, Volume, surface};
 use bolted::Bolted;
 pub use conditions::by_load;
 use conditions::{On, faces_of, is_force, is_mirrored, reaches};
+pub use finished::{first_size, near_sharp};
 use std::cell::Cell;
 use swinging::Swing;
 use topo_core::discretization::{Grid, Mesh};
@@ -151,7 +153,11 @@ pub struct Recalculation {
     first: usize,
     /// Without a second mesh to compare with
     once: bool,
+    /// Of the points that may miss the surface
+    few: Few,
+    /// For the mesh in work, and for the one after it
     tries: usize,
+    tries_after: usize,
     swinging: Option<Swinging>,
     /// Of the mesh in work, once it is known
     frequency: Option<f64>,
@@ -354,7 +360,9 @@ impl Recalculation {
             grid,
             first: 0,
             once: false,
+            few: FEW,
             tries: TRIES,
+            tries_after: TRIES,
             swinging: None,
             frequency: None,
             stage: Stage::Fit(0),
@@ -365,12 +373,13 @@ impl Recalculation {
     /// Ends after the first mesh: enough where the next shape is found from the values.
     pub fn once(mut self) -> Self {
         self.once = true;
+        self.few = FEW_ONCE;
         self
     }
 
     /// Gives a shape up early that no mesh fits, for a search that can go on with another one.
     pub fn in_search(mut self) -> Self {
-        self.tries = TRIES_IN_SEARCH;
+        (self.tries, self.tries_after) = (TRIES_IN_SEARCH, TRIES_IN_SEARCH);
         self
     }
 
@@ -737,7 +746,7 @@ impl Recalculation {
                 let refused = if too_many {
                     too_many_cells()
                 } else {
-                    match closely_fitted(&self.result, size, planes, if self.once { FEW_ONCE } else { FEW }, cx) {
+                    match closely_fitted(&self.result, size, planes, self.few, cx) {
                         Ok(fitted) if self.is_new(&fitted) => return Ok(Stage::Place(number, Box::new(fitted), 0)),
                         Ok(_) => JobError::BadInput("the mesh is as before".into()),
                         Err(refused @ JobError::BadInput(_)) => refused,
@@ -788,6 +797,7 @@ impl Recalculation {
                     }
                     if !self.once && self.done.as_ref().is_some_and(|d| d.larger.is_none()) {
                         self.first = number + APART;
+                        self.tries = self.tries_after;
                         Stage::Fit(self.first)
                     } else {
                         Stage::Done

@@ -8,6 +8,7 @@ This folder is under the MIT license.
 |---|---|
 | [protocol.ts](protocol.ts) | Types of all messages and jobs, and the version number `INTERFACE` |
 | [cases.ts](cases.ts) | Types for load cases, natural frequencies and buckling, used by `protocol.ts` |
+| [adjust.ts](adjust.ts), [check.ts](check.ts), [struts.ts](struts.ts) | Types of single jobs |
 | [client.ts](client.ts) | `EngineClient`, a ready-to-use implementation of the page's side. A page can use its own instead. |
 
 ## Getting started
@@ -75,6 +76,7 @@ with the code `bad-input`.
 | Optimize | `optimize-part`, `resume`; `optimize` for a problem that is already discretized |
 | Evaluate and save | `recalculate`, `save-result`, `save-mesh` |
 | Examine a finished part | `find-frequencies`, `find-buckling` |
+| Calculate a finished part, for example from a STEP file | `check-part` |
 | Rebuild a result as struts | `read-struts`, `design-struts` |
 | Move the surface of a result to its limits | `adjust-surface` |
 | Analyze designs for an optimizer of the page | `analyze-part`, `evaluate`, `deform` |
@@ -123,6 +125,13 @@ method is described in [Rebuilding a result as struts](../docs/architecture/stru
 From version 1.10.0 on `adjust-surface` moves the surface of a result evenly until the strictest of its limits just holds: a stress, a displacement or a
 natural frequency. Input and result are defined in [adjust.ts](adjust.ts). It takes the same result as `recalculate`, keeps the optimization of the core, and
 its surface `around` is passed to `save-result`. The method is described in [Adjusting the surface](../docs/architecture/adjust.md).
+
+### Finished part
+
+From version 1.17.0 on `check-part` calculates stress, displacement and the slowest natural frequency of a finished part whose surface is given, for
+example a STEP file that was saved before. Input and result are defined in [check.ts](check.ts). It finds the size of the cells itself and states which
+points lie at a sharp inner edge, where the stress has no final value. To open the file, `open-file` with `repair` and `roundness: 6` is sufficient.
+See [Recalculation on a body-fitted mesh](../docs/architecture/results.md#recalculation-on-a-body-fitted-mesh).
 
 ### Using an optimizer of the page
 

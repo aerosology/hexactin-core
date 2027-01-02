@@ -1,4 +1,5 @@
 import { createSurfaceAdjustment } from './adjust';
+import { createPartCheck } from './check';
 import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
@@ -235,7 +236,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
 
   async function openStep(id: JobId, spec: JobSpec<'open-file'>): Promise<RunningJob> {
     // The kernel is not kept: its memory cannot shrink.
-    const { points, triangles, faces, lostBodies } = readStep(await loadKernel(), spec.bytes);
+    const { points, triangles, faces, lostBodies } = readStep(await loadKernel(), spec.bytes, spec.roundness);
     return opening(api.OpenFileJob.from_step(id, points, triangles, faces), spec, lostBodies);
   }
 
@@ -632,6 +633,8 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return saveMesh(id, spec);
       case 'recalculate':
         return recalculate(id, spec);
+      case 'check-part':
+        return createPartCheck(api, id, spec);
       case 'read-struts':
         return createStrutReading(api, id, spec);
       case 'design-struts':
