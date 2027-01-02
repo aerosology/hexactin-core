@@ -34,7 +34,7 @@ impl Follower<'_> {
     }
 }
 
-/// `result`: closed and cut with `part`. `beyond`: how far the surface goes on. `size`: edge of the cells it is made on
+/// `result`: closed, not cut with `part`. `beyond`: how far the surface goes on. `size`: edge of the cells it is made on
 pub fn surface(
     free: &Triangles,
     result: &Triangles,
@@ -100,7 +100,7 @@ pub fn surface(
     })
 }
 
-/// Without the crumbs: each shell of triangles that hang together, if it has more than `least` of them
+/// Each shell of triangles that hang together
 pub fn shells(surface: &Surface) -> Result<Vec<Surface>, JobError> {
     let count = surface.points.len();
     let mut first: Vec<u32> = (0..count as u32).collect();

@@ -49,8 +49,10 @@ export async function createSaving(
     if (shape) {
       try {
         const faces = curvedOf(cut, CURVED * Math.max(...grid.size));
-        return { solid: yield* solidOfCurves(kernel, faces, cut), isSmooth: true, farthest: faces.farthest };
-      } catch {
+        return { solid: yield* solidOfCurves(kernel, faces, cut, whole), isSmooth: true, farthest: faces.farthest };
+      } catch (e) {
+        // Not after a cancel or without enough memory
+        if (!(e instanceof Error && (e.name === 'bad-input' || e.name === 'OcctError'))) throw e;
         // Flat facets are a file all the same.
       }
     }
@@ -61,11 +63,11 @@ export async function createSaving(
     return { solid: yield* cutWithPart(kernel, whole, uncut, cut), isSmooth: false };
   }
 
-  function* solidOfCurves(kernel: OcctKernel, faces: SmoothFaces, cut: CutResult): Generator<number, Shape> {
+  function* solidOfCurves(kernel: OcctKernel, faces: SmoothFaces, cut: CutResult, known?: Shape): Generator<number, Shape> {
     if (faces.bodies.patches.length + faces.hollows.patches.length + (original ? 0 : part.triangles.length / 3) > MOST.faces) throw tooLarge();
     const kept = withoutSplinters(cut.kept, Math.max(...grid.size));
     yield 0.2;
-    const whole = partInStep(kernel, original ?? part, pockets);
+    const whole = known ?? partInStep(kernel, original ?? part, pockets);
     yield 0.35;
     const solid = yield* cutWithPart(kernel, whole, uncutSmooth(kernel, faces, kept), { kept, loose: [] }); // the loose ones have no faces
     if (kernel.subShapeCount(solid, 'solid') !== kept.length) throw issue('bad-input', 'curved faces join or divide bodies of this result. A smaller largest deviation may help');

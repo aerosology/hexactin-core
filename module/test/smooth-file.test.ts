@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { OcctKernel } from 'occt-wasm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JobSpec, SaveResultResult, Surface, Vec3 } from '../../interface/protocol';
+import { uncutSmooth } from '../src/smooth';
 import * as api from '../src/wasm/single/topo_wasm';
 import { startEngine } from './support/start-engine';
 
@@ -121,5 +122,10 @@ describe('a STEP file of curved faces', () => {
 
   it('is refused without a deviation', async () => {
     await expect(save(bar, { deviation: 0 })).rejects.toThrow('largest deviation above zero');
+  });
+
+  it('refuses faces that enclose far less than the result', () => {
+    const none = { degree: 3, edges: [], patches: [], tubes: [] } as const;
+    expect(() => uncutSmooth(kernel, { bodies: none, hollows: none, farthest: 0.1, more: -6 }, [{ volume: 100, shells: [], center: [0, 0, 0] }])).toThrow('no smooth faces follow this result');
   });
 });

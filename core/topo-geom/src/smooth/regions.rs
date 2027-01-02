@@ -99,7 +99,7 @@ pub fn regions(
     }
 }
 
-/// Cuts regions in two until each is a disk, no two of them meet in more than one line, and none is too wide. Otherwise the layout would not be
+/// Cuts regions in two until each is a disk with at least three around it, no two of them meet in more than one line, and none is too wide. Otherwise the layout would not be
 /// closed there, or leave out a thin fin that lies within one region. Gives the new ones.
 pub fn cut(
     surface: &Surface,
@@ -127,11 +127,13 @@ pub fn cut(
         }
         let mut bad = BTreeSet::new();
         let mut ways = BTreeSet::new();
+        let mut meets = BTreeMap::<u32, usize>::new();
         for t in &surface.triangles {
             let [a, b, c] = t.map(|p| labels[p as usize]);
             if a == b && b == c {
                 count(t[0] as usize, 1);
             } else if a != b && b != c && c != a {
+                [a, b, c].iter().for_each(|r| *meets.entry(*r).or_default() += 1);
                 for way in [(a, b), (b, c), (c, a)] {
                     if !ways.insert(way) {
                         bad.extend([way.0, way.1]);
@@ -140,6 +142,8 @@ pub fn cut(
             }
         }
         bad.extend(euler.iter().filter(|(_, e)| **e != 1).map(|(r, _)| *r));
+        // Two halves of a small body meet in a ring, which is no edge of a layout.
+        bad.extend(members.keys().filter(|r| meets.get(r).is_none_or(|n| *n < 3)));
         let at = |p: &u32| level.points[*p as usize];
         let farthest = |of: &[u32], from: Vec3| {
             of.iter().fold((0.0, of[0]), |m, p| {

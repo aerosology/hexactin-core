@@ -349,3 +349,30 @@ fn faces_that_leave_something_out_are_refused_and_a_full_part_has_none() {
         assert!(full.is_ok_and(|skin| skin.sides.is_empty()));
     });
 }
+
+#[test]
+fn a_hollow_or_a_body_smaller_than_a_patch_gets_faces_too() {
+    with_threads(2, |cx| {
+        for radius in [0.8, 1.0] {
+            let plate = |p: Vec3| (p[2] - 10.0).abs() - 4.0;
+            let hole = |p: Vec3| radius - distance(p, [10.0, 10.0, 10.0]);
+            let skin = faces([20; 3], 1.0, &|p| plate(p).max(hole(p)), 0.2, cx).unwrap();
+            check_edges(&skin);
+            assert!(skin.hollow.iter().any(|h| *h) && skin.hollow.iter().any(|h| !h));
+            let body = |p: Vec3| distance(p, [10.0, 10.0, 17.0]) - radius;
+            let skin = faces([20; 3], 1.0, &|p| plate(p).min(body(p)), 0.2, cx).unwrap();
+            check_edges(&skin);
+        }
+    });
+}
+
+#[test]
+fn a_large_deviation_does_not_lose_a_thin_wall() {
+    with_threads(2, |cx| {
+        // A plate 2 cells thick with four rims
+        let plate = |p: Vec3| ((p[2] - 10.2).abs() - 1.0).max((p[0] - 15.3).abs().max((p[1] - 15.2).abs()) - 9.0);
+        let skin = faces([31, 30, 20], 1.0, &plate, 0.5, cx).unwrap();
+        let more = skin.more / (2.0 * 18.0 * 18.0);
+        assert!(skin.farthest <= 0.75 && more.abs() < 0.05, "{} {more}", skin.farthest);
+    });
+}

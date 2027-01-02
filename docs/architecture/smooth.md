@@ -31,9 +31,9 @@ minimize the squared distance to the surface plus a price for an uneven control 
 collapse. Conversely, what lies farther from all patches than `deviation`, such as the end of a thin fin, draws the nearest place of a patch. Inside the part
 the distance is that to the triangles of the result itself, so a slender strut keeps its volume.
 
-**Choice.** A side of a patch is about two cells long, or ten times `deviation` if that is longer: a smoothed surface shows no steps, and its cells may be
-finer than it needs. The result is accepted if no patch runs backwards and no place inside the part is farther off than twice
-`deviation`. Otherwise a layout of slightly different size is tried, then patches with 0.7 and 0.5 times the length. The distance is measured in both
+**Choice.** A side of a patch is about two cells long. Ten times `deviation` is tried first if that is longer: a smoothed surface shows no steps, and its
+cells may be finer than it needs. The result is accepted if no patch runs backwards and no place inside the part is farther off than twice
+`deviation` or half a cell. Otherwise a layout of slightly different size is tried, then patches with 0.7 and 0.5 times the length. The distance is measured in both
 directions, from the patches to the surface and back, so nothing can be missing unnoticed. A result that is more than three quarters of a cell off is
 refused. Splinters closer than a tenth of a cell to a side of the part are not counted.
 
