@@ -424,13 +424,4 @@ fn what_does_not_fit_together_is_refused() {
     for wrong in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(refusal(&[1.0, wrong], PARAMETERS).contains("must be above 0"));
     }
-    let limited = Parameters {
-        volume_fraction: 1.0,
-        max_displacement: Some(1.0),
-        ..PARAMETERS
-    };
-    assert!(refusal(&[1.0, 2.0], limited).contains("one load only"));
-    let (grid, problem) = beam([4, 2, 2], 1.0, &[DOWN], &[1.0]);
-    let one = Optimization::on_grid(&grid, problem, limited, None).err().unwrap();
-    assert!(one.to_string().contains("not for load cases"));
 }

@@ -21,6 +21,7 @@ const PARAMETERS: Parameters = Parameters {
     max_compliance: None,
     max_displacement: Some(MOST),
     max_stress: None,
+    least_frequency: None,
     conservatism: None,
     bending_modes: false,
     solver_tolerance: None,

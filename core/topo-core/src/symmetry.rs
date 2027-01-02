@@ -375,6 +375,9 @@ impl Symmetry {
         problem: &mut Problem,
     ) -> Result<Grid, JobError> {
         self.join_zones(grid, &mut problem.zones)?;
+        if problem.swinging.is_some() && self.is_halved() {
+            return Err(needs_whole());
+        }
         let mut half = *grid;
         for axis in (0..3).filter(|d| self.halved[*d]) {
             half = halve(&half, axis, &|load| self.loads(load, axis), inside, problem)?;
@@ -419,6 +422,11 @@ impl Symmetry {
     pub fn computed_cell(&self, cells: [usize; 3], cell: usize) -> (usize, [bool; 3]) {
         fold(cells, self.computed(cells), cell)
     }
+}
+
+/// A symmetric part also swings in ways that are not.
+pub(crate) fn needs_whole() -> JobError {
+    JobError::BadInput("all of a part has to be computed for its natural frequencies, not only a share".into())
 }
 
 /// Cells or nodes beyond the `computed` ones among `count` along x, y and z are mirrored back.

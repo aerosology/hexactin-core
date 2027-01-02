@@ -4,6 +4,7 @@
 use crate::discretization::{Grid, number};
 use crate::gradients::TOLERANCE;
 use crate::job::{JobError, try_vec};
+use crate::masses::Component;
 use crate::symmetry::of_load;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -114,6 +115,14 @@ pub struct Turning {
     pub aim: Aim,
 }
 
+/// What swings with the part, for its natural frequencies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Swinging {
+    /// Mass per volume of solid material
+    pub density: f64,
+    pub carried: Vec<Component>,
+}
+
 /// More of these forces would need too many combinations of directions.
 const MOST_TURNING: usize = 4;
 
@@ -154,6 +163,8 @@ pub struct Problem {
     /// Three weights per node; the movement is the sum of the displacements times these. For the mean movement of a
     /// face they are the loads of a force of 1 spread over it.
     pub output: Vec<f64>,
+    /// With it the slowest natural frequency is to become high, or is [limited](Parameters::least_frequency). The part then needs no load.
+    pub swinging: Option<Swinging>,
 }
 
 fn require(ok: bool, what: impl FnOnce() -> String) -> Result<(), JobError> {
@@ -178,6 +189,7 @@ impl Problem {
             spared: vec![],
             zones: try_vec(Zone::Free, cells)?,
             output: vec![],
+            swinging: None,
         })
     }
 
@@ -274,7 +286,10 @@ impl Problem {
         })?;
         for (n, load) in self.load.chunks_exact(3 * nodes).enumerate() {
             require(
-                load.iter().any(|f| *f != 0.0) || !self.turning.is_empty() || self.body_force_beside(n) != [0.0; 3],
+                load.iter().any(|f| *f != 0.0)
+                    || !self.turning.is_empty()
+                    || self.body_force_beside(n) != [0.0; 3]
+                    || self.swinging.is_some(),
                 || of_load(n, "there is no load: add a force"),
             )?;
         }
@@ -292,7 +307,8 @@ impl Problem {
             require(
                 load.iter().zip(&self.fixed).any(|(f, fixed)| *f != 0.0 && !fixed)
                     || self.turning.iter().any(moves)
-                    || sags(n),
+                    || sags(n)
+                    || self.swinging.is_some(),
                 || of_load(n, "all loads act on fixed places, where they do nothing"),
             )?;
         }
@@ -311,6 +327,27 @@ impl Problem {
                     .any(|(w, fixed)| *w != 0.0 && !fixed),
                 || "the output is on fixed places, where nothing can move".into(),
             )?;
+        }
+        self.check_swinging(nodes)
+    }
+
+    fn check_swinging(&self, nodes: usize) -> Result<(), JobError> {
+        let Some(Swinging { density, carried }) = &self.swinging else {
+            return Ok(());
+        };
+        require(self.output.is_empty() && self.turning.is_empty(), || {
+            "a natural frequency goes neither with a mechanism nor with forces of uncertain direction".into()
+        })?;
+        require(density.is_finite() && *density > 0.0, || {
+            "the mass per volume must be above 0".into()
+        })?;
+        for Component { mass, at, shares } in carried {
+            require(
+                mass.is_finite() && *mass > 0.0 && at.iter().all(|x| x.is_finite()),
+                || "a mass must be above 0 and have a place".into(),
+            )?;
+            let fits = |(node, share): &(u32, f64)| (*node as usize) < nodes && share.is_finite();
+            require(shares.iter().all(fits), || "a mass is not joined to the part".into())?;
         }
         Ok(())
     }
@@ -567,8 +604,10 @@ pub struct Parameters {
     /// length. The volume fraction then has to be 1. The run finds its own even density to start with.
     pub max_displacement: Option<f64>,
     /// The part becomes as light as possible, and nowhere in it is the von Mises stress higher than this, except where the
-    /// problem [spares](Problem::spared) it. As for the displacement, of which only one can be limited.
+    /// problem [spares](Problem::spared) it. As for the displacement. Any of the limits can be set together.
     pub max_stress: Option<f64>,
+    /// The part becomes as light as possible, and its slowest natural frequency is at least this. Needs [`Problem::swinging`].
+    pub least_frequency: Option<f64>,
     /// With [`Problem::turning`], and needed there, 0 to 1: weight of the standard deviation of the compliance beside
     /// its mean.
     pub conservatism: Option<f64>,
@@ -581,6 +620,14 @@ pub struct Parameters {
 }
 
 impl Parameters {
+    /// Whether the part becomes as light as possible instead of as stiff as possible
+    pub fn has_limit(&self) -> bool {
+        self.max_displacement
+            .or(self.max_stress)
+            .or(self.least_frequency)
+            .is_some()
+    }
+
     pub fn solver_tolerance(&self) -> f64 {
         self.solver_tolerance.unwrap_or(TOLERANCE)
     }
@@ -616,6 +663,8 @@ impl Parameters {
             .map_or(Ok(()), |most| positive("limit of the displacement", most))?;
         self.max_stress
             .map_or(Ok(()), |most| positive("limit of the stress", most))?;
+        self.least_frequency
+            .map_or(Ok(()), |least| positive("least natural frequency", least))?;
         require(self.conservatism.is_none_or(|x| (0.0..=1.0).contains(&x)), || {
             "the conservatism must be between 0 and 1".into()
         })?;
@@ -939,6 +988,7 @@ mod tests {
             max_compliance: None,
             max_displacement: None,
             max_stress: None,
+            least_frequency: None,
             conservatism: None,
             bending_modes: false,
             solver_tolerance: None,

@@ -24,6 +24,7 @@ const PARAMETERS: Parameters = Parameters {
     max_compliance: None,
     max_displacement: None,
     max_stress: None,
+    least_frequency: None,
     conservatism: None,
     bending_modes: false,
     solver_tolerance: None,
@@ -642,6 +643,59 @@ fn a_larger_tolerance_ends_earlier() {
         let (few, many) = (iterations(1e-2), iterations(TOLERANCE));
         assert!(few < many, "{cells:?}: {few} {many}");
     }
+}
+
+/// Two bodies in a plane problem, of which one is clamped
+#[test]
+fn what_only_its_plane_holds_is_loose() {
+    let mesh = cut_box([6, 2, 1], [1.0; 3], CUTS[0]);
+    let mut problem = problem(&mesh);
+    clamp(&mut problem, &mesh);
+    problem
+        .fixed
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .for_each(|held| held[2] = true);
+    let on = Free::new(&mesh, &problem, &PARAMETERS, &[]).unwrap();
+    let physical: Vec<f64> = mesh.points.iter().map(|x| f64::from(x[0] != 3.0)).collect();
+    let carries = |at: f64| {
+        let load: Vec<f64> = mesh
+            .points
+            .iter()
+            .flat_map(|x| [0.0, f64::from(x[0] == at), 0.0])
+            .collect();
+        let volumes = on.solid_volumes(&physical, 0.5, &load).unwrap().of_nodes;
+        let of = |right: bool| {
+            mesh.points
+                .iter()
+                .zip(&volumes)
+                .filter(move |(x, _)| (x[0] > 3.0) == right)
+        };
+        [false, true].map(|right| of(right).any(|(_, volume)| *volume > 0.0))
+    };
+    assert_eq!(carries(2.0), [true, false]);
+    assert_eq!(carries(6.0), [false, false]);
+}
+
+/// As a part with thin struts gave: then the method smooths too much, and no longer comes closer.
+#[test]
+fn estimates_that_are_too_low_are_raised() {
+    let mesh = cut_box([8, 4, 4], [0.25; 3], CUTS[0]);
+    let mut problem = problem(&mesh);
+    clamp(&mut problem, &mesh);
+    let mut on = Free::new(&mesh, &problem, &PARAMETERS, &[]).unwrap();
+    let load: Vec<f64> = on.volume_shares().iter().flat_map(|share| [0.0, 0.0, -share]).collect();
+    with_threads(4, |cx| {
+        on.set_density(cx, &vec![1.0; mesh.points.len()]).unwrap();
+        let (mut before, mut after) = (vec![0.0; load.len()], vec![0.0; load.len()]);
+        let known = on.solve(cx, TOLERANCE, &load, &mut before).unwrap();
+        on.supports.multigrid.as_mut().unwrap().scale_estimates(0.3);
+        let iterations = on.solve(cx, TOLERANCE, &load, &mut after).unwrap();
+        assert!(iterations <= 3 * known, "{known} {iterations}");
+        let size = largest_difference(&before, &vec![0.0; before.len()]);
+        assert!(largest_difference(&before, &after) < 1e-6 * size);
+    });
 }
 
 fn iterations(n: usize, cut: Cut, density: impl Fn([f64; 3]) -> f64) -> usize {

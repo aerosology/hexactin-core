@@ -17,7 +17,7 @@ flowchart LR
 
 | Component | Task |
 |---|---|
-| Conductor | Runs the jobs that ask the engine many times: a [natural frequency as the goal](frequency-goal.md), [natural frequencies and buckling](eigenvalues.md). Passes on all others. Nearly all of their own computations take place in further workers. |
+| Conductor | Runs the jobs that ask the engine many times: [natural frequencies and buckling](eigenvalues.md) of a finished part. Passes on all others. Nearly all of their own computations take place in further workers. |
 | Relay | Communicates with the page by the [message protocol](../../interface/README.md). Performs no computation and can therefore always respond. |
 | Engine | Executes one job at a time, divided into short steps, and reports progress between them. |
 | Thread pool | Executes parallel loops. All threads operate on the same memory. |

@@ -70,12 +70,17 @@ pub fn volumes(on: &Free, physical: &[f64], level: f64, load: Option<&[f64]>) ->
             loaded[bodies.root(*first as usize)] |= mesh.corners(cell).iter().any(acts);
         }
     }
+    // What is fixed all over, as in a plane problem, holds no body.
+    let everywhere: [bool; 3] = std::array::from_fn(|c| on.supported.iter().all(|along| along[c]));
     let mut volumes = try_vec(0.0, physical.len())?;
     let whole = powi(mesh.length, 3);
     for cell in 0..mesh.cells() {
         let counts = |body: usize| {
             let held = held[body];
-            loaded[body] && (held == [true; 3] || load.is_some() && held != [false; 3])
+            match load {
+                Some(_) => loaded[body] && (0..3).any(|c| held[c] && !everywhere[c]),
+                None => held == [true; 3],
+            }
         };
         if !solid(cell)
             .next()

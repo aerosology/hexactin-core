@@ -298,6 +298,7 @@ impl Case {
             max_compliance,
             max_displacement: None,
             max_stress: None,
+            least_frequency: None,
             conservatism: json["conservatism"].as_f64(),
             bending_modes: json["bendingModes"].as_bool().unwrap_or(false),
             solver_tolerance: None,

@@ -8,11 +8,16 @@ use crate::vector::{change, dots, slices, slices_mut};
 pub const TOLERANCE: f64 = 1e-8;
 /// Far more than a problem that is held properly needs, even at the highest contrast.
 pub const LIMIT: usize = 1000;
+/// So often the estimates of a multigrid method are raised, by so much, until it is positive. What is left then comes from rounding.
+pub const RAISES: usize = 5;
+pub const RAISED: f64 = 1.2;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Preconditioner {
     /// It needs a good start: the one in `x`, to which `r` belongs.
     Rough,
+    /// The same, but it is positive only if its estimates are right. Where it turns out not to be, [`Gradients::solve`] ends before its limit.
+    Estimated,
     /// It needs no start, as each answer has several more digits right.
     NearlyExact,
 }
@@ -72,8 +77,8 @@ impl<const N: usize> Gradients<N> {
         }
         match kind {
             // From 0 on r is b, for which z is known.
-            Preconditioner::Rough if x.iter().flatten().all(|x| *x == 0.0) => {}
-            Preconditioner::Rough => precondition(r, z),
+            Preconditioner::Rough | Preconditioner::Estimated if x.iter().flatten().all(|x| *x == 0.0) => {}
+            Preconditioner::Rough | Preconditioner::Estimated => precondition(r, z),
             Preconditioner::NearlyExact => {
                 x.iter_mut().for_each(|x| x.fill(0.0));
                 r.iter_mut().zip(b).for_each(|(r, b)| r.copy_from_slice(b));
@@ -114,6 +119,9 @@ impl<const N: usize> Gradients<N> {
             beta = -alpha * dot(z, q) / energy;
             beta = if beta > 0.0 { beta } else { 0.0 };
             energy = dot(r, z);
+            if kind == Preconditioner::Estimated && energy < 0.0 {
+                return Err(JobError::NotConverged { iterations: iteration });
+            }
         }
         Err(JobError::NotConverged { iterations: limit })
     }

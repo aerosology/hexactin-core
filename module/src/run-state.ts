@@ -4,13 +4,15 @@ import type { DesignState, Iteration } from '../../interface/protocol';
 type Api = LoadedCore['api'];
 type OptimizationJob = InstanceType<Api['OptimizationJob']>;
 
-export function goOn(api: Api, p: InstanceType<Api['OptimizationParameters']>, { design, iterations, beta, contact, asymptotes, finished, kept }: DesignState): void {
-  // Without a limit it is saved as 1, however many loads there are, and with one as long as nobody has looked at a finished part.
-  const isKnown = (p.max_displacement !== undefined || p.max_stress !== undefined) && finished !== undefined && finished !== 1;
-  p.go_on_from(design, iterations, beta, contact, asymptotes, isKnown ? Float64Array.from([finished].flat()) : undefined);
+export function goOn(api: Api, p: InstanceType<Api['OptimizationParameters']>, loads: number, { design, iterations, beta, contact, asymptotes, finished = 1, kept }: DesignState): void {
+  const factors = [finished].flat();
+  const limits = loads * [p.max_displacement, p.max_stress].filter((most) => most !== undefined).length + (p.least_frequency === undefined ? 0 : 1);
+  // It is saved as 1 as long as nobody has looked at a finished part, and those for other limits say nothing about these.
+  const isKnown = finished !== 1 && factors.length === limits;
+  p.go_on_from(design, iterations, beta, contact, asymptotes, isKnown ? Float64Array.from(factors) : undefined);
   if (!kept) return;
-  const { solverIterations, ...rest } = kept.iteration;
-  const iteration = Object.assign(new api.OptimizationIteration(), rest, { solver_iterations: solverIterations });
+  const { solverIterations, finishedFrequency, ...rest } = kept.iteration;
+  const iteration = Object.assign(new api.OptimizationIteration(), rest, { solver_iterations: solverIterations, finished_frequency: finishedFrequency });
   p.keep(iteration, kept.density, kept.contact);
   iteration.free();
 }
@@ -40,7 +42,10 @@ export function showKept(job: OptimizationJob): Iteration | null {
 }
 
 function iterationOf(from: InstanceType<Api['OptimizationIteration']>): Iteration {
-  const { number, compliance, output, displacement, stress, volume, change, beta, solver_iterations: solverIterations } = from;
+  const { number, compliance, output, displacement, stress, frequency, finished_frequency: finishedFrequency, volume, change, beta, solver_iterations: solverIterations } = from;
   from.free();
-  return { number, compliance, ...(output !== undefined && { output }), ...(displacement !== undefined && { displacement }), ...(stress !== undefined && { stress }), volume, change, beta, solverIterations };
+  return {
+    number, compliance, ...(output !== undefined && { output }), ...(displacement !== undefined && { displacement }), ...(stress !== undefined && { stress }),
+    ...(frequency !== undefined && { frequency }), ...(finishedFrequency !== undefined && { finishedFrequency }), volume, change, beta, solverIterations,
+  };
 }

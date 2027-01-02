@@ -15,21 +15,18 @@ test('gravity does not change where a device is held', async ({ page }) => {
     const { surface, faces: { ofTriangle } } = (await engine.run({ kind: 'open-file', name: 'rod.stl', bytes: topo.box([80, 10, 10]), angle: 30 })).result;
     const { grid } = (await engine.run({ kind: 'plan-grid', cellSize: 2.5, symmetry: [] })).result;
     const end = (x: number) => Uint32Array.from([...ofTriangle.keys()].filter((t) => [0, 1, 2].every((c) => Math.abs((surface.points[3 * (surface.triangles[3 * t + c] ?? NaN)] ?? NaN) - x) < 1e-3)));
-    const count = (more: number) => grid.cells.reduce((all, n) => all * (n + more), 1);
     const frequencies = async (pull: readonly [number, number, number] | null) => {
       const part = {
         surface, grid, material: { young: 210e3, poisson: 0 }, loads: pull ? [[]] : [],
         conditions: [{ type: 'fixed' as const, triangles: end(0), components: [true, true, true] as const }, ...(pull ? [{ type: 'body-force' as const, force: pull }] : [])],
       };
       const components = [{ mass: 5e-3, at: [110, 5, 5] as const, triangles: end(80) }];
-      const analyzed = { ...part, parameters: { penalty: 3, epsilon: 1e-6, filterRadius: 3 } };
-      const search = await topo.designFrequencies(engine, { ...analyzed, components, density: 7.85e-9 });
-      await engine.run({ ...analyzed, conditions: [...part.conditions, { type: 'force', triangles: end(80), force: [1, 0, 0], per: 'total' }], loads: [[part.conditions.length]], kind: 'analyze-part' });
-      const { density } = (await engine.run({ kind: 'evaluate', design: new Float64Array(count(0)).fill(1), beta: 1 })).result;
-      const { frequency } = await search.of(density, new AbortController().signal);
-      search.dispose();
-      const [finished] = (await engine.run({ kind: 'find-frequencies', ...part, masses: components, massDensity: 7.85e-9, load: 0, level: 0.5, density: new Float32Array(count(1)).fill(1) })).result.vibrations;
-      return [frequency, finished?.frequency ?? NaN];
+      const { iterations } = (await engine.run({
+        kind: 'optimize-part', ...part, symmetry: [], cases: pull ? [{ weight: 1, forces: [1] }] : [], worst: false, vibration: { masses: components, massDensity: 7.85e-9 },
+        parameters: { volumeFraction: 1, penalty: 3, epsilon: 1e-6, filterRadius: 3, moveLimit: 0.05, betaInterval: 1, betaMax: 1, maxIterations: 1, tolerance: 1e-9 },
+      })).result;
+      const [finished] = (await engine.run({ kind: 'find-frequencies', ...part, masses: components, massDensity: 7.85e-9, load: 0, level: 0.5, density: new Float32Array(grid.cells.reduce((all, n) => all * (n + 1), 1)).fill(1) })).result.vibrations;
+      return [iterations[0]?.frequency ?? NaN, finished?.frequency ?? NaN];
     };
     // Ten times the weight of steel.
     return [await frequencies(null), await frequencies([7.7e-4, 0, 0]), await frequencies([-7.7e-4, 0, 0])];

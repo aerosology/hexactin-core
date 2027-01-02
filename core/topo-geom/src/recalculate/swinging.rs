@@ -4,7 +4,7 @@
 use super::conditions::{On, is_bolt, is_force};
 use super::{LEVEL, Plane, Recalculation, Stage};
 use crate::fitted::Fitted;
-use crate::place::{Effect, FaceCondition, place_on_mesh};
+use crate::place::{Effect, FaceCondition, Swinging, place_on_mesh};
 use crate::scan::bad;
 use crate::vector::Vec3;
 use crate::{Surface, Volume};
@@ -17,36 +17,6 @@ use topo_core::symmetry::{Image, Loads};
 
 /// So far, in cells, a mass may be beside a plane, and as a share of the largest its nodes may differ, for both sides of it to swing alike
 const SAME: f64 = 1e-6;
-
-/// A mass on faces of the part that it does not stiffen
-#[derive(Clone, Debug)]
-pub struct Mass {
-    pub mass: f64,
-    /// Its center of gravity
-    pub at: Vec3,
-    /// A force of 1 along x, in total, on its faces: what acts on a node is the share of that.
-    pub pull: FaceCondition,
-}
-
-#[derive(Clone, Debug)]
-pub struct Swinging {
-    /// Mass per volume of the material
-    pub density: f64,
-    pub masses: Vec<Mass>,
-}
-
-impl Swinging {
-    pub fn check(&self) -> Result<(), JobError> {
-        if !(self.density.is_finite() && self.density > 0.0) {
-            return bad("the mass per volume has to be above zero");
-        }
-        let is_sound = |one: &Mass| one.mass.is_finite() && one.mass >= 0.0 && one.at.iter().all(|x| x.is_finite());
-        if !self.masses.iter().all(is_sound) {
-            return bad("a mass must not be below zero, and needs a place");
-        }
-        Ok(())
-    }
-}
 
 /// The part as it swings in one of the ways
 struct Swung {
@@ -65,17 +35,17 @@ impl Part for Swung {
         moved.ok_or_else(|| JobError::BadInput("the result can still move on its supports".into()))
     }
 
-    fn forces(&self, _: &Context<'_>, u: &[f64]) -> Result<Vec<f64>, JobError> {
-        let mut forces = self.own.on(u)?;
+    fn forces(&self, cx: &Context<'_>, u: &[f64]) -> Result<Vec<f64>, JobError> {
+        let mut forces = self.own.on(cx.pool, u)?;
         let Some(carried) = &self.carried else {
             return Ok(forces);
         };
         let of_carried = match &self.folded {
             Some(folded) => {
                 let whole = folded.unfold(u.as_chunks::<3>().0, self.way)?;
-                folded.fold(&carried.on(whole.as_flattened())?, self.way)?
+                folded.fold(&carried.on(cx.pool, whole.as_flattened())?, self.way)?
             }
-            None => carried.on(u)?,
+            None => carried.on(cx.pool, u)?,
         };
         forces.iter_mut().zip(of_carried).for_each(|(to, f)| *to += f);
         Ok(forces)

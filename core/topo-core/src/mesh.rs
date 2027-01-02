@@ -15,7 +15,7 @@ mod tests;
 
 use crate::discretization::{CellKind, Discretization, Mesh, StressMean, Volumes};
 use crate::faces::{Face, Layers, Place};
-use crate::gradients::{Gradients, LIMIT, Preconditioner};
+use crate::gradients::{Gradients, LIMIT, Preconditioner, RAISED, RAISES};
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::math;
 use crate::pool::{Parts, Pool};
@@ -638,7 +638,6 @@ impl Free {
     }
 
     fn solve_by_place(&mut self, cx: &Context<'_>, tolerance: f64) -> Result<usize, JobError> {
-        let pool = cx.pool;
         if self.supports.sheet.is_some() {
             match self.solve_on_sheet(cx, tolerance) {
                 Err(JobError::NotConverged { iterations: 0 }) => {}
@@ -646,6 +645,22 @@ impl Free {
                 done => return done,
             }
         }
+        let mut done = 0;
+        for _ in 0..RAISES {
+            match self.solve_on_levels(cx, Preconditioner::Estimated, tolerance) {
+                Err(JobError::NotConverged { iterations }) if iterations < LIMIT => done += iterations,
+                solved => return Ok(done + solved?),
+            }
+            if let Some(multigrid) = &mut self.supports.multigrid {
+                multigrid.scale_estimates(RAISED);
+            }
+            self.on_levels = false;
+        }
+        Ok(done + self.solve_on_levels(cx, Preconditioner::Rough, tolerance)?)
+    }
+
+    fn solve_on_levels(&mut self, cx: &Context<'_>, kind: Preconditioner, tolerance: f64) -> Result<usize, JobError> {
+        let pool = cx.pool;
         if !self.on_levels {
             self.update_levels(cx)?;
         }
@@ -662,7 +677,7 @@ impl Free {
         add_product(-1.0, x, r);
         self.gradients.solve(
             cx,
-            Preconditioner::Rough,
+            kind,
             tolerance,
             LIMIT,
             |p, q| {
