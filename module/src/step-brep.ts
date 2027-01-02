@@ -26,7 +26,7 @@ class Brep {
   /** On surfaces, in their two parameters */
   private readonly flatCurves: string[] = [];
   private readonly surfaces: string[] = [];
-  private readonly edges: { readonly from: number; readonly to: number; readonly length: number; /** Its curve, and where it runs on the surfaces beside it */ on: string }[] = [];
+  private readonly edges: { readonly from: number; readonly to: number; /** Its curve, and where it runs on the surfaces beside it */ readonly on: string }[] = [];
   private readonly lines = new Map<number, number>();
   private readonly faces: { readonly surface: number; readonly sides: readonly number[] }[] = [];
 
@@ -34,11 +34,12 @@ class Brep {
 
   private readonly at = (p: number): Point => this.points[p] ?? [NaN, NaN, NaN];
 
-  private straight(from: number, to: number): number {
+  /** `on`: where it runs on a surface that is not flat. */
+  private straight(from: number, to: number, on = ''): number {
     const way = minus(this.at(to), this.at(from));
     const length = Math.hypot(...way);
     const curve = this.curves.push(`1 ${words(this.at(from), unit(way))}`);
-    return this.edges.push({ from, to, length, on: `1  ${String(curve)} 0 0 ${String(length)}` });
+    return this.edges.push({ from, to, on: `1  ${String(curve)} 0 0 ${String(length)}${on}` });
   }
 
   /** The straight edge between two points, the same for both faces beside it. */
@@ -51,11 +52,6 @@ class Brep {
       this.lines.set(key, edge);
     }
     return a < b ? edge : -edge;
-  }
-
-  private runs(edge: number, on: string): void {
-    const found = this.edges[edge - 1];
-    if (found) found.on += `\n${on}`;
   }
 
   flat(corners: readonly [number, number, number]): number {
@@ -97,7 +93,7 @@ class Brep {
       const ellipse = this.curves.push(`3 ${words(axis, unit(cross(inPlane, along)), unit(inPlane), along)} ${String(radius * Math.hypot(1, slope))} ${String(radius)}`);
       const poles = bump(half).map((rise, i) => `${String(angle + (2 * i / DEGREE - 1) * half)} ${String(height + inward * slope * radius * rise)}`).join(' ');
       const onCylinder = this.flatCurves.push(`7 0 0 ${String(DEGREE)} ${String(DEGREE + 1)} 2 ${poles}\n${String(start)} ${String(DEGREE + 1)}\n${String(end)} ${String(DEGREE + 1)}`);
-      const arc = this.edges.push({ from: p, to: next, length: 2 * half * radius, on: `1  ${String(ellipse)} 0 ${range}\n2  ${String(onCylinder)} ${String(cylinder)} 0 ${range}` });
+      const arc = this.edges.push({ from: p, to: next, on: `1  ${String(ellipse)} 0 ${range}\n2  ${String(onCylinder)} ${String(cylinder)} 0 ${range}` });
       const normal = unit(plus(out, way, -inward / slope));
       const surface = this.surfaces.push(`1 ${words(this.at(p), normal, along, cross(normal, along))}`);
       const side = this.line(p, next);
@@ -105,9 +101,8 @@ class Brep {
     }));
     const [lower = [], upper = []] = ends.map((end) => end.map(({ arc }) => arc));
     // Where the cylinder closes, its edge lies at both ends of the first parameter.
-    const seam = this.straight(low[0] ?? 0, high[0] ?? 0);
     const [closing, opening] = [2 * Math.PI, 0].map((u) => this.flatCurves.push(`1 ${String(u)} 0 0 1`));
-    this.runs(seam, `3  ${String(closing)} ${String(opening)}CN ${String(cylinder)} 0 0 ${String(length)}`);
+    const seam = this.straight(low[0] ?? 0, high[0] ?? 0, `\n3  ${String(closing)} ${String(opening)}CN ${String(cylinder)} 0 0 ${String(length)}`);
     const round = this.faces.push({ surface: cylinder, sides: [...lower, seam, ...upper.map((e) => -e).reverse(), -seam] });
     return [round, ...ends.flat().map(({ flat }) => flat)];
   }
