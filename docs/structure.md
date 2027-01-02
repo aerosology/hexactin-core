@@ -76,7 +76,7 @@ The core for the browser.
 | `struts.ts` | `createStrutReading`, `createStrutDesign`: the jobs that read struts off a result and make a part of them. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
 | `step-save.ts` | `solidOf` and `cutWithPart`: a result as a body for STEP, and its cut with the original part. |
-| `step-brep.ts` | `brepOf`: triangles and true cylinders in OpenCascade's own text format. |
+| `step-brep.ts` | `brepOf`: triangles and true cylinders in OpenCascade's own text format; `brepOfSmooth`: bodies of B-spline faces and cylinders between them. |
 | `round-holes.ts` | `withoutRoundHoles`: finds and fills the round holes of a part of triangles, which then become true cylinders in STEP. |
 | `effects.ts` | `effectsOf` unpacks what each condition does. |
 | `issue.ts` | `issue`: an error with its code. |
