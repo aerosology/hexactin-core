@@ -190,7 +190,8 @@ cells, not carry its loads; `keepsBest` returns the [best design](optimization.m
 | Bars under their own weight, compared with the analytical optimum | Agreement to $`10^{-5}`$, with and without an active volume limit |
 
 Two load cases take 1.6 to 1.8 times as long as one. The time of the update for several objectives or constraints has not been measured on its own
-yet.
+yet. Light and safe with three load cases takes 110 s and 390 MB for 60 iterations of the bracket with 122,880 cells, and 79 s and 319 MB when only
+its symmetric half is computed (Chromium on a PC with 32 logical processors).
 
 ## Limitations
 
