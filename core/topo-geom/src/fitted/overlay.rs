@@ -7,7 +7,7 @@ use super::shapes::{Cylinder, Shapes, across};
 use super::skin::{Question, Skin};
 use super::smooth::{side_middle, side_normal, smooth};
 use super::voxels::Voxels;
-use super::{Cells, Sides, corners, count, normalized, tidy};
+use super::{Cells, Few, Sides, corners, count, normalized, tidy};
 use crate::angle::{angle_of, cos, sin};
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
 use crate::{Faces, Surface};
@@ -31,7 +31,7 @@ pub fn mesh(
     shapes: &Shapes,
     narrow: &[bool],
     rows: bool,
-    close: bool,
+    close: Option<Few>,
     mirrored: bool,
     known: [Option<f64>; 3],
     size: f64,
@@ -59,7 +59,7 @@ pub fn mesh(
             });
         }
     }
-    if mirrored && !close && mirrors.iter().all(Option::is_none) {
+    if mirrored && close.is_none() && mirrors.iter().all(Option::is_none) {
         return Err(no("it has no mirror plane".into()));
     }
     let mut shapes = shapes.clone();
@@ -89,7 +89,7 @@ pub fn mesh(
     let holes: Vec<_> = shapes
         .cylinders
         .iter()
-        .filter(|_| !close)
+        .filter(|_| close.is_none())
         .filter_map(|c| hole(surface, faces, c))
         .collect();
     voxels.widen(&holes, ROWS * size, size);
@@ -133,7 +133,7 @@ pub fn mesh(
         &sides,
         &skin,
         mirrors.map(|m| Some(m?.at)),
-        close.then_some(surface),
+        close.map(|few| (surface, few)),
         size,
         cx,
     )?;

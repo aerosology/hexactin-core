@@ -76,7 +76,9 @@ The course of a recalculation (`core/topo-geom/src/recalculate.rs`):
    original part takes over the conditions of that place. The total of a load remains unchanged. Solid and void zones no longer apply.
 2. **First mesh.** A body-fitted mesh is generated, see [Discretization](../architecture/cells.md#body-fitted-meshes). Holes receive no additional
    layers of cells, because these could destroy thin walls beside them. The mesh must lie within 0.6 cells of the surface, and the surface within
-   0.6 cells of the mesh. One in a thousand points may deviate by up to 0.9 cells. If the mesh is refused, the next attempt uses cells 7 %
+   0.6 cells of the mesh. One in a thousand points may deviate by up to 0.9 cells. Where one mesh is enough, as
+   for struts and a moved surface, one in a hundred may, and one in a thousand by up to 2 cells: otherwise a few points at the tip of a sharp edge
+   would refuse the whole mesh. If the mesh is refused, the next attempt uses cells 7 %
    smaller. At most nine sizes are tried.
 3. **Second mesh.** Its cells are at least 1.4 times smaller and at least twice as many. The stress of the first mesh is interpolated at the
    surface points of the second one for comparison.

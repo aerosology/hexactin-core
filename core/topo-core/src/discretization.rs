@@ -121,7 +121,7 @@ pub fn range_of(values: impl Iterator<Item = f64>) -> f64 {
 pub struct Volumes {
     /// Divided among the solid nodes around it
     pub of_nodes: Vec<f64>,
-    /// For each cell the share of each of its eighths, numbered as its corners
+    /// For each cell of a grid the share of each of its eighths, numbered as its corners; empty for a free mesh
     pub in_cells: Vec<[f64; 8]>,
 }
 
@@ -167,9 +167,7 @@ pub trait Discretization {
 
     /// What is solid as in [`Discretization::set_solid`]. Bodies that join no node with a `load`, three values per node,
     /// with a support count as void.
-    fn solid_volumes(&self, _physical: &[f64], _level: f64, _load: &[f64]) -> Result<Volumes, JobError> {
-        Err(JobError::BadInput("this needs a grid of cubes, not a free mesh".into()))
-    }
+    fn solid_volumes(&self, physical: &[f64], level: f64, load: &[f64]) -> Result<Volumes, JobError>;
 
     /// The integral of the shape function of each node over the part: how much of a force per volume it carries. 0 for what
     /// is in [`weightless`](crate::problem::Problem::weightless) cells only, and in a body of a mesh that is not held along
@@ -213,14 +211,12 @@ pub trait Discretization {
     /// f - K u, 0 at fixed components.
     fn solve_roughly(
         &mut self,
-        _cx: &Context<'_>,
-        _tolerance: f64,
-        _f: &[f64],
-        _u: &mut [f64],
-        _left: &mut [f64],
-    ) -> Result<(), JobError> {
-        Err(JobError::BadInput("this needs a grid of cubes, not a free mesh".into()))
-    }
+        cx: &Context<'_>,
+        tolerance: f64,
+        f: &[f64],
+        u: &mut [f64],
+        left: &mut [f64],
+    ) -> Result<(), JobError>;
 
     /// Returns uᵀ K v of the material and of the springs over faces, without the springs per node, and adds `weight`
     /// times its derivative with respect to the physical nodal densities, at fixed u and v, to `derivative`. For the

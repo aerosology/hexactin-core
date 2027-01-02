@@ -16,6 +16,18 @@ pub fn image(axis: usize, mut p: Vec3) -> Vec3 {
     p
 }
 
+#[derive(Clone, Copy)]
+pub struct Nearest {
+    pub off: f64,
+    /// From there
+    pub way: Vec3,
+    pub normal: Vec3,
+    /// By its place in `corners`
+    pub triangle: u32,
+    /// Of its corners
+    pub weights: Vec3,
+}
+
 pub struct Triangles {
     pub corners: Vec<[Vec3; 3]>,
     /// Number in the surface of the part
@@ -48,16 +60,29 @@ impl Triangles {
     /// From the nearest point that is not on a triangle in `without`, sorted by number: the way to `p`, and the normal there. `None`
     /// unless it is less than `limit` away.
     pub fn nearest(&self, p: Vec3, without: &[u32], limit: f64) -> Option<(f64, Vec3, Vec3)> {
-        // Distance, height above the triangle relative to it, way and normal
-        let best = Cell::new((f64::INFINITY, 0.0, [0.0; 3], [0.0; 3]));
+        let Nearest { off, way, normal, .. } = self.nearest_point(p, without, limit)?;
+        Some((off, way, normal))
+    }
+
+    /// The same with the triangle that it is on
+    pub fn nearest_point(&self, p: Vec3, without: &[u32], limit: f64) -> Option<Nearest> {
+        let best = Cell::new(Nearest {
+            off: f64::INFINITY,
+            way: [0.0; 3],
+            normal: [0.0; 3],
+            triangle: 0,
+            weights: [0.0; 3],
+        });
+        // Above the triangle, relative to it
+        let best_height = Cell::new(0.0);
         self.tree.nearest_within(p, limit, &|t| {
             if !without.is_empty() && without.binary_search(&self.ids[t as usize]).is_ok() {
                 return f64::INFINITY;
             }
             let corners @ [a, b, c] = self.corners[t as usize];
             let (off, weights) = closest(p, corners);
-            let before = best.get();
-            if off <= before.0 * SAME {
+            let before = best.get().off;
+            if off <= before * SAME {
                 let at = corners
                     .iter()
                     .zip(weights)
@@ -67,15 +92,21 @@ impl Triangles {
                 let way = sub(p, at);
                 let height = dot(way, normal).abs();
                 // Of several at a corner, the one that looks at the place most directly knows the side.
-                if off * SAME < before.0 || height > before.1 {
-                    best.set((off, height, way, normal));
+                if off * SAME < before || height > best_height.get() {
+                    best_height.set(height);
+                    best.set(Nearest {
+                        off,
+                        way,
+                        normal,
+                        triangle: t,
+                        weights,
+                    });
                 }
             }
             off * SAME
         });
-        let (off, _, way, normal) = best.get();
         // One that is farther away need not be the nearest.
-        (off < limit).then_some((off, way, normal))
+        Some(best.get()).filter(|best| best.off < limit)
     }
 
     /// Positive inside of a closed surface, with its slope

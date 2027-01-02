@@ -392,6 +392,12 @@ describe('a part for an optimizer outside', () => {
     expect(standIn.alive()).toEqual([]);
   });
 
+  it('places no density on a mesh', async () => {
+    await start({ shared: false });
+    resultOf('analyze-part', await run(1, { ...placed(), mesh: { nodes: new Float64Array(3 * NODES), cells: new Uint32Array(8), material: null } } as never));
+    expect(await run(2, { kind: 'place-density', density: new Float32Array(NODES).fill(1), level: 0.4 })).toMatchObject({ type: 'failed', issue: { code: 'bad-input', message: expect.stringContaining('not on a mesh') as string } });
+  });
+
   it('takes a finished part as well, and any forces', async () => {
     await start({ shared: true });
     resultOf('analyze-part', await run(1, placed()));
