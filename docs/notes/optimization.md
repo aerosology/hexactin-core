@@ -104,9 +104,22 @@ minimized.
 bracket the volume rose by 10 to 45 %, while the stress of the recalculated surface stayed about the same. To analyze the finished part at the
 density 0.7 in place of 0.5 has a similar effect: plane beams became 10 to 25 % heavier.
 
-**Damping.** The volume follows the measured stress, and with it the weight of the stress constraint. The update asks for at most 0.5 % less
-stress per iteration (`EXCESS` in `opt/update.rs`). A larger demand cannot be met within the move limit. The update then sacrifices the stiffness
-completely, and the volume oscillates.
+**Update.** The constants are in `opt/update.rs`. A change was compared on 72 plane problems (a beam, a bridge and an L-shaped bracket, with one and with several
+loads, each with two limits, three cell sizes and two lengths of the run), and on a bracket in 3D:
+
+- **Solid part in every third iteration** (`LOOKS` in `opt/lightest.rs`). Its stress divided by the mean stress of the design changes little from one iteration to the next.
+  An additional analysis whenever the estimate exceeds the limit made the parts heavier.
+- **Curvature.** The approximation from the derivatives of two designs (`Curvature::Fitted`) gave parts between 5 % lighter and 2 % heavier, which is less than the scatter,
+  and needs another array for each goal.
+- **Slow decrease.** With at most 5 % less volume per iteration, but without the second limit of 1 % of the full part (`FALLS_AT_ONCE`), the parts became between 4 %
+  lighter and 10 % heavier, with at most 3 % between 1 % lighter and 4 % heavier.
+- **Part that has come apart** (`GROWS_APART`). Its stress is unknown, and an estimate let the volume fall before it carried its loads again. With 5 % more volume per
+  iteration, 6 of 24 runs on the bracket with cells of 4 and 5 mm ended without such a part; with 10 % it was 2 of 24, and the best designs were 14 % lighter. 20 % gave the
+  same volume, but in short runs the volume rose far above what is needed. Analyzing the solid part in every iteration until then gave no lighter parts either.
+
+Compared with version 1.8.0 on `bracket-symmetric.json` with one load, three limits and cells of 3, 4 and 5 mm, the lightest design within the limit has 47, 28 and 5 % less
+volume after 40, 80 and 160 iterations. The last iteration exceeds the limit in 9 of these 27 runs, by up to 5 %, and two runs with cells of 5 mm end in an iteration without
+a part that carries the load. Version 1.8.0 exceeded it in one run, by 36 %. `keepsBest` avoids both.
 
 **Cut cells.** At a curved surface some nodes touch only slivers of cells, and the strain there grows without a limit as the sliver gets thinner.
 A full plate with holes showed 2.6 to 4.8 at cell sizes from 2 to 0.75, against 1.8 to 1.9 on a body-fitted mesh, and its lightest part kept
@@ -138,7 +151,7 @@ happens with a safety of 1.2: the struts are about one cell thick, and the recal
 ## Best design of a run
 
 `Optimization::keep_best` remembers one design: its physical densities at the nodes, the contacts that held in its iteration, and the record of that
-iteration. This takes 8 bytes per node and no analysis, because from $`\beta = 8`$ on each iteration analyzes its solid part anyway. The record
+iteration. This takes 8 bytes per node and no analysis: with a limit on the stress only the designs count whose solid part is analyzed anyway. The record
 belongs to the design an iteration starts with, as do the physical densities; the design variables are already those of the next iteration.
 
 Applied to 56 runs of the bracket, among them those of the comparison [above](#accuracy-of-the-solutions), with both tolerances:
@@ -226,14 +239,13 @@ A page can use its own optimizer and let the core analyze each design, see the [
 | `displace` | Exact displacement of the solid part under any nodal forces |
 | `displace_roughly` | Approximate displacement and the forces that are not yet balanced |
 
-An iteration through `evaluate` takes 1 to 7 % longer than one of the internal optimizer (21,378 and 164,368 cells, 4 threads, Chromium). The
-internal optimizer accepts a single load only. `evaluate` refuses mechanisms and a displacement limit, and it accepts forces of uncertain
+An iteration through `evaluate` takes 1 to 7 % longer than one of the internal optimizer (21,378 and 164,368 cells, 4 threads, Chromium). `evaluate` refuses mechanisms and a displacement limit, and it accepts forces of uncertain
 direction only with a single load.
 
 **Stress of each load** (`opt/stress.rs`). On request `evaluate` returns the same quantities that a [limit of the
 stress](../architecture/optimization.md#minimum-volume-under-a-stress-limit) uses, computed by the same code: the power mean $`\sigma_m`$ with its
-derivative, and the highest stress of the solid part. For the same designs, the latter is the stress of the iterations with `maxStress`, bit for bit
-if both series start from the full part.
+derivative, and the highest stress of the solid part. For the same designs, the latter is the stress of those iterations with `maxStress` that analyze
+the solid part, bit for bit if both series start from the full part.
 
 - **Solutions.** The derivative of the mean requires one adjoint solution for each load. It uses the matrix of this load, and thus the contacts of
   the bolts under it, and has its own start vector for each load. The solid part requires another solution for each load. It is analyzed after
@@ -253,8 +265,7 @@ if both series start from the full part.
   (`not-carried`). The mean of the design still exists.
 - **Loads held without a part.** Nodes with a load count as solid, so a spring or a support right there can hold them without any material of the
   design. `has_material` therefore requires material of the design in every body the load acts on. If the stress does not count at any of this
-  material, it must also reach the nodes where the load acts. Only then is the highest stress 0. A run with `maxStress` does not
-  check this.
+  material, it must also reach the nodes where the load acts. Only then is the highest stress 0.
 - **Choice of the number of threads.** The module measures the time of an evaluation without `finished_stress`, whose duration says little
   about the other solutions. With a graphics card, the part of the processor takes 1.3 to 1.4 times as long with the mean as without it (15,360 and
   73,440 cells, Chromium), which `BESIDES_WITH_STRESS` in `module/src/jobs.ts` takes into account.

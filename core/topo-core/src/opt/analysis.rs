@@ -15,6 +15,9 @@ pub enum Asked {
     Mean,
     /// That of each load, times its weight.
     Weighted,
+    /// Of several loads the relative change of the product, in which a percent less is worth the same under each load, with the highest
+    /// compliance as the value.
+    Product,
     /// That of each load. With its mean `stress`, which needs [`Optimization::prepare_stress`] before.
     Each { stress: bool },
 }
@@ -28,8 +31,8 @@ pub struct Analysis {
     pub volume_change: Vec<f64>,
     /// Of the output of a mechanism, with its derivatives.
     pub movement: Option<(f64, Vec<f64>)>,
-    /// With the derivatives of the logarithm in [`Largest::pull`] with respect to the design
-    pub largest: Option<(Largest, Vec<f64>)>,
+    /// Under each load, where it is limited, with the derivative of the logarithm of its mean with respect to the design
+    pub largest: Vec<(Largest, Vec<f64>)>,
     pub solver_iterations: usize,
     /// For the next iteration, as in [`State`]
     pub contact: Vec<bool>,
@@ -61,7 +64,7 @@ impl Optimization {
         let (cells, nodes) = (self.state.design.len(), self.physical.len());
         // With its derivative with respect to the physical density
         let mut compliances: Vec<(f64, Vec<f64>)> = vec![];
-        let mut stresses = vec![];
+        let (mut stresses, mut largest) = (vec![], vec![]);
         let densities = Densities {
             physical: &self.physical,
             slope: &self.slope,
@@ -87,11 +90,7 @@ impl Optimization {
                     self.on.set_contact(contact_of(&self.state.contact, loads, n));
                     self.on.set_density(cx, &self.physical)?;
                 }
-                let (share, with_stress) = match asked {
-                    Asked::Mean | Asked::Weighted => (self.weights[n], false),
-                    Asked::Each { stress } => (1.0, stress),
-                };
-                let before = compliances.pop_if(|_| asked == Asked::Mean);
+                let before = compliances.pop_if(|_| matches!(asked, Asked::Mean | Asked::Product));
                 let (mean, mut change) = before.map_or_else(|| Ok((0.0, try_vec(0.0, nodes)?)), Ok::<_, JobError>)?;
                 let u = &mut self.displacement[size * n..][..size];
                 let weight = self.weight.as_ref().map(|weight| weight.acting(n));
@@ -99,6 +98,14 @@ impl Optimization {
                 let iterations = self.on.solve(cx, tolerance, &load, u)?;
                 solver_iterations = solver_iterations.max(iterations);
                 let u = &*u;
+                let share = match asked {
+                    Asked::Product => {
+                        let work = dot(cx.pool, &load, u);
+                        if work > 0.0 { 1.0 / (loads as f64 * work) } else { 0.0 }
+                    }
+                    Asked::Each { .. } => 1.0,
+                    Asked::Mean | Asked::Weighted => self.weights[n],
+                };
                 let mut compliance = self.on.add_energy(cx, -share, u, u, &mut change)?;
                 if let Some(weight) = &self.weight {
                     weight.add_change(cx.pool, n, 2.0 * share, &self.physical, u, &mut change);
@@ -109,11 +116,22 @@ impl Optimization {
                         lanes(u.len(), |i| springs[i] * u[i] * u[i])
                     });
                 }
-                compliances.push((mean + share * compliance, change));
+                let value = match asked {
+                    Asked::Product if mean > compliance => mean,
+                    Asked::Product => compliance,
+                    _ => mean + share * compliance,
+                };
+                compliances.push((value, change));
+                let densities = Densities { load: n, ..densities };
+                let with_stress = asked == Asked::Each { stress: true };
                 if let Some(stressed) = self.stressed.as_mut().filter(|_| with_stress) {
-                    let (stress, iterations) =
-                        stressed.mean(cx, &mut *self.on, &Densities { load: n, ..densities }, u)?;
+                    let (stress, iterations) = stressed.mean(cx, &mut *self.on, &densities, u)?;
                     stresses.push(stress);
+                    solver_iterations = solver_iterations.max(iterations);
+                }
+                if let Some(lightest) = &mut self.lightest {
+                    let (found, iterations) = lightest.with_change(cx, &mut *self.on, &densities, u)?;
+                    largest.push(found);
                     solver_iterations = solver_iterations.max(iterations);
                 }
                 // One round for each iteration: the contact changes in few places there, and costs no solve of its own.
@@ -133,18 +151,6 @@ impl Optimization {
             let (change, iterations) = adjoint.back_to_cells(cx, &mut *self.on, &densities, u, output, change)?;
             solver_iterations = solver_iterations.max(iterations);
             movement = Some((dot(cx.pool, output, &self.displacement), change));
-        }
-        let mut largest = None;
-        if let Some(lightest) = &mut self.lightest {
-            let mut change = try_vec(0.0, nodes)?;
-            let u = &self.displacement;
-            let found = lightest.largest(cx, &*self.on, &self.physical, u, &mut change)?;
-            let on = &mut *self.on;
-            let (change, iterations) = lightest
-                .adjoint
-                .back_to_cells(cx, on, &densities, u, &found.pull, change)?;
-            solver_iterations = solver_iterations.max(iterations);
-            largest = Some((found, change));
         }
 
         // Back through the projection and the filter to the cells

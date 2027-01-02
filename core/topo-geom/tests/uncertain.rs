@@ -159,6 +159,7 @@ impl Case {
                 design: run.per_cell(&own.design).unwrap().into_owned(),
                 contact: run.contact().to_vec(),
                 asymptotes: run.per_cell(&own.asymptotes).unwrap().into_owned(),
+                finished: vec![],
                 ..*own
             };
             (compliances, state)

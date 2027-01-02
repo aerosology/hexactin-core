@@ -1,9 +1,8 @@
 //! The goal of a part that is as light as possible while no place in it moves farther, or has more stress, than allowed.
 
-use super::adjoint::Adjoint;
+use super::adjoint::{Adjoint, Densities};
 use super::stress::Counted;
-use super::weight;
-use super::{APART, Optimization};
+use super::{APART, FORMED, Optimization, contact_of, loaded_by_any, weight};
 use crate::discretization::{Discretization, StressMean};
 use crate::gradients::TOLERANCE;
 use crate::job::{Context, JobError, try_vec};
@@ -28,31 +27,43 @@ pub struct Lightest {
     loaded: Vec<bool>,
     /// With a limit of the stress
     counted: Option<Counted>,
-    /// For [`Largest::pull`]
-    pub adjoint: Adjoint,
+    /// One per load
+    adjoints: Vec<Adjoint>,
 }
 
-/// Less than this share of the highest value of its design tells nothing about a finished part: with a limited stress the
-/// place of the highest one jumps, and the next iterations would take far too much material away.
-const LEAST: f64 = 0.3;
+/// With a limited stress the finished part is looked at only once in so many iterations, as it takes a solution of its own for each load. In
+/// between its stress changes as the mean one of the design does.
+const LOOKS: usize = 3;
 
-/// So much of the way down, by its logarithm, [`State::finished`](super::State::finished) goes in one iteration.
+/// With a limited displacement [`State::finished`](super::State::finished) goes so much of the way down, by its logarithm, in one iteration.
 const FALLS: f64 = 0.2;
 
-/// Its factor while the finished part does not carry the load.
+/// Its factor while the finished part does not carry the load: more material until it does.
 const RISES: f64 = 1.1;
 
-/// The largest value has no derivative where it goes from one node to another. So the update takes the direction from a
-/// power mean over the volume, which close to its end is nearly the largest value, and the size from the value itself.
+/// With a limited stress it is at least this, as the finished part has none that counts where all its struts are spared.
+const LEAST: f64 = 0.01;
+
+/// Under one load. The largest value has no derivative where it goes from one node to another. So the update takes the direction
+/// from a power mean over the volume, which close to its end is nearly the largest value, and the size from the value itself.
+#[derive(Clone, Copy)]
 pub struct Largest {
     /// Length of the displacement at the node that moves farthest, or the highest stress of the design
     pub value: f64,
     /// What [`State::finished`](super::State::finished) refers to: the same value, or the mean of the stress, as the place of
     /// the highest one jumps from one iteration to the next
     pub steady: f64,
-    /// Derivative of the logarithm of the mean with respect to the displacement; for the displacement of
-    /// (∫ ρ³ |u|¹⁶)^(1/16)
-    pub pull: Vec<f64>,
+}
+
+/// Of [`Optimization::follow_finished`]
+#[derive(Default)]
+pub(super) struct Followed {
+    /// The highest value under one of the loads, `None` where the finished part does not carry one of them
+    pub highest: Option<f64>,
+    /// Or only taken from an iteration before
+    pub is_measured: bool,
+    /// Whether the part has come apart
+    pub apart: bool,
 }
 
 /// The density of an even start is at least this.
@@ -91,8 +102,9 @@ impl Lightest {
             return bad("a part as light as possible finds its volume itself: its volume fraction has to be 1");
         }
         let nodes = problem.fixed.len() / 3;
-        if problem.load.len() > 3 * nodes || !problem.weights.is_empty() {
-            return bad("displacement and stress can be limited for one load only, not for load cases");
+        let loads = problem.load.len() / (3 * nodes);
+        if matches!(limit, Limit::Displacement(_)) && (loads > 1 || !problem.weights.is_empty()) {
+            return bad("the displacement can be limited for one load only, not for load cases");
         }
         let counted = match limit {
             Limit::Stress(_) => Some(Counted::new(&problem.spared, &problem.zones, on)?),
@@ -102,61 +114,71 @@ impl Lightest {
             limit,
             started,
             counted,
-            loaded: super::loaded(&problem.load),
-            adjoint: Adjoint::new(nodes, parameters.solver_tolerance())?,
+            loaded: loaded_by_any(&problem.load, nodes)?,
+            adjoints: (0..loads)
+                .map(|_| Adjoint::new(nodes, parameters.solver_tolerance()))
+                .collect::<Result<_, _>>()?,
         }))
     }
 
     /// The largest displacement in the part, which is there from `level` on
-    pub fn farthest(&self, shares: &[f64], density: &[f64], level: f64, u: &[f64]) -> f64 {
+    fn farthest(&self, shares: &[f64], density: &[f64], level: f64, u: &[f64]) -> f64 {
         let there = |node: usize| shares[node] > 0.0 && (self.loaded[node] || density[node] >= level);
         let u = u.as_chunks::<3>().0.iter().enumerate();
         largest(u.filter(|(node, _)| there(*node)).map(|(_, u)| square(*u))).sqrt()
     }
 
-    /// Adds the derivative of the logarithm in [`Largest::pull`] with respect to the physical density at a fixed
-    /// displacement `u` to `derivative`.
-    pub fn largest(
+    /// The value under the load of `densities` with the derivative of the logarithm of its mean with respect to the density of each
+    /// cell, and the iterations of the solver. The rest is as for [`Adjoint::back_to_cells`].
+    pub fn with_change(
+        &mut self,
+        cx: &Context<'_>,
+        on: &mut dyn Discretization,
+        densities: &Densities<'_>,
+        u: &[f64],
+    ) -> Result<((Largest, Vec<f64>), usize), JobError> {
+        let (mut pull, mut change) = (try_vec(0.0, u.len())?, try_vec(0.0, on.nodes())?);
+        let found = self.largest(cx, on, densities.physical, u, [&mut pull, &mut change])?;
+        let (change, iterations) = self.adjoints[densities.load].back_to_cells(cx, on, densities, u, &pull, change)?;
+        Ok(((found, change), iterations))
+    }
+
+    /// Adds the derivatives of the logarithm of the mean, for the displacement of (∫ ρ³ |u|¹⁶)^(1/16): first that with respect to the
+    /// displacement `u`, then that with respect to the physical `density` at a fixed `u`.
+    fn largest(
         &self,
         cx: &Context<'_>,
         on: &dyn Discretization,
         density: &[f64],
         u: &[f64],
-        derivative: &mut [f64],
+        [pull, derivative]: [&mut [f64]; 2],
     ) -> Result<Largest, JobError> {
         let Some(counted) = &self.counted else {
-            return self.movement(cx.pool, on.volume_shares(), density, u, derivative);
+            return Ok(self.movement(cx.pool, on.volume_shares(), density, u, [pull, derivative]));
         };
-        let mut pull = try_vec(0.0, u.len())?;
         let StressMean {
             largest: value,
             mean: steady,
-        } = counted.mean(cx, on, u, &mut pull, derivative)?;
-        Ok(Largest { value, steady, pull })
+        } = counted.mean(cx, on, u, pull, derivative)?;
+        Ok(Largest { value, steady })
     }
 
-    /// Adds the derivative of the logarithm in [`Largest::pull`] with respect to the physical `density` at a fixed
-    /// displacement `u` to `derivative`. `shares` are those of the volume.
+    /// As [`Lightest::largest`], of the displacement. `shares` are those of the volume.
     fn movement(
         &self,
         pool: &Pool,
         shares: &[f64],
         density: &[f64],
         u: &[f64],
-        derivative: &mut [f64],
-    ) -> Result<Largest, JobError> {
+        [pull, derivative]: [&mut [f64]; 2],
+    ) -> Largest {
         let value = self.farthest(shares, density, shown_from(density), u);
         let farthest = value * value;
         let u = u.as_chunks::<3>().0;
         let square = |node: usize| square(u[node]);
-        let mut pull = try_vec(0.0, 3 * u.len())?;
         if !(farthest > 0.0 && farthest < f64::INFINITY) {
             let value = farthest.sqrt();
-            return Ok(Largest {
-                value,
-                steady: value,
-                pull,
-            });
+            return Largest { value, steady: value };
         }
         let weight = |node: usize| match self.loaded[node] {
             true => 1.0,
@@ -185,11 +207,7 @@ impl Lightest {
                 *to += shares[node] * slope * power(node) * square(node) / (farthest * 16.0 * all);
             }
         });
-        Ok(Largest {
-            value,
-            steady: value,
-            pull,
-        })
+        Largest { value, steady: value }
     }
 }
 
@@ -202,16 +220,30 @@ impl Optimization {
     /// Solves for the full part, which the design is until then, and gives the free cells the even density the run starts with.
     pub(super) fn start_light(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
         self.find_physical(cx, self.state.beta)?;
-        self.on.set_contact(&self.state.contact);
-        self.on.set_density(cx, &self.physical)?;
-        let load = weight::with(&self.load, self.weight.as_ref().map(|weight| weight.acting(0)))?;
-        self.on.solve(cx, TOLERANCE, &load, &mut self.displacement)?;
+        let (size, loads) = (3 * self.on.nodes(), self.loads());
         let Some(lightest) = &mut self.lightest else {
             return Ok(());
         };
-        let mut unused = try_vec(0.0, self.physical.len())?;
-        let full = lightest.largest(cx, &*self.on, &self.physical, &self.displacement, &mut unused)?;
-        let even = start(full.value, lightest.limit, self.weight.is_some(), &self.parameters)?;
+        let (mut pull, mut unused) = (try_vec(0.0, size)?, try_vec(0.0, self.physical.len())?);
+        let mut full: f64 = 0.0;
+        for n in 0..loads {
+            let holds_other = self.on.set_load(n);
+            if n == 0 || holds_other || !self.state.contact.is_empty() {
+                self.on.set_contact(contact_of(&self.state.contact, loads, n));
+                self.on.set_density(cx, &self.physical)?;
+            }
+            let u = &mut self.displacement[size * n..][..size];
+            let weight = self.weight.as_ref().map(|weight| weight.acting(n));
+            let load = weight::with(&self.load[size * n..][..size], weight)?;
+            self.on.solve(cx, TOLERANCE, &load, u)?;
+            let found = lightest.largest(cx, &*self.on, &self.physical, u, [&mut pull, &mut unused])?;
+            full = if found.value > full || found.value.is_nan() {
+                found.value
+            } else {
+                full
+            };
+        }
+        let even = start(full, lightest.limit, self.weight.is_some(), &self.parameters)?;
         for (x, zone) in self.state.design.iter_mut().zip(&self.zones) {
             *x = if *zone == Zone::Free { even } else { *x };
         }
@@ -219,42 +251,95 @@ impl Optimization {
         Ok(())
     }
 
-    /// The next [`State::finished`](super::State::finished), and how far the finished part moves, or its highest stress, where
-    /// its design has `design`. A thin strut may be there in one iteration and be cut in the next. So the factor rises at once
-    /// but falls slowly, or the part would lose and gain the strut for ever.
+    /// Turns the values of the design into what the finished part is taken to have, by [`State::finished`](super::State::finished), which this
+    /// brings up to date.
     pub(super) fn follow_finished(
         &mut self,
         cx: &Context<'_>,
-        design: &Largest,
-    ) -> Result<(f64, Option<f64>), JobError> {
-        let before = self.state.finished;
-        let level = shown_from(&self.physical);
-        // Struts too thin to be part of it: more material until it carries the load
-        let Some(finished) = self.carry_if_solved(cx, level, 0)? else {
-            return Ok((RISES * before, None));
+        number: usize,
+        beta: f64,
+        found: &mut [(Largest, Vec<f64>)],
+    ) -> Result<Followed, JobError> {
+        let Some(mut lightest) = self.lightest.take() else {
+            return Ok(Followed::default());
         };
-        let Some(lightest) = &self.lightest else {
-            return Ok((before, None));
-        };
-        let (has, least) = match &lightest.counted {
-            None => {
-                let shares = self.on.volume_shares();
-                (
-                    lightest.farthest(shares, &finished.density, level, &finished.displacement),
-                    0.0,
-                )
+        let followed = self.follow(cx, &mut lightest, [number, self.parameters.max_iterations], beta, found);
+        self.lightest = Some(lightest);
+        followed
+    }
+
+    fn follow(
+        &mut self,
+        cx: &Context<'_>,
+        lightest: &mut Lightest,
+        [number, last]: [usize; 2],
+        beta: f64,
+        found: &mut [(Largest, Vec<f64>)],
+    ) -> Result<Followed, JobError> {
+        let (formed, stressed) = (beta >= FORMED, lightest.counted.is_some());
+        let is_due = number.is_multiple_of(LOOKS) || beta != self.state.beta || self.state.finished.is_empty();
+        let looks = formed && (is_due || !stressed);
+        // The last iteration says what the part has, but a run that goes on does as if it had not been the last one.
+        let is_measured = !formed || looks || number >= last;
+        let mut factors = self.state.finished.clone();
+        factors.resize(found.len(), 1.0);
+        let (mut has, mut carries, mut apart) = (vec![], true, false);
+        for (n, ((largest, _), factor)) in found.iter_mut().zip(&mut factors).enumerate() {
+            apart |= largest.steady * factor.abs() > APART * lightest.limit.most();
+            if !formed {
+                has.push(largest.value);
+                continue;
             }
-            Some(counted) => (
-                counted.highest(cx, &*self.on, &lightest.loaded, &finished, level)?,
-                LEAST,
-            ),
-        };
-        if design.value == 0.0 {
-            return Ok((before, Some(has)));
+            let of_part = match is_measured {
+                true => self.of_finished(cx, lightest, n)?,
+                false => None,
+            };
+            if looks {
+                *factor = next_factor(*factor, *largest, of_part, stressed);
+            }
+            largest.value = largest.steady * factor.abs();
+            carries &= if is_measured { of_part.is_some() } else { *factor > 0.0 };
+            has.push(of_part.unwrap_or(largest.value));
         }
-        let now = (has / design.value).max(least).min(APART) * (design.value / design.steady);
-        let falls = before * crate::math::pow(now / before, FALLS);
-        Ok((if now > before { now } else { falls }, Some(has)))
+        self.state.finished = factors;
+        Ok(Followed {
+            highest: carries.then(|| largest(has)),
+            is_measured,
+            apart,
+        })
+    }
+
+    /// How far the finished part moves under the load `number`, or its highest stress; `None` where it does not carry that.
+    fn of_finished(&mut self, cx: &Context<'_>, lightest: &Lightest, number: usize) -> Result<Option<f64>, JobError> {
+        if let Some(counted) = &lightest.counted {
+            return self.highest_stress(cx, counted, &lightest.loaded, number);
+        }
+        let level = shown_from(&self.physical);
+        let finished = self.carry_if_solved(cx, level, number)?;
+        let shares = self.on.volume_shares();
+        Ok(finished.map(|part| lightest.farthest(shares, &part.density, level, &part.displacement)))
+    }
+}
+
+/// The next [`State::finished`](super::State::finished), where the finished part `has` this.
+fn next_factor(before: f64, design: Largest, has: Option<f64>, stressed: bool) -> f64 {
+    let Some(has) = has else {
+        // Its struts are too thin to be part of it.
+        return if stressed { -before.abs() } else { RISES * before };
+    };
+    if design.value == 0.0 {
+        return before.abs();
+    }
+    if stressed {
+        return (has / design.steady).max(LEAST);
+    }
+    // A thin strut may be there in one iteration and be cut in the next. So the factor rises at once but falls slowly, or the part would lose
+    // and gain the strut for ever.
+    let now = (has / design.value).min(APART);
+    if now > before {
+        now
+    } else {
+        before * crate::math::pow(now / before, FALLS)
     }
 }
 
@@ -382,7 +467,7 @@ mod tests {
         let direction: Vec<f64> = (0..96).map(|i| (i * 7919 % 101) as f64 / 101.0).collect();
         let at = |job: &mut Optimization, step: f64| {
             job.state.design = start.iter().zip(&direction).map(|(x, d)| x + step * d).collect();
-            let (found, change) = job.analyze(&cx, 4.0, Asked::Mean).unwrap().largest.unwrap();
+            let (found, change) = job.analyze(&cx, 4.0, Asked::Mean).unwrap().largest.remove(0);
             if job.parameters.max_stress.is_some() {
                 assert!(found.steady < found.value);
                 return (found.steady.ln(), change);
@@ -403,5 +488,14 @@ mod tests {
             let close = job.parameters.max_stress.map_or(1e-5, |_| 2e-5);
             assert!((slope / difference - 1.0).abs() < close, "{slope} {difference}");
         }
+    }
+
+    #[test]
+    fn a_part_that_carries_again_counts_as_such_even_without_a_stress_in_the_design() {
+        let none = Largest {
+            value: 0.0,
+            steady: 0.0,
+        };
+        assert_eq!(next_factor(-0.8, none, Some(0.0), true), 0.8);
     }
 }

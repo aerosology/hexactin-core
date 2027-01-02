@@ -175,22 +175,26 @@ Without `cases` all forces act at the same time. With it they act in groups, one
 | Entry | Meaning |
 |---|---|
 | `forces` | The numbers of the forces of this load case in `conditions`, counted from 0. A force can be in several load cases and has to be in one. |
-| `weight` | Above 0. The optimization minimizes the weighted mean of the compliances; only the ratios of the weights matter. |
+| `weight` | Above 0. The optimization minimizes the weighted mean of the compliances; only the ratios of the weights matter. Without effect with `maxStress`. |
 
 With `"worst": true` beside `cases` the optimization minimizes the highest compliance instead, each multiplied by its weight. The mean can hide a load
 case in which the part is much less stiff than in the others. The program prints the compliance of the worst load case without its weight. With
 different weights this value jumps when another load case becomes the worst; that does not mean that the optimization diverges.
 
+With the parameter `maxStress` the part becomes as light as possible and keeps the limit in every load case. The program prints the highest stress of
+all of them.
+
 Supports and zones belong to every load case, and so does a body force unless one of the load cases names it: then it acts only in those that do.
 Twice the force already counts four times as much at equal weight, because the compliance is proportional to its square. Load cases are not available
-for mechanisms, forces of uncertain direction, `maxDisplacement` and `maxStress`.
+for mechanisms, forces of uncertain direction and `maxDisplacement`.
 
 **Symmetry.** A mirror plane has to keep or to reverse each load case as a whole; a pull across the plane, for example, is reversed by it. The load
 cases need not behave alike. Only the symmetric share of the part is computed.
 
 **Results.** `--evaluate` and `--recalculate` write one file for each load case, `values-1.vtu`, `values-2.vtu` and so on for `values.vtu`.
 
-The method is described in [Load cases](architecture/load-cases.md). These entries require version 1.7.0.
+The method is described in [Load cases](architecture/load-cases.md). These entries require version 1.7.0, together with
+`maxStress` version 1.11.0.
 
 ### Parameters
 
@@ -205,7 +209,7 @@ The methods behind these parameters are described in [Optimization](architecture
 | `moveLimit` | Largest change of a density per iteration |
 | `betaInterval`, `betaMax` | The projection parameter $`\beta`$ starts at 1 and doubles after this number of iterations, up to the maximum. |
 | `maxIterations` | Maximum number of iterations |
-| `tolerance` | The run ends when no density changes by more than this value. |
+| `tolerance` | The run ends when no density changes by more than this value; with a limit on displacement or stress [not in every iteration](architecture/optimization.md#update-of-the-design). |
 
 All of these are required. Further parameters apply to certain problems:
 
@@ -349,7 +353,7 @@ The method is described in [Body-fitted meshes](architecture/cells.md#body-fitte
 The following functions are only available in the module for the browser:
 
 - Reading and writing of STEP files
-- A limited stress with load cases, a natural frequency as the goal, natural frequencies and buckling of a finished part
+- A natural frequency as the goal, natural frequencies and buckling of a finished part
 - Rotation of a part in steps of 90° when it is opened
 - Trimming of the STL file exactly at the original surface of the part. The STL file from the command line can extend beyond the part by up to one
   cell where material lies at its boundary. A recalculation uses the trimmed shape.

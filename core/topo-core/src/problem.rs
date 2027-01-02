@@ -556,7 +556,9 @@ pub struct Parameters {
     pub beta_max: f64,
     /// Counted from the very first iteration, also after a resume.
     pub max_iterations: usize,
-    /// Converged when no cell density changes by more than this.
+    /// Converged when no cell density changes by more than this, with a limited stress by more than this share of what one may change by, as far
+    /// as that is below the move limit. With a limited displacement or stress not before β has reached 8 or its maximum, and only after a look at
+    /// the finished part, which has to carry the loads.
     pub tolerance: f64,
     /// Needed for a mechanism, and only there: the most compliance, load times displacement. Without a limit the part
     /// would only give way.

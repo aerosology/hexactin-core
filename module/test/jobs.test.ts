@@ -470,6 +470,26 @@ describe('a part for an optimizer outside', () => {
 });
 
 describe('a part in a grid', () => {
+  it('goes on with what the stress of the finished part is under each load case', async () => {
+    await start({ shared: false });
+    const from = part(3);
+    const spec = { ...from, cases: [{ weight: 1, forces: [1] }, { weight: 1, forces: [1] }], parameters: { ...from.parameters, maxStress: 0.5 } };
+    const { state } = resultOf('optimize', await run(1, spec));
+    expect(state.finished).toEqual([0.8, 0.8]);
+    const longer = { ...spec, parameters: { ...spec.parameters, maxIterations: 5 }, from: { ...state, finished: [0.7, 2] } };
+    expect(resultOf('optimize', await run(2, longer))).toMatchObject({ state: { iterations: 5, finished: [0.7, 2] } });
+    // Without a limit there is nothing to go on with.
+    const mean = { ...from, cases: spec.cases };
+    const { state: ofMean } = resultOf('optimize', await run(3, mean));
+    expect(ofMean.finished).toBe(1);
+    expect(resultOf('optimize', await run(4, { ...mean, parameters: { ...mean.parameters, maxIterations: 5 }, from: ofMean }))).toMatchObject({ state: { iterations: 5, finished: 1 } });
+    // Nor for a limit after that.
+    const { state: ofOne } = resultOf('optimize', await run(5, from));
+    expect(ofOne.finished).toBe(1);
+    const limited = { ...from, parameters: { ...from.parameters, maxIterations: 5, maxStress: 0.5 }, from: ofOne };
+    expect(resultOf('optimize', await run(6, limited))).toMatchObject({ state: { iterations: 5, finished: 0.8 } });
+  });
+
   it('takes load cases with their weights and refuses them without', async () => {
     await start({ shared: false });
     const cases = [{ weight: 2, forces: [1] }, { weight: 1, forces: [1] }];

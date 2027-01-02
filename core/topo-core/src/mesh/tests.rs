@@ -899,7 +899,7 @@ fn a_bar_on_springs_moves_as_in_the_book() {
                     beta: 1.0,
                     contact: vec![],
                     asymptotes: vec![],
-                    finished: 1.0,
+                    finished: vec![],
                 };
                 let parameters = Parameters {
                     volume_fraction: 1.0,
@@ -1218,7 +1218,7 @@ fn a_saved_design_must_fit_the_mesh() {
             beta: 1.0,
             contact: vec![],
             asymptotes: vec![],
-            finished: 1.0,
+            finished: vec![],
         };
         Optimization::on_mesh(&mesh, problem.clone(), PARAMETERS, Some(from)).is_err()
     };

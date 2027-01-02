@@ -19,7 +19,7 @@ that explain them.
 
 ## Jobs of many parts
 
-A limited stress in each of several load cases, natural frequencies and buckling are single jobs for the page but consist of many jobs of the
+A natural frequency as the goal, and the natural frequencies and buckling of a finished part are single jobs for the page but consist of many jobs of the
 engine. `conductor.ts` stands between the page and the relay and tells both kinds apart by their numbers: the page counts from 1, the parts from
 2³¹ on. Three rules follow:
 
