@@ -3,37 +3,39 @@
 These notes supplement [Natural frequencies and buckling](../architecture/eigenvalues.md), which describes the problem, the method and its
 validation. They contain what has to be known in order to change the code. Symbols are those of that page.
 
-`module/src/vibration/` also contains what both functions share: the search (`search.ts`), the exchange with the solver (`displace.ts`) and the
-computation in halves (`half.ts`, `side-by-side.ts`). For the [frequency as the goal](../architecture/frequency-goal.md) the same search exists in Rust
-(`core/topo-core/src/eigen.rs`); it is meant to replace `search.ts` as soon as it covers buckling.
-It needs no search of its own for each half: one goes through all ways in which the part beyond the planes may move.
+The search in `core/topo-core/src/eigen.rs` knows neither grid nor part. It asks a `Part` for the displacements under given forces and for the
+forces of given displacements. There are two such parts: a finished one (`core/topo-core/src/finished.rs`) and the design of an
+[optimization](../architecture/frequency-goal.md) (`core/topo-core/src/opt/vibration.rs`). `core/topo-geom/src/finished.rs` places a finished part with
+its conditions in the grid and finds its planes of symmetry.
 
 ## Accuracy of approximate solutions
 
-The architecture page explains why the solver may stop each solution early. Three details are essential:
+The architecture page explains why a single iteration of the solver per force is enough. Four details are essential:
 
-- **One exact solution is necessary.** Only an exact solution shows whether the supports hold the part. For natural frequencies this is the first
-  of the initial force vectors, for buckling the displacement under the load.
 - **Nodes without mass take part.** Unbalanced forces also remain at the corners of cells that contain material but contribute no mass there. If
   these nodes are left out, the search does not converge.
-- **Soft springs.** On very soft supports, rounding errors in the residual forces displace the part further than the actual residual. The search
-  therefore removes the components of these forces that act along the vectors it already has. In exact arithmetic they would be zero.
+- **Double precision.** All vectors of the search have 64 bits per value. A displacement without its components along all others is small, and in
+  single precision its forces no longer belong to it. On slender struts this changed values by up to 20 %.
+- **Soft springs and mechanisms.** A part that can move freely has no accurate shape, so the search would go on until its limit of 300 rounds. If no shape
+  is accurate after 30 rounds, one force is therefore solved exactly. Only that shows whether the supports hold the part: on very soft springs a
+  correct search can also take longer.
+- **Loose pieces.** Nodes of a piece that is left out also get density 0. Otherwise a piece one empty node away from the part would stiffen it through
+  the cell between them, but have no mass.
 
-In all parts examined, the values agree within 0.03 % with those from exact solutions. Frequencies that are very close together are less certain:
-in numerical tests with 8 to 15 frequencies within 1 to 5 % of each other, single values deviated by up to 0.5 %, but never the lowest one.
+## Kinds of shapes
 
-## Computation in halves
-
-- **Both kinds of shapes are necessary.** For an angle bracket of 80 × 50 × 60 mm, the example part of the core up to version 0.19.1, the symmetric shapes alone would have given 2.2 times the correct lowest frequency and
-  4 times the correct buckling factor.
-- **Early termination.** The search on one half ends as soon as one of its exact eigenvalues $`\mu`$, counted from the largest, is smaller than as
-  many values of all halves as are wanted. For buckling the repeated search must be completed as well. An estimate instead of an exact value is
-  not sufficient; this has caused a shape to be missed.
-- **Second core.** It uses half as many threads as the first one and never the graphics card. Computing the halves one after the other with all
-  threads is slower. If the second core cannot start, crashes or runs out of memory, the first one takes over its halves. With a single thread
-  there is no second core.
-- **Buckling.** Strain and thickness are determined on the whole part. On a half, a strut that lies on the plane of symmetry would appear only
-  half as thick.
+- **Every kind is necessary.** For an angle bracket of 80 × 50 × 60 mm, the example part of the core up to version 0.19.1, the symmetric shapes alone
+  would have given 2.2 times the correct lowest frequency and 4 times the correct buckling factor.
+- **End of the search.** At first the largest value of a kind can look far too small. An estimate is therefore not sufficient to close a kind, only its
+  residual is. With a margin of four residuals instead of six, 2 of 6000 random rows of masses missed a shape. With one shape per kind instead of two,
+  5 of 6000 rows with a few heavy masses ended with a value that was 1 % too small.
+- **Changes of the order.** A new shape can appear in front of accurate ones. A shape whose value has grown by more than $`10^{-4}`$ of itself, or of
+  the smallest value that is wanted if that is larger, is therefore looked at again, and with it its kind. In an optimization this growth is weighted
+  like the accuracy. Otherwise shapes that contribute nothing to the power mean caused all others to be solved for again, and a half took more than
+  twice as many forces as the whole part.
+- **Forces sorted by kind.** On a grid a change of the kind requires a new setup of the multigrid levels.
+- **Buckling.** Strain and thickness are determined as on the whole part. On a half, a strut that lies on the plane of symmetry would otherwise
+  appear only half as thick.
 
 ## Buckling
 
@@ -41,8 +43,14 @@ in numerical tests with 8 to 15 frequencies within 1 to 5 % of each other, singl
 affects which strut buckles first. In a cell crossed by the surface, only the share common to all eight octants of the cell is applied. With the
 full correction, the thin layer of material in such a cell would buckle by itself.
 
-**End of the search.** Every search, also that for natural frequencies, gives up after 40 rounds. For natural frequencies this is an error. For
-buckling, the result contains the factors found so far, and `atMost` the last estimate as an upper limit of the next one.
+**End of the search.** Every search gives up after 300 rounds. For natural frequencies this is an error, in an optimization the values are taken as they
+are. For buckling, the result contains the factors found so far, and `atMost` the last estimate as an upper limit of the next one.
+
+**Reliability.** Of 2500 random blocks with holes that were pulled, bent or compressed, each gave the same factors as a whole and by its share. At
+least one factor was found in 1423 of them. The search is a numerical method without a proof, though: of 1700 random rows of 20 masses with both signs,
+10 ended without a factor that exists. In 8 of these, nine of ten masses had the sign that does not buckle.
+
+**Several loads.** Only the chosen load acts. The conditions of the others stay in place with a force of 0, so that every condition keeps its number.
 
 **Loads beside the part.** Where a load acts on a gap in the finished part, the gap is filled, as in the evaluation of the stress.
 
@@ -57,18 +65,19 @@ separately with these cell sizes differ by more than that.
 
 ## Display of the shapes
 
-A surface on which a page shows a shape can lie several cells outside the part, for example after smoothing. `around.ts` therefore continues the displacement of the outermost nodes of the part to the boundary of the grid. Otherwise some
-triangles of such a surface would not move.
+A surface on which a page shows a shape can lie several cells outside the part, for example after smoothing. `core/topo-geom/src/finished/around.rs`
+therefore continues the displacement of the outermost nodes of the part to the boundary of the grid. Otherwise some triangles of such a surface would
+not move.
 
 ## Computing times
 
-Measured in Chromium in a cloud environment with 4 processors, for the same angle bracket. "Whole part" means that the symmetry was not used.
+Measured in Chromium in a cloud environment with 4 processors, for the example bracket with cells of 1.25 mm and 15 % of the material, symmetric with
+respect to one plane. The memory is what the browser process needs beyond the 150 MB of the test page. Up to version 1.18.0 the search was written in
+TypeScript, a second core computed the other kind of shapes, and a part with bolts was computed as a whole.
 
-| Case | In halves | Whole part | Whole part, exact solutions |
-|---|--:|--:|--:|
-| Natural frequencies, cells of 1.25 mm | 3.5 s | 7 s | 23 s |
-| Buckling, cells of 2.5 mm | 1.1 s | 1.3 s | 6 s |
-| Buckling, cells of 1.25 mm | 15 s | 23 s | 3 min |
-
-For a 3D beam under compression and bending with one plane of symmetry, halves reduce the time from 54 s to 38 s with 332,000 cells. With 41,000
-cells they take 8 s instead of 7 s, because both cores compete for the memory.
+| Case | Up to 1.18.0 | Now |
+|---|--:|--:|
+| Natural frequencies | 9.2 s, 320 MB | 0.8 s, 60 MB |
+| Buckling | 10.9 s, 340 MB | 1.5 s, 60 MB |
+| Natural frequencies, held by bolts | 12.8 s, 270 MB | 1.9 s, 120 MB |
+| Buckling, held by bolts | 46.5 s, 300 MB | 3.9 s, 110 MB |

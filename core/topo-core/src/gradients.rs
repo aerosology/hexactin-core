@@ -56,7 +56,8 @@ impl<const N: usize> Gradients<N> {
 
     /// Improves `x`, once `b` is set, and for a [rough](Preconditioner) preconditioner `r` as well. `multiply(p, q)` sets
     /// q = K p, and `precondition(r, z)` makes z an approximate solution for r. Ends once the residual is `tolerance` times as
-    /// large as for x = 0. Returns the number of iterations; more than `limit` are an error.
+    /// large as for x = 0. Returns the number of iterations; more than `limit` are an error. With a `tolerance` of 1, `x` is what the
+    /// preconditioner makes of `b`, and `r` is not needed.
     pub fn solve(
         &mut self,
         cx: &Context<'_>,
@@ -70,6 +71,13 @@ impl<const N: usize> Gradients<N> {
         let dot = |a: &[Vec<f64>; N], b: &[Vec<f64>; N]| dots(pool, slices(a), slices(b));
         let Self { b, x, r, z, p, q } = self;
         precondition(b, z);
+        if tolerance >= 1.0 {
+            if kind == Preconditioner::Estimated && dot(b, z) < 0.0 {
+                return Err(JobError::NotConverged { iterations: 0 });
+            }
+            std::mem::swap(x, z);
+            return Ok(1);
+        }
         let goal = tolerance * dot(z, z).sqrt();
         if goal == 0.0 {
             x.iter_mut().for_each(|x| x.fill(0.0));

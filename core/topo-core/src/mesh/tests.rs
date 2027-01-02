@@ -608,6 +608,29 @@ fn the_derivative_of_the_energy_is_its_slope() {
     }
 }
 
+#[test]
+fn what_moves_the_part_is_known_from_its_movement() {
+    for (cut, unit) in [(Cut::Mixed, 1.0), (Cut::Mixed, 1e3), (Cut::Hexahedra, 1.0)] {
+        let mut mesh = cut_box([8, 2, 2], [0.5 * unit; 3], cut);
+        warp(&mut mesh, 0.1 * unit);
+        let mut problem = problem(&mesh);
+        clamp(&mut problem, &mesh);
+        problem.face_springs = (0..mesh.kinds.len()).step_by(3).map(corner_spring).collect();
+        let mut on = Free::new(&mesh, &problem, &PARAMETERS, &[]).unwrap();
+        with_threads(4, |cx| {
+            on.set_density(cx, &noise(mesh.points.len(), 1)).unwrap();
+            let load = noise(problem.fixed.len(), 3);
+            let [mut u, mut left, mut force] = [(); 3].map(|()| vec![0.0; load.len()]);
+            on.solve_roughly(cx, 1.0, &load, &mut u, &mut left).unwrap();
+            on.multiply(cx, &u, &mut force);
+            for (i, force) in force.iter().enumerate().filter(|(i, _)| !problem.fixed[*i]) {
+                let known = load[i] - left[i];
+                assert!((force - known).abs() < 1e-9, "{cut:?} {unit} {i} {force} {known}");
+            }
+        });
+    }
+}
+
 /// For a part clamped at x = 0 under its own weight: the iterations, and the error of the compliance as the share of
 /// the work that the forces left over do.
 fn bent(mesh: &Mesh, parameters: &Parameters, density: impl Fn([f64; 3]) -> f64) -> (usize, f64) {
@@ -665,7 +688,17 @@ fn what_only_its_plane_holds_is_loose() {
             .iter()
             .flat_map(|x| [0.0, f64::from(x[0] == at), 0.0])
             .collect();
-        let volumes = on.solid_volumes(&physical, 0.5, &load).unwrap().of_nodes;
+        let Volumes {
+            of_nodes: volumes,
+            idle,
+            ..
+        } = on.solid_volumes(&physical, 0.5, &load).unwrap();
+        let left_out: Vec<bool> = volumes
+            .iter()
+            .zip(&physical)
+            .map(|(v, rho)| *v == 0.0 && *rho > 0.5)
+            .collect();
+        assert_eq!(idle, left_out);
         let of = |right: bool| {
             mesh.points
                 .iter()

@@ -16,7 +16,7 @@ still right is for whoever changes the file and for the review.
 | the goals of a frequency | `core/topo-core/src/opt/vibration.rs`, `Problem::swinging` in `core/topo-core/src/problem.rs`; the search `core/topo-core/src/eigen.rs`; what swings `core/topo-geom/src/place/masses.rs`; `interface/cases.ts` |
 | struts of a result | `core/topo-geom/src/struts/design.rs` and the files beside it; their way in: `interface/struts.ts`, `module/src/struts.ts`, `core/topo-wasm/src/struts.rs`, `core/topo-cli/src/struts.rs` |
 | the surface moved to its limits | `core/topo-geom/src/shift/search.rs` and the files beside it; its way in: `interface/adjust.ts`, `module/src/adjust.ts`, `core/topo-wasm/src/adjust.rs`, `core/topo-cli/src/adjust.rs` |
-| natural frequencies, buckling | `module/src/vibration/frequencies.ts`, `module/src/buckling/factors.ts`; the search of both: `module/src/vibration/search.ts` |
+| natural frequencies, buckling | `core/topo-geom/src/finished.rs`, `core/topo-core/src/finished/vibrations.rs`, `core/topo-core/src/finished/buckling.rs`; the search of both: `core/topo-core/src/eigen.rs`; their way in: `interface/cases.ts`, `module/src/finished.ts`, `core/topo-wasm/src/finished.rs` |
 | the solver for grids of cubes | `core/topo-core/src/grid.rs`; its preconditioner `core/topo-core/src/grid/multigrid.rs` |
 | the solver for free meshes | `core/topo-core/src/mesh.rs`; its preconditioner `core/topo-core/src/mesh/multigrid.rs` |
 | the solver for a single layer | `core/topo-core/src/fronts.rs`, `core/topo-core/src/grid/plane.rs`, `core/topo-core/src/mesh/sheet.rs` |
@@ -51,15 +51,13 @@ The core for the browser.
 |---|---|
 | `worker.ts` | What a page loads. |
 | `serve.ts` | `serve` answers the page in that worker. |
-| `conductor.ts` | `createConductor` behind it: takes the jobs that ask the core many times (`find-frequencies`, `find-buckling`) and passes on all others. |
-| `conducted.ts` | `createConducted`: checks these jobs and starts them. Loaded with the first one. |
 | `relay.ts` | `createRelay` between it and the core: always answers, passes on messages, writes the cancel word; `connectRelay`, `coreWorker`. |
-| `start-core.ts` | `startCore`: a second core, for the other half of a symmetric part. |
 | `core-worker.ts` | The worker that computes: loads the core and serves the engine. |
 | `host.ts` | `serveEngine` connects the engine to its worker. |
 | `engine.ts` | `createEngine`: one job at a time, in steps. |
 | `jobs.ts` | `createJobs`: one case per kind of job, from message to WebAssembly and back. |
 | `run-state.ts` | What a run reports and goes on from: `lastIteration`, `stateOf`, `goOn`. |
+| `finished.ts` | `createFindFrequencies`, `createFindBuckling`: the jobs that examine a finished part. |
 | `opened-part.ts` | For `jobs.ts` the faces, holes, mesh and report of an opened part, as the messages have them. |
 | `problem.ts` | The conditions, loads and the grid or mesh of a job for the core: `onGrid`, `onMesh`, `onPart`, `actTogether`. |
 | `core-load.ts` | `loadThreaded`, `loadSingle`, `defaultThreads`. |
@@ -92,36 +90,6 @@ The core for the browser.
 |---|---|
 | `from-earlier.ts` | `fromEarlier`: goes on with runs that an earlier version has saved: for the mean or the worst of load cases up to 1.6.1, with a limited stress up to 1.10.0, for the goals of a frequency up to 1.13.0. |
 
-## `module/src/vibration`
-
-| File | Task |
-|---|---|
-| `frequencies.ts` | `findFrequencies` asks the core and the worker in turn. |
-| `masses.ts` | `Masses` of the material and of a `Component`, which moves with its faces without stiffening them. |
-| `modes.ts` | `Vibrations`: the search with masses, and the share of them that swings along. |
-| `modes.worker.ts` | Runs it in a worker. |
-| `on-grid.ts` | `OnGrid`: the search for the nodes of a grid that are at the part. |
-| `search.ts` | `Search`: the largest values and their movements, after Davidson. Also for buckling, as the rest below. |
-| `components.ts` | Masses that the part carries: `placeComponents` asks the engine for the nodes of their faces. |
-| `displace.ts` | `displace`: what forces do to the part, exactly or roughly. |
-| `nodes.ts` | `PartNodes`: from the nodes of a grid to those at the part and back; `farthestBy1`. |
-| `eigen.ts` | `eigen`: values and vectors of a small symmetric matrix. |
-| `half.ts` | `Half`: from a grid to half of it and back; `halvesOf` a part that is the same on both sides. |
-| `side-by-side.ts` | `sideBySide` searches the halves on two cores; `largestOf` all of them. |
-| `smooth.ts` | `smoothMovements` to begin a search with. |
-| `around.ts` | `aroundPart`: values for the nodes around the part. |
-| `ask.ts` | `ask` a worker and wait for its answer. |
-
-## `module/src/buckling`
-
-| File | Task |
-|---|---|
-| `factors.ts` | `findBuckling` asks the core and the worker in turn. |
-| `forces.ts` | `StressForces`: what the stress does to a part that bends, cell by cell. |
-| `loaded.ts` | `withLoaded` makes the part solid where a load acts beside it. |
-| `on-grid.ts` | `OnGrid`: the search for the nodes of a grid that are at the part. |
-| `buckling.worker.ts` | Runs it in a worker. |
-
 ## `module/config`
 
 | File | Task |
@@ -138,8 +106,6 @@ The computations.
 | `lib.rs` | The modules. |
 | `bodies.rs` | `Bodies`: what hangs together; `around`: which nodes are at the bodies that something acts on. |
 | `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
-| `eigen.rs` | `Search`: the smallest or largest eigenvalues of a large problem; `eigen` of a small matrix. |
-| `masses.rs` | `Masses`: lumped masses and those of carried components. |
 | `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
 | `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
 | `opt/analysis.rs` | `analyze`: densities, displacement, compliance and volume of the current design, with derivatives; `Analysis`. |
@@ -167,6 +133,8 @@ The computations.
 | `grid/filter.rs` | `Filter` of the density. |
 | `grid/plane.rs` | `Sheet`: a single layer of cells, solved directly; `Plane`, the solver under it. |
 | `grid/solid.rs` | `volumes`: what of a grid is solid above a level; `around_bodies`. |
+| `grid/stress_forces.rs` | `StressForces`: what the stress in a finished part does to it while it bends, and how much the cells are too stiff for that. |
+| `grid/stress_forces/tests.rs` | Tests of these forces. |
 | `grid/layout.rs` | `Layout`: how values lie in memory, and which blocks of the grid have a place there. |
 | `grid/card.rs` | `Accelerated`: hands the whole box to a graphics card, also where the processor has only some blocks of it. |
 | `grid/tests.rs` | Tests of the grid. |
@@ -187,7 +155,14 @@ The computations.
 | `banded.rs` | `Banded`: the direct solver for the coarsest level. |
 | `accelerator.rs` | `Accelerator`: what a graphics card takes over. |
 | `eigen.rs` | `Search`: the largest values of a part and their movements, after Davidson, over all kinds of movements of a symmetric share; `eigen` of a small symmetric matrix; `smooth_of_all_kinds`: movements to begin with. |
-| `masses.rs` | `Masses` of the material and of a `Component`, which moves with its faces without stiffening them. |
+| `eigen/vectors.rs` | Sums and products of many long vectors at once: `products`, `combine`, `replace`. |
+| `eigen/tests.rs` | Tests of the search, with rows of masses in place of a part. |
+| `finished.rs` | `Moving`: a finished part in a grid as the search sees it; `with_material`: its cells and nodes. |
+| `finished/vibrations.rs` | `Vibrations`: its slowest vibrations, and the share of the masses that swings along. |
+| `finished/buckling.rs` | `Buckling`: how many times the load it carries before it buckles, and where it gives way. |
+| `at_part.rs` | `AtPart`: of the nodes of a grid or mesh those at the part, for vectors that need no others. |
+| `masses.rs` | `Masses` of the material and of a `Component`, which moves with its faces without stiffening them; `Bearers`: the nodes of these faces, also those beyond the planes of a share. |
+| `masses/tests.rs` | Tests of the masses. |
 | `faces.rs` | Springs over faces and contacts. |
 | `stress.rs` | `Fit`: von Mises stress at the nodes. |
 | `symmetry.rs` | `Symmetry`, `Turn`: symmetric designs, and computing half of a grid, each load with its own mirroring. |
@@ -207,6 +182,9 @@ Parts, their files and conditions.
 | `run.rs` | `Run`: a part with its conditions, from the grid to the densities; `PartInGrid`, `OnMesh`. |
 | `run/near.rs` | `Around`: small cubes near the material only; how one optimization takes over from another. |
 | `run/refined.rs` | From large cubes to small ones, for mesh continuation. |
+| `finished.rs` | `FinishedPart`: a part with its density, of which a symmetric share is enough; `Find`: the search for its vibrations or its buckling. |
+| `finished/around.rs` | `Around`: goes on with a movement from the nodes of the part to the end of the grid. |
+| `finished/around/tests.rs` | Tests of it. |
 | `recalculate.rs` | `Recalculation`: analyzes a result again, on two meshes along its surface. |
 | `recalculate/bolted.rs` | `Bolted`: finds the holes of a bolt on the mesh of a result. |
 | `recalculate/finished.rs` | What a finished part needs in addition: `first_size` of its cells, and `near_sharp`, which places are at a sharp inner edge. |
@@ -326,6 +304,7 @@ What the module calls.
 | `part.rs` | `PartProblem`: a part with its conditions, call by call; `GridPlan`, `IsoSurface`. |
 | `optimize.rs` | `OptimizationJob`, `OptimizationParameters`, `GridProblem`; what a run returns. |
 | `recalculate.rs` | `RecalculationJob`. |
+| `finished.rs` | `FindFrequenciesJob`, `FindBucklingJob`. |
 | `struts.rs` | `ReadStruts`, `StrutLayout`, `DesignJob`, `StrutFaces`. |
 | `adjust.rs` | `SurfaceAdjustment`. |
 | `smooth.rs` | `SmoothFaces`. |

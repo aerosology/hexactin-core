@@ -616,7 +616,10 @@ export interface DisplaceSpec {
 
 export interface DisplaceResult {
   readonly kind: 'displace';
-  /** For each list x, y, z of each node; `not-carried`: the supports do not hold the part against it. */
+  /**
+   * For each list x, y, z of each node; `not-carried`: the supports do not hold the part against it, or after `place-density` it acts on a body
+   * that is left out there. Up to version 1.18.0 such a body still moved, and stiffened the part where a cell touches both.
+   */
   readonly displacements: readonly (Float32Array | 'not-carried')[];
   /**
    * With a `tolerance`: the displacement is exactly that under the forces without these; null for `not-carried`. They can be larger than the

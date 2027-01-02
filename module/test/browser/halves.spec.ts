@@ -20,16 +20,14 @@ interface Case {
   readonly spring?: number;
 }
 
-/** Both from halves and from the whole: a round bar with a head, of a box of 40 x 16 x 12 mm. `half`: the first that the core got. */
+/** Both from halves and from the whole: a round bar with a head, of a box of 40 x 16 x 12 mm. */
 const both = (page: import('@playwright/test').Page, cases: readonly Case[], find: 'frequencies' | 'buckling') => page.evaluate(async ({ cases, find }) => {
-  const [halved, whole] = [topo.client(), topo.whole(topo.client())];
-  const halves = topo.halvesIn(halved);
+  const engine = topo.client();
   const seen = [];
   for (const { force, cell, beside = 0, spring } of cases) {
     const box = [40, 16, 12] as const;
-    halves.length = 0;
     const results = [];
-    for (const engine of [halved, whole]) {
+    for (const isWhole of [false, true]) {
       const { surface } = (await engine.run({ kind: 'open-file', name: 'box.stl', bytes: topo.box(box), angle: 30 })).result;
       const { grid } = (await engine.run({ kind: 'plan-grid', cellSize: cell, symmetry: ['y', 'z'] })).result;
       const face = (x: number) => Uint32Array.from([...Array(surface.triangles.length / 3).keys()].filter((t) => [0, 1, 2].every((c) => surface.points[3 * (surface.triangles[3 * t + c] ?? NaN)] === x)));
@@ -41,10 +39,12 @@ const both = (page: import('@playwright/test').Page, cases: readonly Case[], fin
         const from = Math.hypot((at[1] - box[1] / 2 - beside) / 1.3, at[2] - box[2] / 2);
         return at[0] > box[0] - 6 ? 1 : Math.min(1, Math.max(0, 0.5 + (2.7 - from) / cell));
       });
+      // Too little to change anything, but no longer the same on both sides of any plane
+      if (isWhole) density[0] = (density[0] ?? NaN) + 1e-3;
       const spec = { surface, grid, material: { young: 210_000, poisson: 0.3 }, conditions, density, level: 0.5, load: 0 };
       results.push(find === 'frequencies'
-        ? (await topo.frequencies(engine, { ...spec, kind: 'find-frequencies', massDensity: 7.85e-9, masses: [] })).map(({ frequency, moving, shape }) => ({ value: frequency, moving: [...moving], shape, strain: null, thickness: null }))
-        : (await topo.buckling(engine, { ...spec, kind: 'find-buckling' })).bucklings.map(({ factor, shape, strain, thickness }) => ({ value: factor, moving: [], shape, strain, thickness })));
+        ? (await engine.run({ ...spec, kind: 'find-frequencies', massDensity: 7.85e-9, masses: [] })).result.vibrations.map(({ frequency, moving, shape }) => ({ value: frequency, moving: [...moving], shape, strain: null, thickness: null }))
+        : (await engine.run({ ...spec, kind: 'find-buckling' })).result.bucklings.map(({ factor, shape, strain, thickness }) => ({ value: factor, moving: [], shape, strain, thickness })));
     }
     const [some = [], all = []] = results;
     /** The largest difference, in shares of the largest value; the sign of a shape that is as large on both sides is open. */
@@ -53,7 +53,7 @@ const both = (page: import('@playwright/test').Page, cases: readonly Case[], fin
       return Math.min(less, more) / most;
     };
     seen.push({
-      half: halves[0], counts: [some.length, all.length],
+      counts: [some.length, all.length],
       values: some.map(({ value }, i) => value / (all[i]?.value ?? NaN) - 1),
       moving: Math.max(0, ...some.flatMap(({ moving }, i) => moving.map((x, c) => Math.abs(x - (all[i]?.moving[c] ?? NaN))))),
       shapes: some.map(({ shape }, i) => apart(shape, all[i]?.shape ?? new Float32Array(0))),
@@ -67,9 +67,6 @@ const both = (page: import('@playwright/test').Page, cases: readonly Case[], fin
 test('halves and quarters have the frequencies of the whole, whichever way the load goes', async ({ page }) => {
   test.setTimeout(120_000);
   const [along, across, beside] = await both(page, [{ force: [-100, 0, 0], cell: 1 }, { force: [0, 0, 100], cell: 2 }, { force: [-100, 0, 0], cell: 2, beside: 1 }], 'frequencies');
-  expect(along?.half).toEqual([null, 'kept', 'kept']);
-  expect(across?.half).toEqual([null, 'kept', 'kept']);
-  expect(beside?.half).toEqual([null, null, 'kept']);
   for (const each of [along, across, beside]) {
     expect(each?.counts).toEqual([6, 6]);
     expect(Math.max(...(each?.values ?? [NaN]).map(Math.abs))).toBeLessThan(1e-3);
@@ -80,7 +77,6 @@ test('halves and quarters have the frequencies of the whole, whichever way the l
 
 test('on soft springs, on which the part moves far more than it bends, the search comes to an end', async ({ page }) => {
   for (const each of await both(page, [{ force: [-100, 0, 0], cell: 1, spring: 30_000 }, { force: [-100, 0, 0], cell: 0.8, spring: 30_000 }], 'frequencies')) {
-    expect(each.half).toEqual([null, 'kept', 'kept']);
     expect(each.counts).toEqual([6, 6]);
     expect(Math.max(...each.values.map(Math.abs))).toBeLessThan(3e-3);
   }
@@ -89,9 +85,6 @@ test('on soft springs, on which the part moves far more than it bends, the searc
 test('halves and quarters buckle as the whole does, where the load is the same on both sides', async ({ page }) => {
   test.setTimeout(120_000);
   const [along, across, beside] = await both(page, [{ force: [-1000, 0, 0], cell: 1 }, { force: [-1000, 0, 100], cell: 2 }, { force: [-1000, 0, 0], cell: 2, beside: 1 }], 'buckling');
-  expect(along?.half).toEqual([null, 'kept', 'kept']);
-  expect(across?.half).toEqual([null, 'kept', null]);
-  expect(beside?.half).toEqual([null, null, 'kept']);
   for (const each of [along, across, beside]) {
     expect(each?.counts).toEqual([3, 3]);
     expect(Math.max(...(each?.values ?? [NaN]).map(Math.abs))).toBeLessThan(5e-3);

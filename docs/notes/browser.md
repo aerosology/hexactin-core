@@ -17,18 +17,6 @@ that explain them.
   separate buffer for each row of nodes, the density filter was no faster with 4 threads than with 1. `Layout::node_rows_with` therefore provides
   one buffer for each block of rows.
 
-## Jobs of many parts
-
-The natural frequencies and buckling of a finished part are single jobs for the page but consist of many jobs of the
-engine. `conductor.ts` stands between the page and the relay and tells both kinds apart by their numbers: the page counts from 1, the parts from
-2³¹ on. Two rules follow:
-
-- **Cancellation.** A `cancel` for such a job must not reach the relay, because the variable in shared memory holds one number only, and that of the
-  current part has to be there.
-- **Kept runs.** The parts of such a job replace the optimization that the engine keeps, so `resume` afterwards needs the saved state of the run.
-
-The code is loaded with the first such job, so the other jobs do not pay for it.
-
 ## Thread pool
 
 The core has a thread pool of its own (`pool.rs`). The threads take small blocks of work one after another, so fast and slow processor cores are

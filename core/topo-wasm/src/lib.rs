@@ -4,6 +4,7 @@
 
 mod adjust;
 mod arrays;
+mod finished;
 mod geometry;
 mod graphics;
 #[cfg(target_arch = "wasm32")]

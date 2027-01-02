@@ -7,12 +7,14 @@
 #![feature(portable_simd)]
 
 pub mod accelerator;
+mod at_part;
 mod banded;
 mod bodies;
 pub mod check;
 pub mod discretization;
 pub mod eigen;
 pub mod faces;
+pub mod finished;
 mod fronts;
 mod gradients;
 pub mod grid;

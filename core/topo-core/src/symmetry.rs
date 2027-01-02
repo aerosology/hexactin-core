@@ -288,6 +288,8 @@ pub struct Symmetry {
     reversed: Vec<[bool; 3]>,
     /// See [`Symmetry::moving`].
     moving: Option<[Loads; 3]>,
+    /// As from [`Symmetry::with_all_kinds`]
+    pub(crate) has_all_kinds: bool,
 }
 
 impl Symmetry {
@@ -310,12 +312,22 @@ impl Symmetry {
             halved,
             reversed: vec![[false; 3]],
             moving: None,
+            has_all_kinds: false,
         }
     }
 
     /// The halved axes whose mirroring [reverses](Loads::Reversed) the loads: one entry for all of them or one for each
     pub fn with_reversed(self, reversed: Vec<[bool; 3]>) -> Self {
         Self { reversed, ..self }
+    }
+
+    /// The part also moves in ways that are not symmetric, and these are looked at on the share as well: a job has them as its
+    /// [kinds](crate::opt::Optimization::kinds) of movements.
+    pub fn with_all_kinds(self) -> Self {
+        Self {
+            has_all_kinds: true,
+            ..self
+        }
     }
 
     /// The computed share for itself, for forces other than the loads: beyond each halved axis their image acts, kept or
@@ -441,7 +453,7 @@ impl Symmetry {
         grid: &Grid,
         values: &'a [T],
         mirrored: impl Fn(T, usize) -> T + 'a,
-    ) -> impl Iterator<Item = T> + 'a {
+    ) -> impl ExactSizeIterator<Item = T> + 'a {
         let cells = grid.cells;
         let of = self.clone();
         (0..grid.node_count()).map(move |node| {

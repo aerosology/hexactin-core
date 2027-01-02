@@ -133,6 +133,8 @@ pub struct Volumes {
     pub of_nodes: Vec<f64>,
     /// For each cell of a grid the share of each of its eighths, numbered as its corners; empty for a free mesh
     pub in_cells: Vec<[f64; 8]>,
+    /// Which nodes belong to bodies that are left out
+    pub idle: Vec<bool>,
 }
 
 /// Of the design, at the quadrature points. At a density ρ the stress σ of solid material under the same strain counts as √ρ σ:
@@ -176,7 +178,7 @@ pub trait Discretization {
     fn set_solid(&mut self, cx: &Context<'_>, physical: &[f64], level: f64) -> Result<(), JobError>;
 
     /// What is solid as in [`Discretization::set_solid`]. Bodies that join no node with a `load`, three values per node,
-    /// with a support count as void.
+    /// with a support are left out, as if they were void.
     fn solid_volumes(&self, physical: &[f64], level: f64, load: &[f64]) -> Result<Volumes, JobError>;
 
     /// The integral of the shape function of each node over the part: how much of a force per volume it carries. 0 for what
@@ -217,8 +219,8 @@ pub trait Discretization {
     /// number of iterations.
     fn solve(&mut self, cx: &Context<'_>, tolerance: f64, f: &[f64], u: &mut [f64]) -> Result<usize, JobError>;
 
-    /// Solves K u = f for one load from u = 0, only until the residual is `tolerance` times as large as at the start. `left` is
-    /// f - K u, 0 at fixed components.
+    /// Solves K u = f for one load from u = 0, only until the residual is `tolerance` times as large as at the start, with a `tolerance` of 1 in
+    /// a single step. `left` is f - K u, 0 at fixed components.
     fn solve_roughly(
         &mut self,
         cx: &Context<'_>,
@@ -227,6 +229,9 @@ pub trait Discretization {
         u: &mut [f64],
         left: &mut [f64],
     ) -> Result<(), JobError>;
+
+    /// f = K u, 0 at fixed components, where u has to be 0 as well
+    fn multiply(&mut self, cx: &Context<'_>, u: &[f64], f: &mut [f64]);
 
     /// Returns uᵀ K v of the material and of the springs over faces, without the springs per node, and adds `weight`
     /// times its derivative with respect to the physical nodal densities, at fixed u and v, to `derivative`. For the

@@ -13,7 +13,7 @@ mod near;
 mod projection;
 mod stress;
 mod update;
-mod vibration;
+pub(crate) mod vibration;
 mod weight;
 
 use crate::accelerator::Accelerator;
@@ -232,7 +232,9 @@ pub struct Optimization {
     void: Vec<bool>,
     mechanism: Option<Movement>,
     lightest: Option<Lightest>,
-    vibration: Option<Vibration>,
+    pub(crate) vibration: Option<Vibration>,
+    /// As from [`Optimization::kinds`]
+    kinds: Vec<Mirrored>,
     /// From [`Optimization::keep_best`] on
     best: Option<Best>,
     /// As in [`Problem::spared`]
@@ -411,7 +413,8 @@ impl Optimization {
         let inside = cut.then_some(&inside[..]);
         let mut mirrored = symmetry.mirrored(!problem.turning.is_empty());
         let (loads, kinds) = (problem.load.len() / (3 * half.node_count()), all_kinds(mirrored[0]));
-        if swinging.is_some() {
+        let has_kinds = swinging.is_some() || symmetry.has_all_kinds;
+        if has_kinds {
             add_kinds(&mut mirrored, loads, kinds.iter().copied());
         }
         let mut job = Self::on_cubes(&half, inside, whole, problem, parameters, from, &mirrored)?;
@@ -420,8 +423,9 @@ impl Optimization {
                 let (own, turn) = symmetry.image_of(grid.cells, node);
                 (own, turn, grid.place_of(node as usize))
             };
-            vibration.on_share(&whole.carried, find, kinds, loads)?;
+            vibration.on_share(&whole.carried, find, kinds.clone(), loads)?;
         }
+        job.kinds = if has_kinds { kinds } else { vec![] };
         job.computed = computed;
         if let (Some(directions), Ok(by_load)) = (&mut job.directions, <&[_; 4]>::try_from(&mirrored[..])) {
             directions.on_share(by_load);
@@ -620,6 +624,7 @@ impl Optimization {
             mechanism,
             lightest,
             vibration: None,
+            kinds: vec![],
             best: None,
             spared,
             stressed: None,
@@ -682,6 +687,12 @@ impl Optimization {
 
     pub fn loads(&self) -> usize {
         self.load.len() / (3 * self.on.nodes())
+    }
+
+    /// What becomes of a movement beyond the planes of a share, if it was asked for [all](Symmetry::with_all_kinds), that of the first load first.
+    /// Their numbers follow those of the loads.
+    pub fn kinds(&self) -> &[Mirrored] {
+        &self.kinds
     }
 
     /// Three values per node; for a part from [`Optimization::place_density`] with what a
@@ -789,8 +800,7 @@ impl Optimization {
         let mut displacement = try_collect(self.displacement[own].iter().copied())?;
         self.on.solve(cx, tolerance, load, &mut displacement)?;
         let work = dot(cx.pool, load, &displacement);
-        let in_void = self.on.void_energy(cx, &displacement)?;
-        if in_void > MOST_IN_VOID * work {
+        if !self.is_held(cx, &displacement, work)? {
             return Ok(None);
         }
         Ok(Some(Carried {
@@ -816,7 +826,7 @@ impl Optimization {
     }
 
     /// Takes a finished part instead of a design: solid where `density`, one value per node, exceeds `level`. Bodies
-    /// that join no load with a support are left out of the volumes, as if they were void. Finds for each load which contacts hold.
+    /// that join no load with a support are left out, as if they were void. Finds for each load which contacts hold.
     pub fn place_density(&mut self, cx: &Context<'_>, density: Vec<f64>, level: f64) -> Result<Volumes, JobError> {
         if density.len() != self.on.nodes() || !density.iter().all(|x| x.is_finite()) || !level.is_finite() {
             return Err(JobError::BadInput(
@@ -838,6 +848,23 @@ impl Optimization {
                 .all_on(volumes)
                 .for_each(|one| mark(&mut loaded, weight::forces(one)));
         }
+        if let Some(vibration) = &self.vibration {
+            let mut carries = try_vec(false, density.len())?;
+            vibration.mark(&mut carries);
+            for (to, _) in loaded
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(carries)
+                .filter(|(_, carries)| *carries)
+            {
+                *to = [1.0; 3];
+            }
+            // Where nothing acts, all of it swings.
+            if loaded.iter().all(|f| *f == 0.0) {
+                loaded.fill(1.0);
+            }
+        }
         let volumes = self.on.solid_volumes(&density, level, &loaded)?;
         if !volumes.of_nodes.iter().any(|v| *v > 0.0) {
             return Err(JobError::BadInput(
@@ -847,8 +874,8 @@ impl Optimization {
         self.placed = None;
         self.evaluated = Evaluated::None;
         self.physical = density;
-        for (rho, share) in self.physical.iter_mut().zip(self.on.volume_shares()) {
-            *rho = if *share > 0.0 { *rho } else { 0.0 };
+        for ((rho, share), idle) in self.physical.iter_mut().zip(self.on.volume_shares()).zip(&volumes.idle) {
+            *rho = if *share > 0.0 && !idle { *rho } else { 0.0 };
         }
         let pieces = self.search.as_ref().map_or(self.state.contact.len(), |s| s.holds.len());
         if pieces > 0 {
@@ -888,13 +915,12 @@ impl Optimization {
             return Ok(Some(displacement));
         }
         let work = dot(cx.pool, force, &displacement);
-        let in_void = self.on.void_energy(cx, &displacement)?;
-        Ok((in_void <= MOST_IN_VOID * work).then_some(displacement))
+        Ok(self.is_held(cx, &displacement, work)?.then_some(displacement))
     }
 
     /// The same in a fraction of the time, for a method that improves on it: the displacement under `force` without what is
-    /// `left`. About `tolerance` of the displacement is missing; the forces left can be larger than `force`. Does not ask whether the supports hold the part: `None` only if
-    /// there is no solution.
+    /// `left`. About `tolerance` of the displacement is missing, with a `tolerance` of 1 what a single step of the solver leaves; the forces left
+    /// can be larger than `force`. Does not ask whether the supports hold the part: `None` only if there is no solution.
     pub fn displace_roughly(
         &mut self,
         cx: &Context<'_>,
@@ -902,9 +928,9 @@ impl Optimization {
         force: &[f64],
         tolerance: f64,
     ) -> Result<Option<Rough>, JobError> {
-        if !(tolerance > 0.0 && tolerance < 1.0) {
+        if !(tolerance > 0.0 && tolerance <= 1.0) {
             return Err(JobError::BadInput(format!(
-                "the tolerance has to be between 0 and 1, not {tolerance}"
+                "the tolerance has to be above 0 and at most 1, not {tolerance}"
             )));
         }
         self.stand_ready(cx, number, force)?;
@@ -918,13 +944,34 @@ impl Optimization {
         }
     }
 
+    /// Whether the supports hold the part with a movement `u` of this energy, and the void does not stand in for material that is missing
+    pub(crate) fn is_held(&self, cx: &Context<'_>, u: &[f64], energy: f64) -> Result<bool, JobError> {
+        Ok(self.on.void_energy(cx, u)? <= MOST_IN_VOID * energy)
+    }
+
+    /// Whether the supports hold the finished part under the load `number` with a movement `u` that is 0 beside it. `energy`: with the void around
+    /// it moving along as it likes, twice
+    pub(crate) fn is_carried(
+        &mut self,
+        cx: &Context<'_>,
+        number: usize,
+        u: &[f64],
+        energy: f64,
+    ) -> Result<bool, JobError> {
+        self.take_up(cx, number)?;
+        let mut force = try_vec(0.0, u.len())?;
+        self.on.multiply(cx, u, &mut force);
+        let by_part = dot(cx.pool, u, &force) - self.on.void_energy(cx, u)?;
+        Ok(energy - by_part <= MOST_IN_VOID * energy)
+    }
+
     /// Checks `force` as well.
     fn stand_ready(&mut self, cx: &Context<'_>, number: usize, force: &[f64]) -> Result<(), JobError> {
-        let loads = self.loads();
+        let numbers = self.loads() + self.kinds.len();
         if self.placed.is_none() {
             self.check_evaluated()?;
         }
-        if force.len() != 3 * self.physical.len() || !force.iter().all(|f| f.is_finite()) || number >= loads {
+        if force.len() != 3 * self.physical.len() || !force.iter().all(|f| f.is_finite()) || number >= numbers {
             return Err(JobError::BadInput(
                 "a force needs three values for each node, and one of the loads".into(),
             ));
@@ -987,9 +1034,10 @@ fn check_shares(inside: &[[f32; 8]], grid: &Grid) -> Result<(), JobError> {
     Ok(())
 }
 
-/// That of the load `n` in the list for all
+/// That of the load `n` in the list for all. The [kinds](Optimization::kinds) of movements after them have that of the first load.
 fn contact_of(contact: &[bool], loads: usize, n: usize) -> &[bool] {
     let own = contact.len() / loads;
+    let n = if n < loads { n } else { 0 };
     &contact[own * n..own * (n + 1)]
 }
 

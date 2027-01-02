@@ -2,10 +2,7 @@ import bracketUrl from '../../../fixtures/geometry/bracket.stl?url';
 import tubeUrl from '../../../fixtures/geometry/tube.stl?url';
 import meshUrl from '../../../core/topo-geom/tests/files/bracket.msh?url';
 import { EngineClient, type EngineError, type EngineOptions } from '../../../interface/client';
-import { shownFrom, type FromEngine, type HalfPart, type JobSpec } from '../../../interface/protocol';
-import type { FindBucklingSpec, FindFrequenciesSpec } from '../../../interface/cases';
-import { findBuckling } from '../../src/buckling/factors';
-import { findFrequencies } from '../../src/vibration/frequencies';
+import { shownFrom, type FromEngine, type JobSpec } from '../../../interface/protocol';
 import { bracketPart } from '../support/bracket';
 
 /** A binary STL file of a box from the origin on. */
@@ -24,20 +21,6 @@ function box(size: readonly [number, number, number]): ArrayBuffer {
     }
   }
   return file.buffer;
-}
-
-/** Lets the engine find no symmetry, so that all is computed on the whole. */
-function whole(engine: EngineClient): EngineClient {
-  const run = engine.run.bind(engine) as (spec: JobSpec, options?: object) => Promise<unknown>;
-  return Object.assign(engine, { run: (spec: JobSpec, options?: object) => (spec.kind === 'find-symmetry' ? Promise.resolve({ result: { found: [] } }) : run(spec, options)) });
-}
-
-/** The halves that the engine is given from now on. */
-function halvesIn(engine: EngineClient): (HalfPart | undefined)[] {
-  const run = engine.run.bind(engine) as (spec: JobSpec, options?: object) => Promise<unknown>;
-  const halves: (HalfPart | undefined)[] = [];
-  Object.assign(engine, { run: (spec: JobSpec, options?: object) => { if (spec.kind === 'analyze-part') halves.push(spec.half); return run(spec, options); } });
-  return halves;
 }
 
 /** By its address, as a page of another project loads it. */
@@ -70,12 +53,7 @@ const part: JobSpec<'optimize-part'> = {
 
 const tools = {
   box,
-  whole,
-  halvesIn,
   shownFrom,
-  /** On any client, unlike the jobs. */
-  frequencies: (engine: EngineClient, spec: FindFrequenciesSpec) => findFrequencies(engine, spec, new AbortController().signal, () => undefined),
-  buckling: (engine: EngineClient, spec: FindBucklingSpec) => findBuckling(engine, spec, new AbortController().signal, () => undefined),
   beam,
   part,
   bracketPart,

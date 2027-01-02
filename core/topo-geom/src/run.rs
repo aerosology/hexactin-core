@@ -24,6 +24,15 @@ use topo_core::symmetry::{Image, Loads, Symmetry, Turn};
 /// So far, in cells, the middle of a grid may be from that of the part it halves.
 const OFF_MIDDLE: f64 = 1e-3;
 
+/// Along which axes the middle of the grid is that of the part, so that one plane halves both
+pub(crate) fn is_centered(surface: &Surface, grid: &Grid) -> [bool; 3] {
+    let (low, high) = bounds(&surface.points);
+    [0, 1, 2].map(|d| {
+        let ends = 2.0 * grid.origin[d] + grid.cells[d] as f64 * grid.size[d];
+        (ends - low[d] - high[d]).abs() <= OFF_MIDDLE * grid.size[d]
+    })
+}
+
 /// What [`place`] takes, or with a mesh [`place_on_mesh`].
 pub struct PartInGrid {
     pub surface: Surface,
@@ -425,12 +434,8 @@ impl Stage {
                     return Ok(Self::PlacedOnMesh(Box::new(on_mesh), start));
                 }
                 let symmetry = if is_half {
-                    let (low, high) = bounds(&surface.points);
-                    let is_off = |d: usize| {
-                        let ends = 2.0 * grid.origin[d] + grid.cells[d] as f64 * grid.size[d];
-                        (ends - low[d] - high[d]).abs() > OFF_MIDDLE * grid.size[d]
-                    };
-                    if (0..3).any(|d| half[d].is_some() && is_off(d)) {
+                    let centered = is_centered(surface, &grid);
+                    if (0..3).any(|d| half[d].is_some() && !centered[d]) {
                         return bad("the middle of the grid is not that of the part");
                     }
                     half_alone(surface, conditions, together, half, cx)?

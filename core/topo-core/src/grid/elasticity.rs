@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// Weights of the near and the far corner at a Gauss point.
 pub const NEAR: f64 = (1.0 + GAUSS) / 2.0;
 pub const FAR: f64 = (1.0 - GAUSS) / 2.0;
-const GAUSS: f64 = 0.577_350_269_189_625_8;
+pub const GAUSS: f64 = 0.577_350_269_189_625_8;
 
 /// The entries of a symmetric 3×3 block: xx, xy, xz, yy, yz, zz.
 pub const BLOCK: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];

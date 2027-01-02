@@ -40,6 +40,22 @@ pub fn change_by<T: Send, R: Send + Clone + Default, const N: usize>(
     results
 }
 
+/// [`change`] for a number of arrays that is only known here.
+pub fn change_all<T: Send>(pool: &Pool, arrays: &mut [Vec<T>], task: impl Fn(Range<usize>, &mut [&mut [T]]) + Sync) {
+    let len = arrays.first().map_or(0, Vec::len);
+    assert!(arrays.iter().all(|a| a.len() == len));
+    let arrays: Vec<_> = arrays.iter_mut().map(|a| Parts::new(a)).collect();
+    pool.run(len.div_ceil(PIECE), 2, &|i| {
+        let piece = i * PIECE..((i + 1) * PIECE).min(len);
+        // SAFETY: the pieces do not overlap.
+        let mut parts: Vec<_> = arrays
+            .iter()
+            .map(|a| unsafe { a.part(piece.start, piece.len()) })
+            .collect();
+        task(piece, &mut parts);
+    });
+}
+
 pub fn convert<A: Copy + Sync, B: Send, const N: usize>(
     pool: &Pool,
     from: [&[A]; N],

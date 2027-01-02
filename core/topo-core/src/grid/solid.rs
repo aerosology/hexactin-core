@@ -155,11 +155,16 @@ pub fn volumes(cubes: &Cubes, physical: &[f64], level: f64, load: Option<&[f64]>
     let mut volumes = Volumes {
         of_nodes: try_vec(0.0, count)?,
         in_cells: try_vec([0.0; 8], cubes.layout.cell_count())?,
+        idle: try_vec(false, count)?,
     };
     let (eighth, weights) = (eighth(cubes), weights());
     for cell in (0..cubes.layout.cell_count()).filter(in_part) {
         let (nodes, mut solid) = of_cell(cell);
-        if !solid.next().is_some_and(|first| counts(of_body[bodies.root(first)])) {
+        let Some(first) = solid.next() else {
+            continue;
+        };
+        if !counts(of_body[bodies.root(first)]) {
+            of_cell(cell).1.for_each(|node| volumes.idle[node] = true);
             continue;
         }
         let density = nodes.map(|node| physical[node]);

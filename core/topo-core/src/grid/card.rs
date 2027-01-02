@@ -8,7 +8,7 @@ use crate::accelerator::{Accelerator, Answer, Grid, System, Weights};
 use crate::discretization::{number, place};
 use crate::gradients::Gradients;
 use crate::job::{Context, JobError, room_for, try_vec};
-use crate::vector::{change, slices, slices_mut, to_single};
+use crate::vector::{change, convert, slices, slices_mut, to_single};
 use std::borrow::Cow;
 
 /// The places of each block of nodes in both.
@@ -98,6 +98,8 @@ fn cell_at(layout: &Layout, place: usize) -> (usize, usize) {
 /// Each answer of the graphics card makes the residual this much smaller: less costs more rounds, and more is close to
 /// what single precision can do.
 const REDUCTION: f64 = 1e-4;
+/// For an answer that needs to be only about right: more steps on the card cost less than what goes on around them.
+const AT_ONCE: f64 = 0.1;
 /// Three are usual.
 const ROUNDS: usize = 12;
 
@@ -252,7 +254,8 @@ impl Accelerated {
     }
 
     /// Improves `gradients.x`, once `gradients.r` is set. Returns the number of iterations, or `None` if the graphics card
-    /// does not get there; `x` is then still a start vector, and `r` belongs to it.
+    /// does not get there; `x` is then still a start vector, and `r` belongs to it. With a `tolerance` of 1, `x` is what the graphics card makes of
+    /// `b` at once, and `r` is not needed.
     pub fn solve(
         &mut self,
         cx: &Context<'_>,
@@ -264,6 +267,12 @@ impl Accelerated {
     ) -> Result<Option<usize>, JobError> {
         let (pool, Gradients { b, x, r, .. }) = (cx.pool, gradients);
         let size = to_single(pool, slices(b), slices_mut(r32));
+        if tolerance >= 1.0 {
+            return Ok(self.ask(layout, r32, 0.0, AT_ONCE).map(|answer| {
+                convert(pool, slices(&self.x), slices_mut(x), |step| f64::from(step) * size);
+                answer.iterations
+            }));
+        }
         let Some(whole) = self.ask(layout, r32, f64::INFINITY, 1.0) else {
             return Ok(None);
         };

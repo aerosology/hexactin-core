@@ -321,6 +321,44 @@ fn a_larger_tolerance_ends_earlier_and_close_to_the_solution() {
     });
 }
 
+#[test]
+fn what_moves_the_part_is_known_from_its_movement() {
+    for (unit, grid) in [(1.0, 0), (1e3, 0), (1.0, 2), (1.0, 3)].map(|(unit, n)| (unit, shapes()[n])) {
+        let size = grid.size.map(|h| h * unit);
+        let grid = Grid { size, ..grid };
+        let fixed = clamped(&grid);
+        let springs: Vec<f64> = noise(fixed.len(), 2)
+            .iter()
+            .map(|x| (x - 0.8).max(0.0) * YOUNG * unit)
+            .collect();
+        let problem = Problem {
+            fixed: fixed.clone(),
+            springs,
+            ..Problem::new(
+                Material {
+                    young: YOUNG,
+                    poisson: POISSON,
+                },
+                grid.cell_count(),
+                0,
+            )
+            .unwrap()
+        };
+        let mut on = Cubes::new(&grid, None, None, &problem, &PARAMETERS, &[[None; 3]]).unwrap();
+        with_threads(4, |cx| {
+            on.set_density(cx, &noise(grid.node_count(), 1)).unwrap();
+            let load = noise(fixed.len(), 3);
+            let [mut u, mut left, mut force] = [(); 3].map(|()| vec![0.0; load.len()]);
+            on.solve_roughly(cx, 1.0, &load, &mut u, &mut left).unwrap();
+            on.multiply(cx, &u, &mut force);
+            for (i, force) in force.iter().enumerate() {
+                let known = if fixed[i] { 0.0 } else { load[i] - left[i] };
+                assert!((force - known).abs() < 1e-9, "{unit} {i} {force} {known}");
+            }
+        });
+    }
+}
+
 /// As thin struts of a finished part gave: then the method smooths too much, and no longer comes closer.
 #[test]
 fn estimates_that_are_too_low_are_raised() {

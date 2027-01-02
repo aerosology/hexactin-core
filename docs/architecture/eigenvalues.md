@@ -3,16 +3,17 @@
 [Overview](../ARCHITECTURE.md)
 
 For a finished part the job `find-frequencies` determines the six lowest natural frequencies, and `find-buckling` the three smallest buckling
-factors, together with the corresponding shapes. Both are eigenvalue problems with the same structure and are solved by the same method, in
-TypeScript (`module/src/vibration/`, `module/src/buckling/`). The solver is only asked for displacements under given forces. Both are available in
-the browser only, not yet on the command line.
+factors, together with the corresponding shapes. Both are eigenvalue problems with the same structure and are solved by the same method
+(`core/topo-core/src/eigen.rs`), which also serves the optimization of a [natural frequency](frequency-goal.md). The analyses of a finished part are
+available in the browser only, not yet on the command line.
 
 ## Finished part
 
-Both analyses refer to the solid part derived from the density, on a grid of cubes. They do not include smoothing. Forces of uncertain direction act
-in the direction entered. With several `loads`, buckling refers to the one named by `load`, and bolts are in contact as under this load, also for the
-natural frequencies. A part that was optimized on a mesh has to be transferred to a grid, for example with the density that `optimize-part` returns at
-the nodes of its grid.
+Both analyses refer to the solid part derived from the density, on a grid of cubes. They do not include smoothing. Forces of uncertain direction are
+refused: a page has to pass them without `aim`, in the direction entered. With several `loads`, buckling refers to the one named by `load`, and bolts
+are in contact as under this load, also for the natural frequencies. Pieces that do not join a load or a carried mass to a support are left out, as in
+the evaluation of the stress; without loads and masses every piece at a support counts. A part that can still move on its supports is refused. A part
+that was optimized on a mesh has to be transferred to a grid, for example with the density that `optimize-part` returns at the nodes of its grid.
 
 ## Natural frequencies
 
@@ -75,7 +76,7 @@ are sought:
 | Natural frequencies | $`\mathbf M`$ | $`\mathbf 0`$ | $`1 / \omega^2`$ |
 | Buckling | $`\mathbf G`$ | Correction for bending | $`1 / \lambda`$ |
 
-They are solved by a block version of the Davidson method [[3]](#references) [[4]](#references) with three vectors at a time:
+They are solved by a block version of the Davidson method [[3]](#references) [[4]](#references) with up to three vectors at a time:
 
 ```mermaid
 flowchart LR
@@ -86,25 +87,23 @@ flowchart LR
     D --> A
 ```
 
-**Approximate solutions.** Almost all computing time is spent on the systems with $`\mathbf K`$. The solver therefore stops once about a tenth of
-the displacement is missing, and it also returns the forces that are not yet balanced. The displacement is thus the exact solution for slightly
-different, known forces. The eigenvalues remain accurate, because the residual alone decides on termination.
+**Approximate solutions.** Almost all computing time is spent on the systems with $`\mathbf K`$. For each residual the solver therefore performs a
+single iteration, which may miss up to half of the displacement, and also returns the forces that are not yet balanced. The displacement is thus the
+exact solution for slightly different, known forces, so the small eigenvalue problem contains no error from the solver. The search needs hardly more
+vectors than with exact solutions. The residual alone decides on termination: relative to the eigenvalue it must be below 0.3 % for
+frequencies and 1 % for buckling. The error of an eigenvalue without close neighbors is about the square of that.
 
-**Rounding.** On very slender struts the residual stops decreasing at up to a few percent, because displacements and forces are passed on rounded to
-seven digits. The trial vectors are therefore kept with 16 digits, which doubles the memory of the search, and a shape is accepted once its value stays the same to
-five digits and its residual no longer halves in a round, if at most 5 % is missing. The result does not mark such a value. Without this the search failed for very slender
-plane parts.
-
-**Symmetry.** If the part is symmetric with respect to a plane, every shape is either symmetric or antisymmetric. The problem is then solved
-separately for both kinds on half of the grid, by two instances of the solver at the same time. With two planes there are four combinations on a
-quarter of the grid. The planes must apply to the part, its density, the supports and the loads, and there must be no bolts. For natural
-frequencies the loads may also be antisymmetric, for buckling they must be symmetric. The lowest value may belong to either kind, so none can be
-omitted. The two searches tell each other which values are still wanted, so their timing decides when a search ends. Two runs on the same computer can
-therefore differ in about the 13th digit; this does not occur without symmetry.
+**Symmetry.** If the part is symmetric with respect to a plane normal to an axis, every shape is either symmetric or antisymmetric. One plane is
+enough to compute half of the grid, two reduce it to a quarter and three to an eighth, with two, four or eight kinds of shapes. The planes are found
+automatically. They must apply to the part, its density, the supports and the carried masses, and to the load that buckles the part. For natural
+frequencies the load may also be reversed by the plane, unless there are bolts. A single search covers all kinds together, so only the largest $`\mu`$
+of the whole part are made accurate and not those of each kind. The lowest value may belong to any kind. The search therefore ends only when the
+next two shapes of each kind are either accurate or clearly smaller: their $`\mu`$ plus six times the residual is below the smallest one that is
+wanted. Of 6000 random symmetric rows of masses, none ended with a value that was off by more than 1 %.
 
 **Repeated search for buckling.** Struts of nearly equal strength lead to closely spaced factors. After the first search the method therefore
-starts again from different vectors. Nevertheless a slightly weaker strut among many similar ones can be missed: with 100 struts within 1 % of
-each other, a strut weaker by 5 % was not found in 3 of 48 trials.
+starts again from different vectors. In 360 trials with 100 struts within 1 % or 5 % of each other, one of them weaker by 2 % or 5 %, the weaker one was
+always found.
 
 ## Validation
 
@@ -113,10 +112,11 @@ each other, a strut weaker by 5 % was not found in 3 of 48 trials.
 | Rod with 8 cells across: bending, torsion, extension | Beam theory (Timoshenko), wave speed | Up to 2 % |
 | Square plate, lowest frequencies | Tables for plates [[5]](#references) | Up to 3.5 % |
 | Plate with one layer of cells | Same plate with four layers | 20 % too high |
-| Strut along the grid, 1 to 8 cells thick | Euler buckling load | Up to 1.5 % |
+| Strut along the grid, 1 to 8 cells thick | Euler buckling load with shear | Up to 1.5 % |
+| Thin plate that gives way to its side under a force in its plane | Lateral buckling after Prandtl | Up to 5 % |
 | Strut at an angle to the grid, 4 and 2 cells thick | Euler buckling load | 2 % and 8 % too high |
 | Round strut derived from a density, thickness 1.4 / 1.8 / 3.5 / 4.8 cells | Euler buckling load | 36 / 18 / 6 / 3 % too high |
-| Analysis in halves | Analysis of the whole part | Frequencies up to 0.1 %, with very soft springs 0.3 %; buckling factors below 0.5 % |
+| Half or quarter of a part, also with carried masses or a bolt | Analysis of the whole part | Up to 0.01 %, buckling factors with a bolt 0.1 % |
 
 Natural frequencies should be computed with at least four layers of cells through the part.
 
