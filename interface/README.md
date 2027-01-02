@@ -115,8 +115,10 @@ From version 1.9.0 on a result can be rebuilt as round struts. Input and results
 
 Both keep the optimization of the core, so `resume` is still possible afterwards. To save the part, its surface `around` is passed to `save-result`. For a
 STEP file `struts` of the result should be passed as well: from version 1.12.0 on the struts then become true cylinders, with few plane facets at the joints
-between them. An older core ignores the field and writes every triangle of `around` as a facet, which yields a file several times as large. The
-method is described in [Rebuilding a result as struts](../docs/architecture/struts.md).
+between them. An older core ignores the field and writes every triangle of `around` as a facet, which yields a file several times as large. With `shape` of
+the result, from version 1.15.0 on, the joints get smooth faces instead of facets, and `smooth` of the saved file tells whether this succeeded. A page that
+keeps the struts keeps `shape` with them, as it is: the numbers have no other use, and a core that does not know them falls back to facets. The method is
+described in [Rebuilding a result as struts](../docs/architecture/struts.md).
 
 ### Surface
 

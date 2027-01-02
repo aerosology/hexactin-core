@@ -258,7 +258,7 @@ impl Region {
     }
 
     /// Whether it is the same as the other one, up to `off`. May be false for two that only consist of other parts.
-    fn is_like(&self, other: &Self, off: f64) -> bool {
+    pub(super) fn is_like(&self, other: &Self, off: f64) -> bool {
         let near = |a: &Vec3, b: &Vec3| length(sub(*a, *b)) <= off;
         let same = |a: f64, b: f64| (a - b).abs() <= off;
         match (self, other) {
