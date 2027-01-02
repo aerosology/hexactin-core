@@ -132,7 +132,7 @@ its surface `around` is passed to `save-result`. The method is described in [Adj
 
 From version 1.16.0 on `save-result` with `smooth` writes a STEP file whose free surface consists of curved faces instead of triangles. `deviation` is then how
 far these may be from the surface of the result and has to be above zero; a fifth of a cell is a good value. A few places can be farther off, and `farthest`
-of the result tells how far. An older core ignores the field and writes plane facets, so the page has to check `capabilities.version`. The method is
+of the result tells how far. Thin struts can gain or lose some volume, and `more` tells how much. An older core ignores the field and writes plane facets, so the page has to check `capabilities.version`. The method is
 described in [Curved faces for STEP](../docs/architecture/smooth.md).
 
 ### Finished part

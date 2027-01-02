@@ -119,6 +119,19 @@ describe('a STEP file of curved faces', () => {
     expect((full.volume - bored.volume) / (10 * Math.PI * 1.5 ** 2)).toBeCloseTo(1, 1);
   });
 
+  it('is as close to a plate of one layer, however thick or thin that is', async () => {
+    const strut = ([x, y]: Vec3) => 2 - Math.abs(y - 6 - (x - 10) / 4) / Math.hypot(1, 1 / 4);
+    for (const thick of [0.1, 2, 20]) {
+      const scaled = box(1);
+      for (let p = 2; p < scaled.points.length; p += 3) scaled.points[p] = scaled.points[p] ? thick : 0;
+      const density = [0, 1].flatMap(() => Array.from({ length: 21 * 13 }, (_, n) => Math.min(1, Math.max(0, 0.5 + strut([n % 21, Math.floor(n / 21), 0]) / 2))));
+      const file = await save(bar, { surface: scaled, grid: { cells: [20, 12, 1], size: [1, 1, thick], origin: [0, 0, 0] }, density: Float32Array.from(density) });
+      expect(file.farthest).toBeLessThan(0.3);
+      expect(Math.abs(file.more ?? NaN)).toBeLessThan(0.01);
+      expect(read(file.bytes)).toMatchObject({ isValid: true, solids: 1, planes: 4 });
+    }
+  });
+
   it('is refused without a deviation', async () => {
     await expect(save(bar, { deviation: 0 })).rejects.toThrow('largest deviation above zero');
   });

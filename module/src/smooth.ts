@@ -1,5 +1,5 @@
 import type { OcctKernel } from 'occt-wasm';
-import type { JobId, Pocket, Surface } from '../../interface/protocol';
+import type { GridSpec, JobId, Pocket, Surface } from '../../interface/protocol';
 import type { LoadedCore } from './core-load';
 import { compact, cornersOf, type Body, type CutResult } from './result-mesh';
 import { brepOfSmooth, type SmoothBodies } from './step-brep';
@@ -48,6 +48,9 @@ export function smoothFacesOf(api: Api, id: JobId, { surface, kept: bodiesKept, 
     made.free();
   }
 }
+
+/** The largest side of a cell. That of a single layer across does not count: it is as thick as the plate. */
+export const cellOf = ({ cells, size: [x, y, z] }: GridSpec): number => (cells[2] === 1 ? Math.max(x, y) : Math.max(x, y, z));
 
 /** In cubes of a cell. Less is a splinter at a side of the part, which may have no faces. */
 const SPLINTER = 0.1;

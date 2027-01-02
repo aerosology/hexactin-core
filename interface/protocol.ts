@@ -801,7 +801,7 @@ export interface SaveResultSpec {
   /**
    * From version 1.16.0 on, for the format `step` and without `struts`: the surface of the result becomes few curved faces. `deviation` has to be above
    * zero, about a fifth of a cell is a good one. A few places may be farther off, up to three quarters of a cell, or twice
-   * `deviation` up to a whole cell. What cannot be followed that closely is refused. A result that fills the part is written as without `smooth`.
+   * `deviation` up to a whole cell. What cannot be followed that closely, or only with a tenth more or less volume, is refused. A result that fills the part is written as without `smooth`.
    */
   readonly smooth?: boolean;
   /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */
@@ -833,6 +833,8 @@ export interface SaveResultResult {
   readonly smooth?: boolean;
   /** From version 1.16.0 on, for curved faces as with `smooth` of `SaveResultSpec`: the farthest that they are from the surface of the result. */
   readonly farthest?: number;
+  /** Together with `farthest`: the share by which the file has more volume than the surface of the result, or less if it is negative. At most about 0.1. */
+  readonly more?: number;
 }
 
 export interface SaveResultProgress {
