@@ -129,24 +129,98 @@ pub fn images(rods: &[Rod], planes: [bool; 3]) -> Vec<Image> {
 /// Two bars that meet at an acute angle, and how much their throat counts
 pub type Acute = ([usize; 2], f64);
 
+/// The place where a bar goes into a zone at an acute angle: on the side of the bar where the throat is, with the slope of the zone there
+#[derive(Clone, Copy, Debug)]
+pub struct AtZone {
+    pub rod: usize,
+    normal: Vec3,
+    much: f64,
+}
+
+/// How much a throat counts, from the cosine of its angle
+fn sharpness(cosine: f64) -> f64 {
+    smooth_step((cosine - ACUTE[0]) / (ACUTE[1] - ACUTE[0]))
+}
+
+impl AtZone {
+    /// Of bar number `rod`, at all places where its middle goes through the surface of a zone
+    fn all(rod: usize, of: &Rod, to_zones: &dyn Fn(Vec3) -> (f64, Vec3)) -> Vec<Self> {
+        let on = |beside: Vec3, t: f64| add(add(of.from, beside), scale(of.way, t));
+        let count = (4.0 * of.long / of.radius).ceil().max(1.0) as usize;
+        let step = of.long / count as f64;
+        // From one that is not in a zone to one that is
+        let surface = |beside: Vec3, mut out: f64, mut inside: f64| {
+            for _ in 0..50 {
+                let middle = 0.5 * (out + inside);
+                *(if to_zones(on(beside, middle)).0 < 0.0 {
+                    &mut inside
+                } else {
+                    &mut out
+                }) = middle;
+            }
+            inside
+        };
+        let is_in: Vec<bool> = (0..=count)
+            .map(|k| to_zones(on([0.0; 3], step * k as f64)).0 < 0.0)
+            .collect();
+        let crossings = (1..=count).filter(|k| is_in[*k] != is_in[k - 1]);
+        let found = crossings.filter_map(|k| {
+            // Out of the zone
+            let (sign, inside) = if is_in[k] { (-1.0, k) } else { (1.0, k - 1) };
+            let inside = step * inside as f64;
+            let at = surface([0.0; 3], inside + sign * step, inside);
+            let normal = to_zones(on([0.0; 3], at)).1;
+            let beside = sub(scale(of.way, dot(normal, of.way)), normal);
+            let sine = length(beside);
+            if sharpness(sine) == 0.0 {
+                return None;
+            }
+            // On this side of the bar it is farther out that it meets the zone.
+            let beside = scale(beside, of.radius / sine);
+            let far = (0..=(8.0 * of.radius / step) as usize)
+                .rev()
+                .map(|k| at + sign * step * k as f64)
+                .find(|t| to_zones(on(beside, *t)).0 < 0.0)?;
+            let at = surface(beside, far + sign * step, far);
+            let normal = to_zones(on(beside, at)).1;
+            let along = dot(normal, of.way);
+            let much = sharpness((1.0 - along * along).max(0.0).sqrt());
+            (much > 0.0).then_some(Self { rod, normal, much })
+        });
+        found.collect()
+    }
+
+    fn across(&self, rod: usize, planes: usize) -> Self {
+        Self {
+            rod,
+            normal: turned(self.normal, planes),
+            much: self.much,
+        }
+    }
+}
+
 /// Bars, which are joined where an end of one is exactly that of another
 pub struct Shape {
     pub rods: Vec<Rod>,
     pub acute: Vec<Acute>,
+    pub at_zone: Vec<AtZone>,
     /// Distances that differ by this differ by a factor of e in what they add to [`part_of`](Self::part_of).
     pub round: f64,
     throat: f64,
 }
 
 impl Shape {
-    pub fn new(rods: Vec<Rod>, thinnest: f64) -> Self {
+    /// `all`: as from [`images`], those of the first `struts` have throats where they go into a zone. `to_zones`: how far a place is from the zones
+    /// that stay solid, with the slope of that
+    pub fn new(all: &[Image], struts: usize, thinnest: f64, to_zones: &dyn Fn(Vec3) -> (f64, Vec3)) -> Self {
+        let rods: Vec<Rod> = all.iter().map(|image| image.rod).collect();
         let mut acute = vec![];
         for (i, a) in rods.iter().enumerate() {
             for (j, b) in rods.iter().enumerate().take(i) {
                 for (p, out) in [(a.from, 1.0), (a.to(), -1.0)] {
                     for (q, other) in [(b.from, 1.0), (b.to(), -1.0)] {
                         let cosine = out * other * dot(a.way, b.way);
-                        let much = smooth_step((cosine - ACUTE[0]) / (ACUTE[1] - ACUTE[0]));
+                        let much = sharpness(cosine);
                         if much > 0.0 && length(sub(p, q)) < 1e-9 * thinnest {
                             acute.push(([i, j], much));
                         }
@@ -154,7 +228,13 @@ impl Shape {
                 }
             }
         }
+        // The same to the last digit across the planes of symmetry
+        let share = all.iter().take(struts);
+        let own: Vec<Vec<AtZone>> = share.map(|image| AtZone::all(image.of, &image.rod, to_zones)).collect();
+        let images = all.iter().enumerate().filter(|(_, image)| image.of < struts);
+        let at_zone = images.flat_map(|(r, image)| own[image.of].iter().map(move |at| at.across(r, image.across)));
         Self {
+            at_zone: at_zone.collect(),
             rods,
             acute,
             round: 0.5 * ROUND * thinnest,
@@ -174,16 +254,27 @@ impl Shape {
     /// What two bars that meet at an acute angle add to their own parts. Without it a place where both are as near is rounded with a radius that
     /// shrinks with the angle; with it a ball fits in there.
     pub fn throat_of(&self, ([i, j], much): Acute, p: Vec3) -> f64 {
-        let [(a, along), (b, other)] = [i, j].map(|n| self.rods[n].outside(p));
+        let [a, b] = [i, j].map(|n| self.rods[n].outside(p));
+        self.throat(a, b, much)
+    }
+
+    /// The same for a bar and the zones, which are this far away. With their real slope instead of that where the throat begins, each of their edges
+    /// would bend the throat.
+    pub fn throat_at_zone(&self, at: &AtZone, zones: f64, p: Vec3) -> f64 {
+        self.throat(self.rods[at.rod].outside(p), (zones, at.normal), at.much)
+    }
+
+    fn throat(&self, (a, along): (f64, Vec3), (b, other): (f64, Vec3), much: f64) -> f64 {
         let both = self.part_of(a) + self.part_of(b);
         if both < 1e-12 {
             return 0.0;
         }
         let cosine = dot(along, other) / (length(along) * length(other)).max(f64::MIN_POSITIVE);
+        let cosine = cosine.clamp(-0.995, 0.995);
         // Of half the angle between their surfaces, as they are here
         let [sine, cosine, much] = [
-            (0.5 * (1.0 + cosine)).max(0.0025).sqrt(),
-            (0.5 * (1.0 - cosine)).max(0.0025).sqrt(),
+            (0.5 * (1.0 + cosine)).sqrt(),
+            (0.5 * (1.0 - cosine)).sqrt(),
             much * smooth_step(0.5 * (1.0 - cosine)),
         ];
         // From the middle of the ball, which touches both
@@ -237,7 +328,7 @@ mod tests {
                     let to = [8.0 * cos(half), 8.0 * side * sin(half), 0.0].map(|x| x * scale);
                     Rod::new([0.0; 3], to, 0.5 * scale, [0.5 * scale; 2])
                 });
-                let shape = Shape::new(rods.to_vec(), scale);
+                let shape = Shape::new(&images(&rods, [false; 3]), 2, scale, &|_| (f64::INFINITY, [0.0; 3]));
                 let outside = |x: f64, y: f64| {
                     let p = [x * scale, y * scale, 0.0];
                     let all = rods.iter().map(|rod| shape.part_of(rod.outside(p).0)).sum::<f64>();
@@ -259,6 +350,61 @@ mod tests {
                 let radius = (0.01 + rise * rise) / (2.0 * rise);
                 assert!(radius > 0.45, "{degrees}: {radius}");
             }
+        }
+    }
+
+    /// As above, for a strut that leaves a zone below y = 0 along the x-axis
+    #[test]
+    fn a_ball_fits_between_a_strut_and_a_zone_at_any_acute_angle() {
+        for scale in [1.0, 1e-3] {
+            for degrees in [15.0, 24.0, 40.0, 55.0] {
+                let angle = f64::to_radians(degrees);
+                let on_axis = |t: f64| [t * cos(angle) * scale, t * sin(angle) * scale, 0.0];
+                let rod = Rod::new(on_axis(-3.0), on_axis(9.0), 0.5 * scale, [0.5 * scale; 2]);
+                let shape = Shape::new(&images(&[rod], [false; 3]), 1, scale, &|p| (p[1], [0.0, 1.0, 0.0]));
+                let [at] = shape.at_zone[..] else { panic!("{degrees}") };
+                let [x, y] = [cos(0.5 * angle), sin(0.5 * angle)];
+                // From the corner between their surfaces along the middle, and beside that
+                let outside = |along: f64, beside: f64| {
+                    let p = [0.5 / sin(angle) + along * x - beside * y, along * y + beside * x, 0.0];
+                    let p = p.map(|x| x * scale);
+                    let all = shape.part_of(rod.outside(p).0) + shape.part_of(p[1]);
+                    shape.distance_of(all + shape.throat_at_zone(&at, p[1], p))
+                };
+                let edge = |beside: f64| {
+                    let (mut inside, mut out) = (0.0, 4.0);
+                    for _ in 0..60 {
+                        let middle = 0.5 * (inside + out);
+                        *(if outside(middle, beside) < 0.0 {
+                            &mut inside
+                        } else {
+                            &mut out
+                        }) = middle;
+                    }
+                    inside
+                };
+                let rise = 0.5 * (edge(0.1) + edge(-0.1)) - edge(0.0);
+                let radius = (0.01 + rise * rise) / (2.0 * rise);
+                assert!(radius > 0.45, "{degrees}: {radius}");
+            }
+        }
+    }
+
+    /// Where a zone is no longer flat, the slope of its surface is another than where the throat begins: on its far side the opposite one.
+    #[test]
+    fn a_throat_adds_nothing_on_the_far_side_of_a_zone() {
+        let round = |p: Vec3| {
+            let far = length(p);
+            (far - 3.0, scale(p, 1.0 / far))
+        };
+        let rod = Rod::new([0.0, 2.9, 0.0], [8.0, 4.5, 0.0], 0.5, [0.5; 2]);
+        let shape = Shape::new(&images(&[rod], [false; 3]), 1, 1.0, &round);
+        let [at] = shape.at_zone[..] else { panic!("no throat") };
+        for degrees in [150.0, 180.0, 210.0, 240.0, 270.0] {
+            let angle = f64::to_radians(degrees);
+            let p = [3.0 * cos(angle), 3.0 * sin(angle), 0.0];
+            let more = shape.throat_at_zone(&at, round(p).0, p);
+            assert!(more.abs() < 1e-3, "{degrees}: {more}");
         }
     }
 

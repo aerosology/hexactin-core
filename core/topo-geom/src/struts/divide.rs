@@ -77,6 +77,11 @@ pub struct Part {
     pub thinnest: f64,
 }
 
+fn nearest(zones: &[Exact], p: Vec3) -> (f64, Vec3) {
+    let all = zones.iter().map(|zone| zone.outside(p, 0.0));
+    all.fold((f64::INFINITY, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a })
+}
+
 impl Part {
     /// `zones`: those of the form, as far as they go on beyond the sides of the part
     pub fn new(form: &Form, zones: &[Vec<Exact>]) -> Self {
@@ -93,7 +98,7 @@ impl Part {
         rods.extend(through);
         let all = images(&rods, form.planes);
         Self {
-            shape: Shape::new(all.iter().map(|image| image.rod).collect(), thinnest),
+            shape: Shape::new(&all, form.struts, thinnest, &|p| nearest(&solid, p)),
             struts: form.struts,
             share: rods.len(),
             planes: form.planes,
@@ -132,8 +137,7 @@ impl Part {
     }
 
     pub fn to_zones(&self, p: Vec3) -> (f64, Vec3) {
-        let all = self.solid.iter().map(|zone| zone.outside(p, 0.0));
-        all.fold((f64::INFINITY, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a })
+        nearest(&self.solid, p)
     }
 
     pub fn on_axis(&self, r: usize, along: f64) -> Vec3 {

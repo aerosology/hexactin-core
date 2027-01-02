@@ -72,8 +72,19 @@ pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) ->
     }
     let (size, round, rim) = (thinnest / CELLS, ROUND * thinnest, RIM * thinnest);
     let touching = case.space.touching;
+    let kept: Vec<&Region> = case
+        .space
+        .solid
+        .iter()
+        .map(Arc::as_ref)
+        .chain(case.space.plates.iter().map(|plate| &plate.region))
+        .collect();
+    let to_zones = |p: Vec3| {
+        let all = kept.iter().map(|zone| zone.outside(p));
+        all.fold((f64::INFINITY, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a })
+    };
     let all = images(&rods(case, layout, thicker), case.planes);
-    let shape = Shape::new(all.into_iter().map(|image| image.rod).collect(), thinnest);
+    let shape = Shape::new(&all, layout.bars.len(), thinnest, &to_zones);
     let margin = FAR * round;
     let boxes: Vec<(Vec3, Vec3)> = shape
         .rods
@@ -83,13 +94,6 @@ pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) ->
             let more = r.widest() + margin;
             (min.map(|x| x - more), max.map(|x| x + more))
         })
-        .collect();
-    let kept: Vec<&Region> = case
-        .space
-        .solid
-        .iter()
-        .map(Arc::as_ref)
-        .chain(case.space.plates.iter().map(|plate| &plate.region))
         .collect();
     // What goes on beyond the part is cut off anyway.
     let sides = case.space.part.as_ref().map(|part| {
@@ -175,6 +179,15 @@ pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) ->
             for (sum, off) in sums.iter_mut().zip(&nearest).filter(|(_, off)| **off < margin) {
                 *sum += shape.part_of(*off);
             }
+            for at in shape.at_zone.iter().filter(|at| here.contains(&at.rod)) {
+                for i in columns(&boxes[at.rod])
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| nearest[*i] < margin)
+                {
+                    sums[i] += shape.throat_at_zone(at, nearest[i], [node(0, i), y, z]);
+                }
+            }
             let is_in = |p: Vec3, (min, max): &(Vec3, Vec3)| (0..3).all(|d| min[d] <= p[d] && p[d] <= max[d]);
             let distance_at = |p: Vec3| {
                 let rods = shape.rods.iter().zip(&boxes).filter(|(_, around)| is_in(p, around));
@@ -191,7 +204,12 @@ pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) ->
                 let nearest = zones
                     .map(|(zone, _)| zone.outside(at).0 - touching)
                     .fold(margin, f64::min);
-                shape.distance_of(sum + if nearest < margin { shape.part_of(nearest) } else { 0.0 })
+                if nearest >= margin {
+                    return shape.distance_of(sum);
+                }
+                let at_zone = shape.at_zone.iter().filter(|at| is_in(p, &boxes[at.rod]));
+                let throats = at_zone.map(|at| shape.throat_at_zone(at, nearest, p));
+                shape.distance_of(throats.fold(sum + shape.part_of(nearest), |a, b| a + b))
             };
             // At most `rim`. So deep behind a side, it is less in a wall that is not twice as thick: there, half of the wall is enough.
             let room_at = |p: Vec3| {

@@ -447,7 +447,7 @@ mod tests {
     use super::super::exact::Exact;
     use super::super::joint::{Arm, Joint};
     use super::super::near::SUNK;
-    use super::super::shape::{Rod, Shape};
+    use super::super::shape::{Rod, Shape, images};
     use super::*;
 
     /// Struts of this thickness from one place in these directions, each 8 long
@@ -457,7 +457,10 @@ mod tests {
             let to = add(middle, scale(unit(*way), 8.0 * thick));
             Rod::new(middle, to, 0.5 * thick, [0.5 * wider * thick, 0.5 * thick])
         });
-        let shape = Shape::new(rods.collect(), thick);
+        let rods: Vec<Rod> = rods.collect();
+        let shape = Shape::new(&images(&rods, [false; 3]), rods.len(), thick, &|_| {
+            (f64::INFINITY, [0.0; 3])
+        });
         let arms = (0..ways.len()).map(|rod| Arm {
             rod,
             end: 0,
