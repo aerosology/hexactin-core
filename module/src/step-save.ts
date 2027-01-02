@@ -39,6 +39,8 @@ export function solidOf(kernel: OcctKernel, surface: Surface, bodies: readonly B
 
 /** For struts with flat facets: before the cut, as true cylinders have up to 2.7 % more than the triangles on them, and few triangles less than many; and after it. */
 const STRUTS_OFF = [0.05, 0.02] as const;
+/** Faces that are joined into one lie on the same surface, so the volume stays. */
+const MERGED_OFF = 1e-4;
 
 /** What the core made of a part of struts */
 export interface StrutFaces {
@@ -115,9 +117,9 @@ export function* cutWithPart(
   });
   const volume = wanted.reduce((sum, { volume }) => sum + volume, 0);
   const isWhole = volume > least && volume < most;
-  const joined = wanted.map(({ solid }) => {
+  const joined = wanted.map(({ solid, volume: own }) => {
     const merged = isWhole && joinsFaces ? kernel.unifySameDomain(solid) : solid;
-    return [merged, solid].find((of) => kernel.isValid(of));
+    return [merged, solid].find((of) => kernel.isValid(of) && Math.abs(kernel.getVolume(of) / own - 1) < MERGED_OFF);
   });
   const valid = joined.filter((solid) => solid !== undefined);
   if (!isWhole || valid.length < joined.length) throw issue('bad-input', 'the solid could not be cut cleanly. Another largest deviation may help');

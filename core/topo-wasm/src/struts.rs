@@ -287,10 +287,12 @@ impl StrutFaces {
 }
 
 /// One step that the job `id` can cancel. A part with smooth faces from the `shape` of a [`DesignJob`], as `module/src/strut-shape.ts` reads it. None if
-/// such faces do not fit it
+/// such faces do not fit it, or if the shape is one of a later version
 #[wasm_bindgen]
 pub fn smooth_struts(id: u32, shape: &[f64]) -> Result<Option<Float64Array>, Failure> {
-    let form = Form::of_numbers(shape).ok_or_else(|| bad("the shape is none that design-struts made"))?;
+    let Some(form) = Form::of_numbers(shape) else {
+        return Ok(None);
+    };
     smooth(&form, &context(id))?
         .map(|of| float64(&of.numbers()))
         .transpose()
