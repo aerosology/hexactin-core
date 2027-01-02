@@ -5,8 +5,8 @@ mod refined;
 
 use crate::place::Solved;
 use crate::place::{
-    Acts, Effect, FaceCondition, Held, Placed, Sampling, Swinging, Together, coarser, half_alone, images, place,
-    place_on_mesh, symmetry, symmetry_of_box,
+    Acts, Effect, FaceCondition, Held, Placed, Sampling, Swinging, Together, coarser, half_alone, halved, images,
+    masses_fall_onto_themselves, place, place_on_mesh, symmetry_of_box,
 };
 use crate::scan::bad;
 use crate::vector::{Vec3, bounds};
@@ -19,7 +19,7 @@ use topo_core::job::{Context, Job, JobError, Status, try_collect, try_vec};
 use topo_core::mesh::Folded;
 use topo_core::opt::{Kept, Near, Optimization, Solid, State};
 use topo_core::problem::{Material, Parameters, Problem};
-use topo_core::symmetry::{Loads, Symmetry, Turn};
+use topo_core::symmetry::{Image, Loads, Symmetry, Turn};
 
 /// So far, in cells, the middle of a grid may be from that of the part it halves.
 const OFF_MIDDLE: f64 = 1e-3;
@@ -38,7 +38,7 @@ pub struct PartInGrid {
     pub weights: Vec<f64>,
     /// As [`Problem::worst`]
     pub worst: bool,
-    /// As [`Problem::swinging`]. All of the part is then computed, whatever its symmetry.
+    /// As [`Problem::swinging`]. Only the chosen mirrorings that lay the masses on equal ones then divide what is computed.
     pub swinging: Option<Swinging>,
     pub chosen: Vec<Turn>,
     /// A mirroring of them may keep some loads and reverse others, and still only a share is computed.
@@ -70,19 +70,42 @@ impl PartInGrid {
 
     /// Of what is computed; `start` may come from a version that computed more.
     fn symmetry(&self, start: &mut Start, cx: &Context<'_>) -> Result<Symmetry, JobError> {
-        let (conditions, chosen) = (&self.conditions, &self.chosen);
-        let symmetry = symmetry(&self.surface, conditions, &self.together, chosen, self.mirror_each, cx)?;
-        if self.needs_whole(start) {
-            return Ok(Symmetry::new(chosen, [false; 3]));
-        }
-        start.take_half(conditions, &self.grid, &symmetry)?;
+        let symmetry = halved(&self.chosen, &self.images(start, cx)?);
+        start.take_half(&self.conditions, &self.grid, &symmetry)?;
         Ok(symmetry)
     }
 
-    /// Whether the whole is computed in spite of a symmetry: a symmetric part also swings in ways that are not. And an optimizer outside that
-    /// is made for version 1.5 or older has designs of the whole with forces of uncertain direction.
+    /// As from [`images`]. A turn that does not fit the loads and masses only keeps the design symmetric.
+    fn images(&self, start: &Start, cx: &Context<'_>) -> Result<Vec<Vec<Image>>, JobError> {
+        let (surface, conditions, chosen) = (&self.surface, &self.conditions, &self.chosen);
+        let mut all = images(surface, conditions, &self.together, chosen, self.mirror_each, cx)?;
+        for (n, turn) in chosen.iter().enumerate() {
+            let fits = !self.needs_whole(start)
+                && match &self.swinging {
+                    None => true,
+                    // Across other planes a movement need not be kept or reversed.
+                    Some(swinging) => {
+                        turn.keeps_axes()
+                            && masses_fall_onto_themselves(surface, &swinging.masses, *turn, cx)
+                                .map_err(|why| Together::told(&[], why))?
+                    }
+                };
+            if !fits {
+                all.iter_mut().for_each(|images| images[n].loads = None);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Whether the whole is computed in spite of a symmetry: up to version 1.14 it was with natural frequencies, and a run saved there goes
+    /// on. And an optimizer outside that is made for version 1.5 or older has designs of the whole with forces of uncertain direction.
     fn needs_whole(&self, start: &Start) -> bool {
-        self.swinging.is_some() || (start.for_evaluation && self.conditions.iter().any(is_turning))
+        let whole = self
+            .volume
+            .as_ref()
+            .map_or(self.grid.cell_count(), |v| v.mesh.kinds.len());
+        let is_saved = start.from.as_ref().is_some_and(|state| state.design.len() == whole);
+        (self.swinging.is_some() && is_saved) || (start.for_evaluation && self.conditions.iter().any(is_turning))
     }
 }
 
@@ -357,7 +380,6 @@ impl Stage {
                     ref chosen,
                     grid,
                     half,
-                    mirror_each,
                     ..
                 } = part;
                 let is_half = half.iter().any(Option::is_some);
@@ -368,11 +390,7 @@ impl Stage {
                     let folded = if chosen.is_empty() {
                         None
                     } else {
-                        let mut images = images(surface, conditions, together, chosen, mirror_each, cx)?;
-                        if part.needs_whole(&start) {
-                            images.iter_mut().flatten().for_each(|image| image.loads = None);
-                        }
-                        Some(Folded::by_load(&volume.mesh, &images, cx)?)
+                        Some(Folded::by_load(&volume.mesh, &part.images(&start, cx)?, cx)?)
                     };
                     if let Some(folded) = &folded {
                         let whole = volume.mesh.kinds.len();

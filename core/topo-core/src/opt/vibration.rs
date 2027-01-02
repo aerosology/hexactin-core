@@ -8,6 +8,10 @@
 //! - one value for several frequencies, which may be equal and change their order: the power mean, as for stresses in P. Duysinx, O. Sigmund,
 //!   "New developments in handling stress constraints in optimal material distribution", AIAA-98-4906 (1998). A sum over equal ones
 //!   does not depend on which of their movements stand for them, so it has a derivative where a single one has none.
+//!
+//! Of a symmetric part only a share is computed. It also swings in ways that are not symmetric, but each of them can be taken apart into
+//! movements that every plane either keeps or reverses. So the share is looked at once for each combination, and the slowest of all count.
+//! All energies are those of the share, so they and the derivatives of 1 / ω² are related to those of the whole as they are for a load.
 
 use super::analysis::multiply;
 use super::differentiate::Evaluated;
@@ -19,6 +23,7 @@ use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::masses::{Component, Masses};
 use crate::pool::Pool;
 use crate::problem::Swinging;
+use crate::symmetry::{Mirrored, Turn};
 use crate::vector::change;
 
 /// So many of the slowest count.
@@ -57,8 +62,12 @@ fn mass_at(rho: f64) -> [f64; 2] {
 /// The masses, and the movements found last to begin the next search with. All vectors are for the nodes of the part only.
 pub struct Vibration {
     density: f64,
-    /// By the numbers of the nodes of the part
     carried: Vec<Component>,
+    bearers: Bearers,
+    /// The [kinds](Part::kinds) of movements: what becomes of each beyond the ends of a share
+    kinds: Vec<Mirrored>,
+    /// Number of the first of them for [`Discretization::set_load`]; the others follow.
+    first: usize,
     /// The number of each node of the part among all
     at: Vec<u32>,
     /// For each of all its number in the part, or [`NONE`]
@@ -66,9 +75,76 @@ pub struct Vibration {
     places: Vec<[f64; 3]>,
     /// Mass of the full material around each node
     full: Vec<f64>,
-    shapes: Vec<Vec<f64>>,
+    shapes: Vec<Start>,
     /// Start vector for the filter of the derivative
     filtered: Vec<f64>,
+}
+
+/// The nodes that the masses are on, of the whole part also where only a share is computed. The masses have numbers of their own for them.
+#[derive(Default)]
+struct Bearers {
+    /// The number in the part of the one that stands for it, and what lays that there
+    nodes: Vec<(u32, Turn)>,
+    places: Vec<[f64; 3]>,
+}
+
+impl Bearers {
+    /// Takes the nodes of these masses in. `find` gives for each number the one in the part, if it has any, what lays that there, and where
+    /// that is.
+    fn take(
+        &mut self,
+        carried: &[Component],
+        find: impl Fn(u32) -> Option<(u32, Turn, [f64; 3])>,
+    ) -> Result<Vec<Component>, JobError> {
+        let mut all = room_for(carried.len())?;
+        for one in carried {
+            let mut shares = room_for(one.shares.len())?;
+            for (node, share) in one.shares.iter().filter(|(_, share)| *share > 0.0) {
+                if let Some((own, turn, place)) = find(*node) {
+                    shares.push((self.nodes.len() as u32, *share));
+                    self.nodes.push((own, turn));
+                    self.places.push(place);
+                }
+            }
+            if shares.is_empty() {
+                return Err(JobError::BadInput("a mass is not joined to the part".into()));
+            }
+            all.push(Component { shares, ..one.clone() });
+        }
+        Ok(all)
+    }
+
+    /// Adds to the forces on a share what these masses do in a movement of this kind.
+    fn add(
+        &self,
+        cx: &Context<'_>,
+        masses: &Masses,
+        kind: &Mirrored,
+        u: &[f64],
+        to: &mut [f64],
+    ) -> Result<(), JobError> {
+        let (u, to) = (u.as_chunks::<3>().0, to.as_chunks_mut::<3>().0);
+        let whole = self.nodes.iter().map(|(node, turn)| {
+            let image = turn.vector(u[*node as usize]);
+            turn.under(kind).of(image)
+        });
+        let forces = masses.on(cx.pool, try_collect(whole)?.as_flattened())?;
+        let copies = 1 << kind.iter().flatten().count();
+        for ((node, turn), force) in self.nodes.iter().zip(forces.as_chunks::<3>().0) {
+            let back = turn.under(kind).of(turn.back().vector(*force));
+            let to = &mut to[*node as usize];
+            (0..3).for_each(|c| to[c] += back[c] / f64::from(copies));
+        }
+        Ok(())
+    }
+}
+
+/// Puts the kinds of movements behind the entries for `loads` loads, or for all of them.
+pub fn add_kinds<T: Clone>(by_load: &mut Vec<T>, loads: usize, kinds: impl Iterator<Item = T>) {
+    if let [for_all] = &by_load[..] {
+        *by_load = vec![for_all.clone(); loads];
+    }
+    by_load.extend(kinds);
 }
 
 /// Of a design
@@ -100,12 +176,20 @@ impl Swung {
     }
 }
 
-/// A part whose stiffness the solver has
+/// What the solver has the stiffness of
+#[derive(Clone, Copy)]
+enum Stands<'a> {
+    Design(&'a [f64]),
+    /// Solid from this level on
+    Finished(&'a [f64], f64),
+}
+
 struct Held<'a> {
     on: &'a mut dyn Discretization,
-    at: &'a [u32],
-    own: &'a [u32],
-    masses: Masses,
+    stands: Stands<'a>,
+    part: &'a Vibration,
+    own: Masses,
+    carried: Masses,
     /// Force, displacement and what is left, for all nodes
     whole: [Vec<f64>; 3],
 }
@@ -133,18 +217,31 @@ fn of_all(cx: &Context<'_>, own: &[u32], part: &[f64], all: &mut [f64]) {
 }
 
 impl Part for Held<'_> {
-    fn displace(&mut self, cx: &Context<'_>, _: usize, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
+    fn kinds(&self) -> usize {
+        self.part.kinds.len()
+    }
+
+    fn displace(&mut self, cx: &Context<'_>, kind: usize, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
+        if self.on.set_load(self.part.first + kind) {
+            match self.stands {
+                Stands::Design(density) => self.on.set_density(cx, density)?,
+                Stands::Finished(density, level) => self.on.set_solid(cx, density, level)?,
+            }
+        }
         let [whole, u, left] = &mut self.whole;
-        of_all(cx, self.own, force, whole);
+        of_all(cx, &self.part.own, force, whole);
         self.on.solve_roughly(cx, tolerance, whole, u, left)?;
         Ok(Rough {
-            displacement: of_part(cx, self.at, u)?,
-            left: of_part(cx, self.at, left)?,
+            displacement: of_part(cx, &self.part.at, u)?,
+            left: of_part(cx, &self.part.at, left)?,
         })
     }
 
-    fn forces(&self, cx: &Context<'_>, _: usize, u: &[f64]) -> Result<Vec<f64>, JobError> {
-        self.masses.on(cx.pool, u)
+    fn forces(&self, cx: &Context<'_>, kind: usize, u: &[f64]) -> Result<Vec<f64>, JobError> {
+        let mut forces = self.own.on(cx.pool, u)?;
+        let Vibration { bearers, kinds, .. } = self.part;
+        bearers.add(cx, &self.carried, &kinds[kind], u, &mut forces)?;
+        Ok(forces)
     }
 }
 
@@ -158,18 +255,19 @@ impl Vibration {
             own[node] = at.len() as u32;
             at.push(node as u32);
         }
-        let of_part = |one: &Component| {
-            let shares = one.shares.iter().map(|(node, share)| (own[*node as usize], *share));
-            let shares: Vec<_> = shares.filter(|(node, share)| *node != NONE && *share > 0.0).collect();
-            if shares.is_empty() {
-                return Err(JobError::BadInput("a mass is not joined to the part".into()));
-            }
-            Ok(Component { shares, ..one.clone() })
+        let mut bearers = Bearers::default();
+        let itself = |node: u32| {
+            let known = Some(own[node as usize]).filter(|own| *own != NONE);
+            known.map(|own| (own, Turn::SAME, places[node as usize]))
         };
+        let carried = bearers.take(&swinging.carried, itself)?;
         let volumes = on.node_volumes()?;
         Ok(Self {
             density: swinging.density,
-            carried: swinging.carried.iter().map(of_part).collect::<Result<_, _>>()?,
+            carried,
+            bearers,
+            kinds: vec![[None; 3]],
+            first: 0,
             places: try_collect(at.iter().map(|node| places[*node as usize]))?,
             full: try_collect(at.iter().map(|node| swinging.density * volumes[*node as usize]))?,
             at,
@@ -179,13 +277,42 @@ impl Vibration {
         })
     }
 
-    fn held<'a>(&'a self, on: &'a mut dyn Discretization, masses: Masses) -> Result<Held<'a>, JobError> {
+    /// The part is a share of the whole, in which the masses are `carried`, with other numbers for the nodes: `find` gives the one in the
+    /// share, what lays that there, and where that is. They have to fall onto themselves as the part does. The `kinds` have the numbers from
+    /// `first` on for [`Discretization::set_load`].
+    pub fn on_share(
+        &mut self,
+        carried: &[Component],
+        find: impl Fn(u32) -> (u32, Turn, [f64; 3]),
+        kinds: Vec<Mirrored>,
+        first: usize,
+    ) -> Result<(), JobError> {
+        let mut bearers = Bearers::default();
+        let in_part = |node: u32| {
+            let (node, turn, place) = find(node);
+            let own = self.own.get(node as usize).filter(|own| **own != NONE);
+            own.map(|own| (*own, turn, place))
+        };
+        self.carried = bearers.take(carried, in_part)?;
+        (self.bearers, self.kinds, self.first) = (bearers, kinds, first);
+        Ok(())
+    }
+
+    /// `own`: mass of the material at each node
+    fn held<'a>(
+        &'a self,
+        on: &'a mut dyn Discretization,
+        stands: Stands<'a>,
+        own: Vec<f64>,
+        carried: &[Component],
+    ) -> Result<Held<'a>, JobError> {
         let size = 3 * self.own.len();
         Ok(Held {
             on,
-            at: &self.at,
-            own: &self.own,
-            masses,
+            stands,
+            part: self,
+            own: Masses::new(own, &[], &[])?,
+            carried: Masses::new(vec![], &self.bearers.places, carried)?,
             whole: [try_vec(0.0, size)?, try_vec(0.0, size)?, try_vec(0.0, size)?],
         })
     }
@@ -195,11 +322,12 @@ impl Vibration {
         let copies = self
             .shapes
             .iter()
-            .map(|shape| Ok((0, try_collect(shape.iter().copied())?)));
+            .map(|(kind, shape)| Ok((*kind, try_collect(shape.iter().copied())?)));
         copies.collect()
     }
 
-    /// Of the design with these `physical` densities, whose stiffness `on` has; `slope` is their derivative with respect to the filtered ones.
+    /// Of the design with these `physical` densities, whose stiffness `on` has under the first load; `slope` is their
+    /// derivative with respect to the filtered ones. Of several kinds of movements `on` then has any.
     pub fn of_design(
         &mut self,
         cx: &Context<'_>,
@@ -209,11 +337,11 @@ impl Vibration {
     ) -> Result<Swung, JobError> {
         let at = |node: u32| mass_at(physical[node as usize]);
         let own = self.at.iter().zip(&self.full).map(|(node, full)| full * at(*node)[0]);
-        let masses = Masses::new(try_collect(own)?, &self.places, &self.carried)?;
-        let mut held = self.held(&mut *on, masses)?;
+        let stands = Stands::Design(physical);
+        let mut held = self.held(&mut *on, stands, try_collect(own)?, &self.carried)?;
         let mut from = self.last()?;
         if from.is_empty() || number.is_multiple_of(AFRESH) {
-            from.extend(smooth_of_all_kinds(&self.places, 1)?);
+            from.extend(smooth_of_all_kinds(&self.places, self.kinds.len())?);
         }
         let search = Search::only_from(cx, &held, COUNTED, 0.0, &from)?;
         drop(from);
@@ -246,7 +374,7 @@ impl Vibration {
             of_all(cx, &self.own, &one.shape, &mut u);
             on.add_energy(cx, -counts * one.value, &u, &u, &mut by_density)?;
         }
-        self.shapes = found.into_iter().map(|one| one.shape).collect();
+        self.shapes = found.into_iter().map(|one| (one.kind, one.shape)).collect();
         let mut back = try_vec(0.0, self.own.len())?;
         multiply(cx, &by_density, slope, &mut back);
         let mut change = try_vec(0.0, on.cells())?;
@@ -258,15 +386,19 @@ impl Vibration {
         })
     }
 
-    /// 1 / ω² of a finished part whose stiffness `on` has, with so much material around each node. `None` where a mass is not joined to it, or the
+    /// 1 / ω² of a finished part that `stands`, whose stiffness `on` has under the first load, with so much material around each node. `None` where a mass is not joined to it, or the
     /// solver cannot tell.
     fn of_finished(
         &self,
         cx: &Context<'_>,
         on: &mut dyn Discretization,
+        stands: Stands<'_>,
         volumes: &[f64],
     ) -> Result<Option<f64>, JobError> {
-        let volume = |own: u32| volumes[self.at[own as usize] as usize];
+        let volume = |bearer: u32| {
+            let (own, _) = self.bearers.nodes[bearer as usize];
+            volumes[self.at[own as usize] as usize]
+        };
         let mut carried = room_for(self.carried.len())?;
         for one in &self.carried {
             let shares = one.shares.iter().copied().filter(|(node, _)| volume(*node) > 0.0);
@@ -277,8 +409,7 @@ impl Vibration {
             carried.push(Component { shares, ..one.clone() });
         }
         let own = self.at.iter().map(|node| self.density * volumes[*node as usize]);
-        let masses = Masses::new(try_collect(own)?, &self.places, &carried)?;
-        let mut held = self.held(on, masses)?;
+        let mut held = self.held(on, stands, try_collect(own)?, &carried)?;
         let search = Search::new(cx, &held, &self.places, 1, 0.0, self.last()?)?;
         match found(cx, search.rough(EXACT, power), &mut held) {
             Err(JobError::NotConverged { .. }) => Ok(None),
@@ -288,7 +419,7 @@ impl Vibration {
 
     /// Notes the nodes that carry a mass.
     fn mark(&self, to: &mut [bool]) {
-        let all = self.carried.iter().flat_map(|one| &one.shares);
+        let all = self.bearers.nodes.iter();
         all.for_each(|(node, _)| to[self.at[*node as usize] as usize] = true);
     }
 }
@@ -363,7 +494,8 @@ impl Optimization {
         let contact = self.contact(0).to_vec();
         self.on.set_contact(&contact);
         self.on.set_solid(cx, &density, level)?;
-        vibration.of_finished(cx, &mut *self.on, &volumes)
+        let stands = Stands::Finished(&density, level);
+        vibration.of_finished(cx, &mut *self.on, stands, &volumes)
     }
 }
 
@@ -428,7 +560,7 @@ mod tests {
         job.on.set_density(&cx, &job.physical).unwrap();
         let mut vibration = job.vibration.take().unwrap();
         let [known, found] = [1, AFRESH].map(|number| {
-            vibration.shapes = vec![vibration.places.iter().flat_map(|x| [x[0], 0.0, 0.0]).collect()];
+            vibration.shapes = vec![(0, vibration.places.iter().flat_map(|x| [x[0], 0.0, 0.0]).collect())];
             let design = vibration.of_design(&cx, &mut *job.on, [&job.physical, &job.slope], number);
             design.unwrap().slowest
         });

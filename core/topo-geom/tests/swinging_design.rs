@@ -4,7 +4,7 @@ mod support;
 
 use support::*;
 use topo_core::job::{CancelWord, Context, JobError, Status};
-use topo_core::opt::Iteration;
+use topo_core::opt::{Iteration, State};
 use topo_core::pool::NativePool;
 use topo_core::problem::{Material, Parameters};
 use topo_core::symmetry::Turn;
@@ -49,6 +49,7 @@ fn end(surface: &Surface, at: f64) -> Vec<u32> {
 }
 
 /// A rod along x, held at x = 0
+#[derive(Clone)]
 struct Rod {
     size: [f64; 3],
     cell: f64,
@@ -65,6 +66,7 @@ struct Rod {
     weighs: bool,
     together: Vec<Vec<usize>>,
     coarse: Option<Coarse>,
+    from: Option<State>,
     parameters: Parameters,
 }
 
@@ -83,6 +85,7 @@ fn rod() -> Rod {
         weighs: false,
         together: vec![],
         coarse: None,
+        from: None,
         parameters: PARAMETERS,
     }
 }
@@ -157,7 +160,7 @@ impl Rod {
         };
         let start = Start {
             parameters: self.parameters,
-            from: None,
+            from: self.from.clone(),
             keeps_best: false,
             kept: None,
             coarse: self.coarse,
@@ -293,6 +296,138 @@ fn a_light_part_swings_as_fast_as_asked_for() {
             assert!(again > 0.95 * 150.0 && last.volume < 0.45, "{again} {last:?}");
         });
     }
+}
+
+/// Only the planes that have the same masses, loads and supports on both sides divide what is computed. The slowest vibration is not
+/// symmetric to them, and still it is that of the whole.
+#[test]
+fn the_planes_that_fit_the_devices_divide_the_part() {
+    let pair = |[low, high]: [f64; 2]| vec![(low, [90.0, 10.0, 0.0]), (high, [90.0, 10.0, 20.0])];
+    let (both, across) = (vec![Turn::mirror(1), Turn::mirror(2)], Turn::diagonal([1, 2], false));
+    let near = Coarse {
+        iterations: 12,
+        near: Some(10.0),
+    };
+    for (one, copies) in [
+        (rod(), 2),
+        (
+            Rod {
+                devices: pair([1e-3; 2]),
+                ..rod()
+            },
+            4,
+        ),
+        (
+            Rod {
+                devices: pair([1e-3, 2e-3]),
+                ..rod()
+            },
+            2,
+        ),
+        (
+            Rod {
+                devices: vec![(1e-3, [90.0, 12.0, 10.0])],
+                ..rod()
+            },
+            2,
+        ),
+        (
+            Rod {
+                devices: vec![],
+                forces: vec![[0.0, 400.0, 0.0]],
+                ..rod()
+            },
+            4,
+        ),
+        (
+            Rod {
+                devices: pair([1e-3; 2]),
+                coarse: Some(near),
+                ..rod()
+            },
+            4,
+        ),
+        (
+            Rod {
+                devices: pair([1e-3; 2]),
+                on_mesh: true,
+                ..rod()
+            },
+            4,
+        ),
+        (
+            Rod {
+                devices: vec![],
+                on_mesh: true,
+                chosen: vec![across],
+                ..rod()
+            },
+            1,
+        ),
+    ] {
+        let chosen = if one.chosen.is_empty() {
+            both.clone()
+        } else {
+            one.chosen.clone()
+        };
+        let share = Rod {
+            // Cubes twice as large have to fit between the planes as well.
+            cell: if one.coarse.is_some() { 2.5 } else { 10.0 / 3.0 },
+            chosen,
+            parameters: Parameters {
+                volume_fraction: 0.3,
+                max_iterations: 24,
+                ..PARAMETERS
+            },
+            ..one
+        };
+        on(4, |cx| {
+            let (rows, run) = share.go(cx);
+            let mut all = Rod {
+                chosen: vec![],
+                ..share.clone()
+            };
+            if share.coarse.is_none() {
+                // With a design of the whole to begin with, all of it is computed.
+                all.from = Some(all.start(cx, |pull| pull).unwrap().job().state().clone());
+                all.chosen = share.chosen.clone();
+            }
+            let (expected, whole) = all.go(cx);
+            let cells = |run: &Run| run.job().state().design.len();
+            assert_eq!(copies * cells(&run), cells(&whole));
+            for (a, b) in rows.iter().zip(&expected) {
+                close(a.frequency.unwrap(), b.frequency.unwrap(), 2e-3);
+            }
+        });
+    }
+}
+
+/// Up to version 1.14 the whole part was computed.
+#[test]
+fn a_saved_run_of_the_whole_goes_on() {
+    let rows = |rod: &Rod| {
+        on(4, |cx| {
+            let (rows, run) = rod.go(cx);
+            (rows, run.job().state().clone())
+        })
+    };
+    let until = |max_iterations| Parameters {
+        volume_fraction: 0.3,
+        max_iterations,
+        ..PARAMETERS
+    };
+    let (_, saved) = rows(&Rod {
+        parameters: until(5),
+        ..rod()
+    });
+    let cells = saved.design.len();
+    let (after, state) = rows(&Rod {
+        from: Some(saved),
+        chosen: vec![Turn::mirror(1)],
+        parameters: until(8),
+        ..rod()
+    });
+    assert_eq!((after.len(), state.design.len()), (3, cells));
 }
 
 /// With a device, though no force acts

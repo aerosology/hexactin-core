@@ -262,7 +262,7 @@ Parts, their files and conditions.
 | `place/bolt.rs` | `holes` for bolts, and where head and nut push. |
 | `place/bolts.rs` | `bolts`: the springs of heads and walls, and the pockets of heads inside of their holes. |
 | `place/acts.rs` | `Acts`, `Effect`: what each condition does to the finished part. |
-| `place/symmetry.rs` | `symmetries`: which ones a part and its loads have, all alike or each load by itself; `turns`; `mirrored_loads`; `half_alone` for one half. |
+| `place/symmetry.rs` | `symmetries`: which ones a part and its loads have, all alike or each load by itself; `masses_fall_onto_themselves`; `turns`; `mirrored_loads`; `half_alone` for one half. |
 | `place/thin.rs` | `thin`: walls with fewer than three cells. |
 | `place/groups.rs` | `Groups`: which cells hang together. |
 | `place/cubes.rs` | `cubes`: the cells of a part as a mesh. |
