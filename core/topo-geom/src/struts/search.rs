@@ -186,7 +186,7 @@ fn changes(case: &Case, settings: &Settings, layout: &Layout) -> Vec<(Kind, Layo
     all.extend(
         joined
             .iter()
-            .filter_map(|both| Some((Kind::Join, layout.joined(both)?))),
+            .filter_map(|both| Some((Kind::Join, layout.joined(both, case.planes)?))),
     );
     let is_free = |from: Vec3, to: Vec3, pads: [Option<usize>; 2]| {
         length(sub(from, to)) > 0.6 * settings.far

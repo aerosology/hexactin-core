@@ -130,9 +130,12 @@ pub fn passing(case: &Case, layout: &Layout, least: f64) -> Vec<Passing> {
 }
 
 impl Layout {
-    /// With a joint in common where the two are the nearest to each other. `None` if they have different pads there
-    pub fn joined(&self, Passing { bars, at }: &Passing) -> Option<Self> {
+    /// With a joint in common where the two are the nearest to each other. `None` if they have different pads there, or if one of them would leave a
+    /// plane of symmetry, which is where its mirror image joins it
+    pub fn joined(&self, Passing { bars, at }: &Passing, planes: [bool; 3]) -> Option<Self> {
         let mut layout = self.clone();
+        let is_in = |j: usize, d: usize| planes[d] && self.joints[j][d] == 0.0;
+        let leaves = |from: &[usize], to: usize| (0..3).any(|d| from.iter().all(|j| is_in(*j, d)) && !is_in(to, d));
         // An end that is close to that place becomes the joint.
         let ends = [0, 1].map(|k| {
             let (own, t) = (self.bars[bars[k]], at[k]);
@@ -146,19 +149,27 @@ impl Layout {
         });
         match ends {
             [None, None] => {
-                let joint = layout.divide(bars[0], scale(add(places[0], places[1]), 0.5));
+                let mut place = scale(add(places[0], places[1]), 0.5);
+                for (d, x) in place.iter_mut().enumerate() {
+                    if bars.iter().any(|bar| self.bars[*bar].iter().all(|j| is_in(*j, d))) {
+                        *x = 0.0;
+                    }
+                }
+                let joint = layout.divide(bars[0], place);
                 let second = layout.divide(bars[1], places[1]);
                 layout.replace(second, joint);
             }
             [Some(joint), None] | [None, Some(joint)] => {
                 let other = usize::from(ends[0].is_some());
+                if leaves(&self.bars[bars[other]], joint) {
+                    return None;
+                }
                 let second = layout.divide(bars[other], places[other]);
                 layout.replace(second, joint);
             }
             [Some(a), Some(b)] => match [a, b].map(|j| self.pads[j]) {
-                [_, None] => layout.replace(b, a),
-                [None, _] => layout.replace(a, b),
-                [a_pad, b_pad] if a_pad == b_pad => layout.replace(b, a),
+                [a_pad, b_pad] if (b_pad.is_none() || a_pad == b_pad) && !leaves(&[b], a) => layout.replace(b, a),
+                [a_pad, b_pad] if (a_pad.is_none() || a_pad == b_pad) && !leaves(&[a], b) => layout.replace(a, b),
                 _ => return None,
             },
         }
@@ -272,7 +283,7 @@ mod tests {
             let of = layout(&joints, bars);
             let all = passing(&case([false; 3]), &of, 1.0);
             assert_eq!(all.len(), 1);
-            of.joined(&all[0]).unwrap()
+            of.joined(&all[0], [false; 3]).unwrap()
         };
         let both = joined(&[[0, 1], [2, 3]]);
         assert_eq!((both.bars.len(), both.joints[7]), (4, [5.0, 0.2, 0.0]));
@@ -288,11 +299,37 @@ mod tests {
         assert!(passing(&case([false; 3]), &both, 1.0).is_empty());
 
         let mut feet = layout(&joints, &[[0, 1], [5, 6]]);
-        let on = |feet: &Layout| feet.joined(&passing(&case([false; 3]), feet, 1.0)[0]);
+        let on = |feet: &Layout| feet.joined(&passing(&case([false; 3]), feet, 1.0)[0], [false; 3]);
         (feet.pads[1], feet.pads[5]) = (Some(0), Some(0));
         let count = on(&feet).unwrap().bars.iter().filter(|ends| ends.contains(&5)).count();
         assert!(count == 2 || count == 0);
         feet.pads[5] = Some(1);
         assert!(on(&feet).is_none(), "different pads");
+    }
+
+    #[test]
+    fn a_strut_in_a_plane_of_symmetry_stays_there() {
+        let joints = [
+            [0.0; 3],
+            [0.0, 10.0, 0.0],
+            [0.6, 5.0, -5.0],
+            [0.6, 5.0, 5.0],
+            [0.6, 5.0, 0.0],
+            [0.4, 10.5, 0.0],
+            [5.0, 10.5, 0.0],
+        ];
+        let planes = [true, false, false];
+        let joined = |bars: &[[usize; 2]]| {
+            let of = layout(&joints, bars);
+            let all = passing(&case(planes), &of, 1.0);
+            of.joined(all.iter().find(|both| both.bars[0] != both.bars[1]).unwrap(), planes)
+        };
+        let cross = joined(&[[0, 1], [2, 3]]).unwrap();
+        assert_eq!((cross.bars.len(), cross.joints[7]), (4, [0.0, 5.0, 0.0]));
+        assert!(joined(&[[0, 1], [4, 3]]).is_none(), "its end is beside the plane");
+        for bars in [[[0, 1], [5, 6]], [[5, 6], [0, 1]]] {
+            let ends = joined(&bars).unwrap();
+            assert!(ends.bars.iter().all(|ends| ends.contains(&1)), "{:?}", ends.bars);
+        }
     }
 }
