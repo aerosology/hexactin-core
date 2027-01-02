@@ -15,7 +15,7 @@ const HALF_OF_MESH = 2;
 const ROUNDING = 1e-9;
 
 /** Along the pocket from its floor, and two directions across it, all of length 1. */
-export function frameOf({ from, to }: Pocket): { readonly u: Point; readonly v: Point; readonly along: Point; readonly length: number } {
+export function frameOf({ from, to }: Pick<Pocket, 'from' | 'to'>): { readonly u: Point; readonly v: Point; readonly along: Point; readonly length: number } {
   const way = minus(to, from);
   const length = Math.hypot(...way);
   const along: Point = [way[0] / length, way[1] / length, way[2] / length];
