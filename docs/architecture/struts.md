@@ -173,16 +173,21 @@ flowchart LR
 
 With symmetry only the joints of the computed share are determined, the others are their mirror images.
 
-Afterwards the volume has to lie between 99 and 104 % of that of the part of triangles, which has a little less because its corners lie on the surface.
-If it does not, if the faces of a joint do not fit, or if a zone has no exact faces, the joints are written as plane facets, and `smooth` of the result
-is `false`. Without `shape` this is always the case.
+Afterwards the solid needs as many bodies as the part of triangles, and its volume has to lie between 99 and 104 % of the volume of that part, which has
+a little less because its corners lie on the surface. If one of them is wrong, if the faces of a joint do not fit, or if a zone has no exact faces, the
+joints are written as plane facets, and `smooth` of the result is `false`. Without `shape` this is always the case.
 
 Two parts:
 
-| Part | Faces in the STEP file | Of these cylinders | File size | Difference in volume from the part of triangles |
-|---|---|---|---|---|
-| Frame, thinnest strut 5 mm | 334 | 48 | 10 MB | +0.2 % |
-| Bracket, thinnest strut 1 mm | 1,357 | 136 | 31 MB | +0.8 % |
+| Part | Faces in the STEP file | Of these cylinders | File size |
+|---|---|---|---|
+| Frame, thinnest strut 5 mm | 358 | 48 | 9 MB |
+| Bracket, thinnest strut 1 mm | 1,319 | 142 | 19 MB |
+
+The volume of the bracket is 1.1 % larger than that of its part of triangles.
+
+The smooth faces do not fit every layout: a joint fails if its surface cannot be seen from one place, for example where several struts meet at a ring, or
+if it is very close to another joint. They fitted five of six designs of this bracket with different settings, but only two of nine of the frame.
 
 The file of the bracket was analyzed independently, with tetrahedra of 0.5 mm. In the struts and joints the stress was at most 564 N/mm², with a limit
 of 587 N/mm². It was higher at sharp inner edges of the original part, see [Accuracy and limits](#accuracy-and-limits).
