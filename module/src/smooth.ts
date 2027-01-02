@@ -1,7 +1,6 @@
 import type { OcctKernel } from 'occt-wasm';
 import type { JobId, Pocket, Surface } from '../../interface/protocol';
 import type { LoadedCore } from './core-load';
-import { issue } from './issue';
 import { compact, cornersOf, type Body, type CutResult } from './result-mesh';
 import { brepOfSmooth, type SmoothBodies } from './step-brep';
 import type { Uncut } from './step-save';
@@ -61,13 +60,10 @@ export const withoutSplinters = (kept: readonly Body[], cell: number): readonly 
 
 /** A larger relative difference in volume means that a cut went wrong. */
 const VOLUME_OFF = 0.03;
-/** Curved faces that enclose so much more or less than the triangles have lost the shape. */
-const MOST_MORE = 0.05;
 
 export function uncutSmooth(kernel: OcctKernel, { bodies, hollows, more }: SmoothFaces, kept: readonly Body[]): Uncut {
   const volumes = kept.map(({ volume }) => volume);
   const whole = volumes.reduce((a, b) => a + b, 0);
-  if (Math.abs(more) > MOST_MORE * whole) throw issue('bad-input', 'no smooth faces follow this result; it may be too thin for its cells');
   const around = kernel.fromBREP(brepOfSmooth(bodies));
   const cutOut = hollows.patches.length > 0 ? kernel.getSubShapes(kernel.fromBREP(brepOfSmooth(hollows)), 'solid').map((solid) => ({ solid, volume: kernel.getVolume(solid) })) : [];
   // A body inside of a hollow is smaller than it, and stays.

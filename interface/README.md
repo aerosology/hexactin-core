@@ -16,7 +16,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.14.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.17.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -117,14 +117,23 @@ From version 1.9.0 on a result can be rebuilt as round struts. Input and results
 
 Both keep the optimization of the core, so `resume` is still possible afterwards. To save the part, its surface `around` is passed to `save-result`. For a
 STEP file `struts` of the result should be passed as well: from version 1.12.0 on the struts then become true cylinders, with few plane facets at the joints
-between them. An older core ignores the field and writes every triangle of `around` as a facet, which yields a file several times as large. The
-method is described in [Rebuilding a result as struts](../docs/architecture/struts.md).
+between them. An older core ignores the field and writes every triangle of `around` as a facet, which yields a file several times as large. With `shape` of
+the result, from version 1.15.0 on, the joints get smooth faces instead of facets, and `smooth` of the saved file tells whether this succeeded. A page that
+keeps the struts keeps `shape` with them, as it is: the numbers have no other use, and a core that does not know them falls back to facets. The method is
+described in [Rebuilding a result as struts](../docs/architecture/struts.md).
 
 ### Surface
 
 From version 1.10.0 on `adjust-surface` moves the surface of a result evenly until the strictest of its limits just holds: a stress, a displacement or a
 natural frequency. Input and result are defined in [adjust.ts](adjust.ts). It takes the same result as `recalculate`, keeps the optimization of the core, and
 its surface `around` is passed to `save-result`. The method is described in [Adjusting the surface](../docs/architecture/adjust.md).
+
+### Curved faces
+
+From version 1.16.0 on `save-result` with `smooth` writes a STEP file whose free surface consists of curved faces instead of triangles. `deviation` is then how
+far these may be from the surface of the result and has to be above zero; a fifth of a cell is a good value. A few places can be farther off, and `farthest`
+of the result tells how far. An older core ignores the field and writes plane facets, so the page has to check `capabilities.version`. The method is
+described in [Curved faces for STEP](../docs/architecture/smooth.md).
 
 ### Finished part
 
