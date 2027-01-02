@@ -15,9 +15,6 @@
 //! Of a symmetric part a share is enough. Its movements are of several kinds, each kept or reversed at each of the planes, and neither K nor G
 //! joins two kinds. One search goes through all of them, so that only the largest values of the whole part are made exact, not those of each kind.
 //!
-//! Of a symmetric part a share is enough. Its movements are of several kinds, each kept or reversed at each of the planes, and neither K nor G
-//! joins two kinds. One search goes through all of them, so that only the largest values of the whole part are made exact, not those of each kind.
-//!
 //! All vectors are in double precision: a movement without its share of all others is small, and with less precision its forces no longer
 //! belong to it. On slender struts that put values up to 20 % off.
 
@@ -54,9 +51,6 @@ const NEW: f64 = 1e-4;
 const MORE_ROUNDS: usize = 10;
 /// One this close below the least that is wanted may be that one, but for rounding.
 const ALIKE: f64 = 0.999;
-/// A kind has nothing as large as what was found if its largest value lies below by so many times what is wrong with it. With 2, four of 3000
-/// rows as in the test of this lost their largest value.
-const FAR: f64 = 3.0;
 const NOTHING: f64 = 1e-10;
 /// Of a direction this much has to be left, beside others, for it to count.
 const ALONG: f64 = 1e-6;
@@ -126,9 +120,6 @@ pub struct Known {
     /// K times the movement, with the stiffness of this part
     pub held: Vec<f64>,
 }
-
-/// With its kind
-pub type Start = (usize, Vec<f64>);
 
 #[derive(Clone, Debug)]
 pub struct Found {
