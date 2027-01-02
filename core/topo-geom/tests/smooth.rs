@@ -307,6 +307,26 @@ fn bars_in_all_directions_get_faces_and_keep_their_volume() {
     });
 }
 
+/// The deviation allows faces that are near everywhere and yet take much from a strut with few cells across.
+#[test]
+fn a_thin_strut_keeps_its_volume() {
+    with_threads(4, |cx| {
+        for (major, minor) in [(3.5, 1.0), (5.0, 1.2), (5.0, 0.8)] {
+            let ring = |p: Vec3| {
+                let q = [p[0] - 8.1, p[1] - 8.2, p[2] - 5.1];
+                (q[0].hypot(q[1]) - major).hypot(q[2]) - minor
+            };
+            let skin = faces([16, 16, 10], 1.0, &ring, 0.3, cx).unwrap();
+            let volume = 2.0 * std::f64::consts::PI.powi(2) * major * minor * minor;
+            assert!(
+                skin.more.abs() < 0.04 * volume,
+                "{major} {minor}: {}",
+                skin.more / volume
+            );
+        }
+    });
+}
+
 /// The bar leaves a splinter between its surface and a side of the part, far thinner than a cell.
 #[test]
 fn a_splinter_at_a_side_is_not_missed() {

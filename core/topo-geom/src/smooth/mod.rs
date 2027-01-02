@@ -134,6 +134,10 @@ const GOOD: f64 = 2.0;
 /// In cells of the optimization: what is farther off is worse than what has more folds, and beyond the second one walls are missing.
 const FAR: f64 = 0.5;
 const MOST: f64 = 0.75;
+/// Shares of the volume that the faces may enclose more or less than the triangles: a thin strut can lose much although all is near.
+/// Beyond the first one other faces are better, beyond the second one none are made.
+const MORE: f64 = 0.05;
+const MOST_MORE: f64 = 0.1;
 /// In cells: what is as close as this to a side of the part may be a splinter between both, and is not missed.
 const SPLINTER: f64 = 0.1;
 /// Shares of a side at which a patch is measured
@@ -171,6 +175,7 @@ pub fn smooth(shape: &Shape<'_>, uncut: &Surface, deviation: f64, cx: &Context<'
         cell,
         deviation,
     };
+    let volume = volume(shape.surface);
     let mut best: Option<(Skin, usize)> = None;
     let wide = Some(WIDEST * deviation).filter(|wide| *wide > WIDER * cell);
     for size in wide.into_iter().chain(FINER.map(|finer| finer * cell)) {
@@ -203,10 +208,11 @@ pub fn smooth(shape: &Shape<'_>, uncut: &Surface, deviation: f64, cx: &Context<'
             }
             skin.more += 0.5 * out * length(cross(sub(*b, *a), sub(*c, *a)));
         }
-        let is_good = result.is_good(folds, skin.farthest);
-        let rank = |skin: &Skin, folds: usize| (skin.farthest > FAR * cell, folds, skin.farthest);
+        let keeps = |skin: &Skin, share: f64| skin.more.abs() <= share * volume;
+        let is_good = result.is_good(folds, skin.farthest) && keeps(&skin, MORE);
+        let rank = |skin: &Skin, folds: usize| (skin.farthest > FAR * cell || !keeps(skin, MORE), folds, skin.farthest);
         let is_better = |(known, its): &(Skin, usize)| rank(&skin, folds) < rank(known, *its);
-        if (is_good || skin.farthest <= MOST * cell) && best.as_ref().is_none_or(is_better) {
+        if (is_good || skin.farthest <= MOST * cell && keeps(&skin, MOST_MORE)) && best.as_ref().is_none_or(is_better) {
             best = Some((skin, folds));
         }
         if is_good {
@@ -217,6 +223,16 @@ pub fn smooth(shape: &Shape<'_>, uncut: &Surface, deviation: f64, cx: &Context<'
         Some((skin, _)) => Ok(skin),
         None => bad("no smooth faces follow this result; it may be too thin for its cells"),
     }
+}
+
+/// Of a closed surface
+fn volume(surface: &Surface) -> f64 {
+    let origin = surface.points.first().copied().unwrap_or_default();
+    let of = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|p| sub(surface.points[p as usize], origin));
+        dot(a, cross(b, c)) / 6.0
+    };
+    surface.triangles.iter().map(of).sum()
 }
 
 fn numbered(corners: Vec<[Vec3; 3]>, cx: &Context<'_>) -> Result<Option<Triangles>, JobError> {
