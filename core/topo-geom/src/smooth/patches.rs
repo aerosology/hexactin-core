@@ -5,20 +5,23 @@
 //! with the ends of the edges in one plane. They meet along the same curve there, and nearly without an angle.
 
 use super::quads::Quads;
-use super::{across, feet};
+use super::{across, each, feet, foot, middle, numbered, through, ways};
+use crate::place::tree::Tree;
 use crate::struts::Triangles;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use topo_core::job::{Context, JobError, try_vec};
 
 /// Rounds after which places farther off than allowed begin to count more, and how much at most
-const FREE_ROUNDS: usize = 10;
+const FREE_ROUNDS: usize = 8;
 const MOST_WEIGHT: f64 = 20.0;
 /// Price of an uneven mesh of control points against the distance to the surface
 const FAIR: f64 = 1.0;
 /// Rounds of the fit: each moves the patches to the places that are nearest to them now.
-const ROUNDS: usize = 30;
+const ROUNDS: usize = 20;
+/// After so many rounds each time, what the patches have missed is looked for.
+const LOOK: usize = 3;
 /// Steps of the solver in each round, and where it stops
 const STEPS: usize = 40;
 const SOLVED: f64 = 1e-3;
@@ -214,29 +217,37 @@ impl Sparse {
 
     /// The same with any number of threads, as each row is summed by one
     fn times(&self, x: &[Vec3], cx: &Context<'_>) -> Result<Vec<Vec3>, JobError> {
-        const AT_ONCE: usize = 512;
-        let mut all = try_vec([0.0; 3], self.starts.len() - 1)?;
-        let pieces: Vec<Mutex<&mut [Vec3]>> = all.chunks_mut(AT_ONCE).map(Mutex::new).collect();
-        cx.pool.run(pieces.len(), 1, &|k| {
-            let Ok(mut piece) = pieces[k].lock() else { return };
-            for (n, to) in (k * AT_ONCE..).zip(piece.iter_mut()) {
-                let add_to = |sum, (p, w): &(u32, f64)| add(sum, scale(x[*p as usize], *w));
-                *to = self.row(n).iter().fold([0.0; 3], add_to);
-            }
-        });
-        Ok(all)
+        each(self.starts.len() - 1, cx, &|n| {
+            let add_to = |sum, (p, w): &(u32, f64)| add(sum, scale(x[*p as usize], *w));
+            self.row(n).iter().fold([0.0; 3], add_to)
+        })
     }
 }
 
-/// Control points whose patches follow the surface `onto`. `weight`: how much a place on it counts
-pub fn fitted(
-    layout: &Quads,
-    rules: &Rules,
-    onto: &Triangles,
-    deviation: f64,
-    weight: &(dyn Fn(Vec3) -> f64 + Sync),
-    cx: &Context<'_>,
-) -> Result<Vec<Vec3>, JobError> {
+/// What the patches follow
+pub struct Target<'a> {
+    /// The surface that goes on beyond the part
+    pub onto: &'a Triangles,
+    /// The surface of the result, and how far it may be from the other one
+    pub free: &'a Triangles,
+    pub reach: f64,
+    /// Triangles of `onto` inside of the part
+    pub inside: &'a [[Vec3; 3]],
+    /// How much a place on it counts
+    pub weight: &'a (dyn Fn(Vec3) -> f64 + Sync),
+    pub deviation: f64,
+}
+
+/// Control points whose patches follow a surface
+pub fn fitted(layout: &Quads, rules: &Rules, to: &Target<'_>, cx: &Context<'_>) -> Result<Vec<Vec3>, JobError> {
+    let Target {
+        onto,
+        free,
+        inside,
+        weight,
+        deviation,
+        ..
+    } = *to;
     let (points, quads) = (&layout.points, &layout.quads);
     let shares = [0, 1, 2, 3].map(|n| bernstein(n as f64 / PLACES as f64));
     let places = Sparse::new((0..quads.len() * PLACES * PLACES).map(|n| {
@@ -277,10 +288,60 @@ pub fn fitted(
     };
     let product = |a: &[Vec3], b: &[Vec3]| a.iter().zip(b).map(|(a, b)| dot(*a, *b)).sum::<f64>();
     let mut x = points.clone();
+    // Nothing draws the patches to what none of them is near, such as the end of a fin. Each such place draws the nearest one of theirs.
+    let mut missed = BTreeSet::new();
+    let pulls = |now: &[Vec3], patches: &[Poles], missed: &mut BTreeSet<usize>| -> Result<Vec<(u32, Vec3)>, JobError> {
+        if let Some(around) = numbered(patches.iter().flat_map(through).collect(), cx)? {
+            let ways = ways(inside, &around, cx)?;
+            missed.extend((0..ways.len()).filter(|n| ways[*n].0 > deviation));
+        }
+        let all: Vec<[Vec3; 3]> = missed.iter().map(|n| inside[*n]).collect();
+        let tree = Tree::new(now.len(), &|n| [now[n as usize]; 3], cx)?;
+        let nearest = each(all.len(), cx, &|n| {
+            let (middle, normal) = middle(all[n]);
+            let best = Cell::new((f64::INFINITY, 0));
+            tree.nearest(middle, &|k| {
+                if dot(sides[k as usize / of_place], normal) < 0.0 {
+                    return f64::INFINITY;
+                }
+                let off = length(sub(now[k as usize], middle));
+                if off < best.get().0 {
+                    best.set((off, k));
+                }
+                off
+            });
+            (best.get(), middle)
+        })?;
+        let mut farthest = BTreeMap::<u32, (f64, Vec3)>::new();
+        for ((off, k), p) in nearest {
+            let known = farthest.entry(k).or_insert((0.0, p));
+            if off.is_finite() && off > known.0 {
+                *known = (off, p);
+            }
+        }
+        Ok(farthest
+            .into_iter()
+            .filter(|(_, (off, _))| *off > 0.0)
+            .map(|(k, (_, p))| (k, p))
+            .collect())
+    };
+    let mut pulled = vec![];
     for round in 0..ROUNDS {
         cx.check_cancelled()?;
         let now = places.times(&x, cx)?;
         let mut feet = feet(onto, &now, &|n| sides[n / of_place], cx)?;
+        // The surface itself rather than the one made from it, whose triangles cut off a little of every strut once more
+        feet = each(now.len(), cx, &|n| {
+            let exact = (first[n] == 1.0).then(|| foot(free, now[n], sides[n / of_place]));
+            let near = exact.flatten().filter(|p| length(sub(*p, feet[n])) < to.reach);
+            near.unwrap_or(feet[n])
+        })?;
+        if round >= LOOK && round % LOOK == 0 {
+            pulled = pulls(&now, &rules.patches(&x), &mut missed)?;
+        }
+        for (k, p) in &pulled {
+            feet[*k as usize] = *p;
+        }
         if round >= FREE_ROUNDS {
             for (n, to) in weights.iter_mut().enumerate() {
                 let off = length(sub(now[n], feet[n])) / deviation;

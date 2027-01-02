@@ -5,7 +5,7 @@ import type { SaveResultResult, SaveResultSpec, Surface } from '../../interface/
 import type { Struts } from '../../interface/struts';
 import { cutResult, loadCutter, stlOf, type CutResult } from './result-mesh';
 import { tidy } from './result-tidy';
-import { uncutSmooth, type SmoothFaces } from './smooth';
+import { uncutSmooth, withoutSplinters, type SmoothFaces } from './smooth';
 import { kernelIssue, loadKernel } from './step-file';
 import { cutWithPart, partInStep, solidOf, uncutOf, uncutStruts, type Shape, type StrutFaces } from './step-save';
 import { uncutShape, type StrutShape } from './strut-shape';
@@ -19,7 +19,7 @@ const leastBodyOf = ({ diameters }: Struts) => (diameters.reduce((a, b) => Math.
 
 /** `facesOf`: a part made of struts with flat facets, `smoothOf`: with smooth faces, if it can have them, `curvedOf`: curved faces for any result */
 export async function createSaving(
-  { format, surface: part, deviation, held, loaded, moved, pockets = [], bytes: original, struts, shape, smooth = false }: SaveResultSpec,
+  { format, surface: part, grid, deviation, held, loaded, moved, pockets = [], bytes: original, struts, shape, smooth = false }: SaveResultSpec,
   resultOf: () => Surface, facesOf: (around: Surface, struts: Struts) => StrutFaces, smoothOf: (shape: Float64Array) => StrutShape | null,
   curvedOf: (cut: CutResult) => SmoothFaces,
 ): Promise<RunningJob> {
@@ -52,11 +52,12 @@ export async function createSaving(
 
   function* solidOfCurves(kernel: OcctKernel, faces: SmoothFaces, cut: CutResult): Generator<number, Shape> {
     if (faces.bodies.patches.length + faces.hollows.patches.length + (original ? 0 : part.triangles.length / 3) > MOST.faces) throw tooLarge();
+    const kept = withoutSplinters(cut.kept, Math.max(...grid.size));
     yield 0.2;
     const whole = partInStep(kernel, original ?? part, pockets);
     yield 0.35;
-    const solid = yield* cutWithPart(kernel, whole, uncutSmooth(kernel, faces, cut), { kept: cut.kept, loose: [] }); // the loose ones have no faces
-    if (kernel.subShapeCount(solid, 'solid') !== cut.kept.length) throw issue('bad-input', 'curved faces join or divide bodies of this result. A smaller largest deviation may help');
+    const solid = yield* cutWithPart(kernel, whole, uncutSmooth(kernel, faces, kept), { kept, loose: [] }); // the loose ones have no faces
+    if (kernel.subShapeCount(solid, 'solid') !== kept.length) throw issue('bad-input', 'curved faces join or divide bodies of this result. A smaller largest deviation may help');
     return solid;
   }
 
@@ -80,8 +81,9 @@ export async function createSaving(
     const about = { kind: 'save-result', volume: kept.reduce((sum, { volume }) => sum + volume, 0), bodies: kept.length, loose: loose.length, joined, faces } as const;
     if (!kernel) return { ...about, bytes: new Uint8Array(stlOf(tidy(surface, kept.flatMap(({ shells }) => shells.flat())))) };
     yield 0.1;
-    // Without a free face there is nothing to smooth.
-    const curved = isCurved && faces.ofResult > 0 ? curvedOf(cut) : null;
+    const made = isCurved ? curvedOf(cut) : null;
+    // A result that fills the part has nothing to smooth.
+    const curved = made && made.bodies.patches.length > 0 ? made : null;
     const { solid, isSmooth } = ofStruts ? yield* solidOfStruts(kernel, around, ofStruts, cut)
       : curved ? { solid: yield* solidOfCurves(kernel, curved, cut), isSmooth: true }
       : { solid: yield* solidOfResult(kernel, cut), isSmooth: false };

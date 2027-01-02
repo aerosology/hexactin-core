@@ -96,10 +96,27 @@ describe('a STEP file of curved faces', () => {
     expect(read(loose.bytes).volume / BAR).toBeCloseTo(0.99, 2);
   });
 
-  it('is the part itself where nothing of its surface is free', async () => {
-    const file = read((await save(() => 9)).bytes);
-    expect(file).toMatchObject({ isValid: true, solids: 1, planes: 6, faces: 6 });
-    expect(file.volume).toBeCloseTo(SIZE[0] * SIZE[1] * SIZE[2], 6);
+  it('keeps a body inside of the hollow of another one, and a thin fin', async () => {
+    const from = ([x, y, z]: Vec3) => Math.hypot(x - 10, y - 6, z - 5);
+    const none = new Uint32Array();
+    const nested = await save((p) => Math.max(Math.min(4.6 - from(p), from(p) - 3.4), 2 - from(p)), { held: none, loaded: none, cell: 0.5 });
+    const file = read(nested.bytes);
+    expect(file).toMatchObject({ isValid: true, solids: 2 });
+    expect(file.volume / (4 / 3 * Math.PI * (4.6 ** 3 - 3.4 ** 3 + 2 ** 3))).toBeCloseTo(1, 1);
+
+    const fin = ([x, y, z]: Vec3) => Math.max(2.3 - z, Math.min(0.5 - Math.abs(y - 6.2), 3 - Math.abs(x - 10.2), 8.3 - z));
+    const [stl, step] = [await save(fin, { format: 'stl', deviation: 0 }), await save(fin)];
+    expect(stl.volume - 2.3 * SIZE[0] * SIZE[1]).toBeGreaterThan(20);
+    expect(Math.abs(read(step.bytes).volume - stl.volume)).toBeLessThan(4);
+  });
+
+  it('is the part itself where nothing of its surface is free, also with a pocket', async () => {
+    const pocket = { from: [10, 6, -1], to: [10, 6, 11], radius: 1.5 } as const;
+    const [full, bored] = [read((await save(() => 9)).bytes), read((await save(() => 9, { pockets: [pocket] })).bytes)];
+    expect(full).toMatchObject({ isValid: true, solids: 1, planes: 6, faces: 6 });
+    expect(full.volume).toBeCloseTo(SIZE[0] * SIZE[1] * SIZE[2], 6);
+    expect(bored.isValid).toBe(true);
+    expect((full.volume - bored.volume) / (10 * Math.PI * 1.5 ** 2)).toBeCloseTo(1, 1);
   });
 
   it('is refused without a deviation', async () => {

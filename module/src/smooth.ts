@@ -1,7 +1,7 @@
 import type { OcctKernel } from 'occt-wasm';
 import type { JobId, Pocket, Surface } from '../../interface/protocol';
 import type { LoadedCore } from './core-load';
-import { compact, cornersOf, type CutResult } from './result-mesh';
+import { compact, cornersOf, type Body, type CutResult } from './result-mesh';
 import { brepOfSmooth, type SmoothBodies } from './step-brep';
 import type { Uncut } from './step-save';
 
@@ -14,9 +14,11 @@ export interface SmoothFaces {
   readonly hollows: SmoothBodies;
   /** From a place on the faces to the surface of the result. */
   readonly farthest: number;
+  /** About the volume that they enclose more than the surface of the result */
+  readonly more: number;
 }
 
-/** Loose bodies get none. */
+/** Loose bodies get none, and there are none at all if the result fills the part. */
 export function smoothFacesOf(api: Api, id: JobId, { surface, kept: bodiesKept, uncut }: CutResult, part: Surface, pockets: readonly Pocket[], cell: number, deviation: number): SmoothFaces {
   const cylinders = Float64Array.from(pockets.flatMap(({ from, to, radius }) => [...from, ...to, radius]));
   const kept = compact(surface.points, Uint32Array.from(bodiesKept.flatMap(({ shells }) => shells.flat().flatMap((t) => cornersOf(surface, t)))));
@@ -41,19 +43,34 @@ export function smoothFacesOf(api: Api, id: JobId, { surface, kept: bodiesKept, 
         tubes: [],
       };
     };
-    return { bodies: bodies(false), hollows: bodies(true), farthest: made.farthest() };
+    return { bodies: bodies(false), hollows: bodies(true), farthest: made.farthest(), more: made.more() };
   } finally {
     made.free();
   }
 }
 
-/** Without the steps of the cells the volume is a little different. */
+/** In cubes of a cell. Less is a splinter at a side of the part, which may have no faces. */
+const SPLINTER = 0.1;
+
+/** The bodies that have to be in the file */
+export const withoutSplinters = (kept: readonly Body[], cell: number): readonly Body[] => {
+  const whole = kept.filter(({ volume }) => volume > SPLINTER * cell ** 3);
+  return whole.length > 0 ? whole : kept;
+};
+
+/** A larger relative difference in volume means that a cut went wrong. */
 const VOLUME_OFF = 0.03;
 
-export function uncutSmooth(kernel: OcctKernel, { bodies, hollows }: SmoothFaces, { kept }: CutResult): Uncut {
+export function uncutSmooth(kernel: OcctKernel, { bodies, hollows, more }: SmoothFaces, kept: readonly Body[]): Uncut {
   const around = kernel.fromBREP(brepOfSmooth(bodies));
-  const shape = hollows.patches.length > 0 ? kernel.cutAll(around, kernel.getSubShapes(kernel.fromBREP(brepOfSmooth(hollows)), 'solid')) : around;
+  const cutOut = hollows.patches.length > 0 ? kernel.getSubShapes(kernel.fromBREP(brepOfSmooth(hollows)), 'solid').map((solid) => ({ solid, volume: kernel.getVolume(solid) })) : [];
+  // A body inside of a hollow is smaller than it, and stays.
+  const shape = cutOut.length === 0 ? around : kernel.makeCompound(kernel.getSubShapes(around, 'solid').map((solid) => {
+    const own = kernel.getVolume(solid);
+    const smaller = cutOut.filter(({ volume }) => volume < own);
+    return smaller.length > 0 ? kernel.cutAll(solid, smaller.map((hollow) => hollow.solid)) : solid;
+  }));
   const volumes = kept.map(({ volume }) => volume);
-  const volume = volumes.reduce((a, b) => a + b, 0);
+  const volume = volumes.reduce((a, b) => a + b, more);
   return { shape, least: (1 - VOLUME_OFF) * volume, most: (1 + VOLUME_OFF) * volume, leastBody: Math.min(...volumes) / 2, joinsFaces: true };
 }

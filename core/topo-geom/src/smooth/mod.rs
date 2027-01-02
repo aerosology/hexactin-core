@@ -3,6 +3,7 @@
 mod beyond;
 mod patches;
 mod quads;
+mod regions;
 
 use crate::Surface;
 use crate::place::zone::closest;
@@ -10,47 +11,83 @@ use crate::scan::bad;
 use crate::shift::{Shape, sheet};
 use crate::struts::Triangles;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
-use patches::{Poles, Rules};
+use patches::{Poles, Rules, Target};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use topo_core::job::{Context, JobError, try_vec};
 
-/// The nearest places on a surface where it looks to the same side as `facing`, which need not be of length 1. Otherwise places on a thin wall
+/// What `of` gives for each number below `count`, with many threads
+fn each<T: Clone + Default + Send>(
+    count: usize,
+    cx: &Context<'_>,
+    of: &(dyn Fn(usize) -> T + Sync),
+) -> Result<Vec<T>, JobError> {
+    const AT_ONCE: usize = 256;
+    let mut all = try_vec(T::default(), count)?;
+    let pieces: Vec<Mutex<&mut [T]>> = all.chunks_mut(AT_ONCE).map(Mutex::new).collect();
+    let fill = |k: usize| {
+        if let Ok(mut piece) = pieces[k].lock() {
+            (k * AT_ONCE..).zip(piece.iter_mut()).for_each(|(n, to)| *to = of(n));
+        }
+    };
+    if pieces.len() > 1 {
+        cx.pool.run(pieces.len(), 1, &fill);
+    } else if count > 0 {
+        fill(0);
+    }
+    Ok(all)
+}
+
+/// The nearest place on a surface where it looks to the same side as `direction`, which need not be of length 1. Otherwise places on a thin wall
 /// would be drawn to its other side.
+fn foot(onto: &Triangles, p: Vec3, direction: Vec3) -> Option<Vec3> {
+    let best = Cell::new((f64::INFINITY, None));
+    onto.tree.nearest(p, &|t| {
+        let corners @ [a, b, c] = onto.corners[t as usize];
+        if dot(cross(sub(b, a), sub(c, a)), direction) < 0.0 {
+            return f64::INFINITY;
+        }
+        let (off, weights) = closest(p, corners);
+        if off < best.get().0 {
+            let at = corners
+                .iter()
+                .zip(weights)
+                .fold([0.0; 3], |sum, (c, w)| add(sum, scale(*c, w)));
+            best.set((off, Some(at)));
+        }
+        off
+    });
+    best.get().1
+}
+
+/// A point without such a place stays where it is.
 fn feet(
     onto: &Triangles,
     points: &[Vec3],
     facing: &(dyn Fn(usize) -> Vec3 + Sync),
     cx: &Context<'_>,
 ) -> Result<Vec<Vec3>, JobError> {
-    const AT_ONCE: usize = 256;
-    let mut all = try_vec([0.0; 3], points.len())?;
-    let pieces: Vec<Mutex<&mut [Vec3]>> = all.chunks_mut(AT_ONCE).map(Mutex::new).collect();
-    cx.pool.run(pieces.len(), 1, &|k| {
-        let Ok(mut piece) = pieces[k].lock() else { return };
-        for (n, to) in (k * AT_ONCE..).zip(piece.iter_mut()) {
-            let (p, direction) = (points[n], facing(n));
-            let best = Cell::new((f64::INFINITY, p));
-            onto.tree.nearest(p, &|t| {
-                let corners @ [a, b, c] = onto.corners[t as usize];
-                if dot(cross(sub(b, a), sub(c, a)), direction) < 0.0 {
-                    return f64::INFINITY;
-                }
-                let (off, weights) = closest(p, corners);
-                if off < best.get().0 {
-                    let at = corners
-                        .iter()
-                        .zip(weights)
-                        .fold([0.0; 3], |sum, (c, w)| add(sum, scale(*c, w)));
-                    best.set((off, at));
-                }
-                off
-            });
-            *to = best.get().1;
-        }
-    });
-    Ok(all)
+    each(points.len(), cx, &|n| {
+        foot(onto, points[n], facing(n)).unwrap_or(points[n])
+    })
+}
+
+/// The middle of a triangle, and its normal, which is not of length 1
+fn middle([a, b, c]: [Vec3; 3]) -> (Vec3, Vec3) {
+    (scale(add(add(a, b), c), 1.0 / 3.0), cross(sub(b, a), sub(c, a)))
+}
+
+/// For each triangle how far its middle is from a surface, and how far outside that lies where it looks to the same side
+fn ways(of: &[[Vec3; 3]], to: &Triangles, cx: &Context<'_>) -> Result<Vec<(f64, f64)>, JobError> {
+    each(of.len(), cx, &|n| {
+        let (middle, normal) = middle(of[n]);
+        let out = foot(to, middle, normal).map_or(0.0, |p| dot(sub(p, middle), normal));
+        (
+            length(sub(to.foot(middle), middle)),
+            out / length(normal).max(f64::MIN_POSITIVE),
+        )
+    })
 }
 
 /// Looks outwards, longer for a larger one
@@ -71,8 +108,10 @@ pub struct Skin {
     pub edges: Vec<Vec3>,
     /// For each face whether it belongs to the wall of a hollow. Its normal looks out of the hollow as if that were a body.
     pub hollow: Vec<bool>,
-    /// From a place on it inside of the part to the surface of the result, or from there to what was smoothed
+    /// From a place on it inside of the part to the surface of the result, or from there to it
     pub farthest: f64,
+    /// About the volume that the result has more with these faces than with its triangles
+    pub more: f64,
 }
 
 /// Sides of a patch in cells of the optimization. Smaller ones follow the steps between the cells.
@@ -85,11 +124,14 @@ const BEYOND: f64 = 2.5;
 const OUTSIDE: f64 = 0.1;
 /// Each layout of a slightly other size comes out differently. Of the first few that work the best is taken,
 /// or the first one that nowhere folds and is at most so many times the allowed deviation off.
-const TRIES: u32 = 12;
-const ENOUGH: usize = 3;
+const TRIES: u32 = 4;
+const ENOUGH: usize = 2;
 const GOOD: f64 = 2.0;
-/// Farther off than this, in cells of the optimization, walls are missed or sharp edges lost.
-const MOST: f64 = 0.5;
+/// In cells of the optimization: what is farther off is worse than what has more folds, and beyond the second one walls are missing.
+const FAR: f64 = 0.5;
+const MOST: f64 = 0.75;
+/// In cells: what is as close as this to a side of the part may be a splinter between both, and is not missed.
+const SPLINTER: f64 = 0.1;
 /// Shares of a side at which a patch is measured
 const MEASURED: usize = 6;
 
@@ -109,46 +151,52 @@ pub fn smooth(shape: &Shape<'_>, uncut: &Surface, deviation: f64, cx: &Context<'
         .filter(|(_, free)| **free);
     let free: Vec<[Vec3; 3]> = free.map(|(t, _)| t.map(|p| shape.surface.points[p as usize])).collect();
     let ids = (0..free.len() as u32).collect();
-    let (Some(free), Some(result), Some(part)) = (
-        Triangles::new(free, ids, cx)?,
+    let Some(free) = Triangles::new(free, ids, cx)? else {
+        return Ok(Skin::default());
+    };
+    let (Some(uncut), Some(part)) = (
         Triangles::closed(uncut, [0.0; 3], cx)?,
         Triangles::closed(shape.part, [0.0; 3], cx)?,
     ) else {
-        return bad("the result fills the part, so there is no surface to smooth");
+        return bad("the result or the part has no clear inside and outside");
+    };
+    let result = Cut {
+        free,
+        part,
+        cell: shape.cell,
+        deviation,
     };
     let mut best: Option<(Skin, usize)> = None;
     for finer in FINER {
         let (side, cell) = (finer * SIDE * shape.cell, finer * shape.cell);
-        let around = beyond::surface(&free, &result, &part, BEYOND * side, cell, cx)?;
+        let around = beyond::surface(&result.free, &uncut, &result.part, BEYOND * side, cell, cx)?;
         let (mut skin, mut folds) = (Skin::default(), Some(0));
         let mut all = vec![];
         for shell in beyond::shells(&around)? {
             // The others are around loose bodies, or crumbs beyond the part.
-            let is_real = |p: &Vec3| part.contains(*p) && free.within(*p, 0.25 * shape.cell);
+            let is_real = |p: &Vec3| result.part.contains(*p) && result.free.within(*p, 0.25 * shape.cell);
             if shell.points.iter().any(is_real) {
-                all.extend(shell.triangles.iter().map(|t| t.map(|p| shell.points[p as usize])));
-                let own = skin.add(&shell, &part, side, deviation, cx)?;
+                let own = skin.add(&shell, &result, side, &mut all, cx)?;
                 folds = folds.zip(own).map(|(all, own)| all + own);
             }
         }
         let Some(folds) = folds.filter(|_| !skin.sides.is_empty()) else {
             continue;
         };
+        let Some(all) = numbered(all, cx)? else { continue };
         // What is thinner than the cells is missing.
-        let ids = (0..all.len() as u32).collect();
-        if let Some(all) = Triangles::new(all, ids, cx)? {
-            let middles = free
-                .corners
-                .iter()
-                .map(|[a, b, c]| scale(add(add(*a, *b), *c), 1.0 / 3.0));
-            for p in middles {
-                skin.farthest = skin
-                    .farthest
-                    .max(all.nearest(p, &[], f64::INFINITY).map_or(0.0, |(off, ..)| off));
+        for ((off, out), [a, b, c]) in ways(&result.free.corners, &all, cx)?
+            .into_iter()
+            .zip(&result.free.corners)
+        {
+            if off > skin.farthest && !result.part.within(middle([*a, *b, *c]).0, SPLINTER * shape.cell) {
+                skin.farthest = off;
             }
+            skin.more += 0.5 * out * length(cross(sub(*b, *a), sub(*c, *a)));
         }
         let is_good = folds == 0 && skin.farthest <= GOOD * deviation;
-        let is_better = |(known, most): &(Skin, usize)| (folds, skin.farthest) < (*most, known.farthest);
+        let rank = |skin: &Skin, folds: usize| (skin.farthest > FAR * shape.cell, folds, skin.farthest);
+        let is_better = |(known, its): &(Skin, usize)| rank(&skin, folds) < rank(known, *its);
         if skin.farthest <= MOST * shape.cell && best.as_ref().is_none_or(is_better) {
             best = Some((skin, folds));
         }
@@ -162,25 +210,47 @@ pub fn smooth(shape: &Shape<'_>, uncut: &Surface, deviation: f64, cx: &Context<'
     }
 }
 
+fn numbered(corners: Vec<[Vec3; 3]>, cx: &Context<'_>) -> Result<Option<Triangles>, JobError> {
+    let ids = (0..corners.len() as u32).collect();
+    Triangles::new(corners, ids, cx)
+}
+
+/// What is smoothed
+struct Cut {
+    /// The surface that the optimization has made, up to the sides of the part
+    free: Triangles,
+    part: Triangles,
+    cell: f64,
+    deviation: f64,
+}
+
 /// A shell of patches and how well it follows the surface
 struct Fitted {
     patches: Vec<Poles>,
     corners: Vec<[u32; 4]>,
+    /// Triangles through places on the patches
+    places: Vec<[Vec3; 3]>,
     farthest: f64,
-    /// Places inside of the part where a patch turns far away from its middle
+    /// Places inside of the part where a patch runs backwards
     folds: usize,
 }
 
 impl Skin {
-    /// Gives the number of folds, or `None` if no faces follow the shell.
+    /// Gives the number of folds, or `None` if no faces follow the shell. `all` gets triangles through places on them.
     fn add(
         &mut self,
         shell: &Surface,
-        part: &Triangles,
+        result: &Cut,
         side: f64,
-        deviation: f64,
+        all: &mut Vec<[Vec3; 3]>,
         cx: &Context<'_>,
     ) -> Result<Option<usize>, JobError> {
+        let Cut {
+            free,
+            part,
+            cell,
+            deviation,
+        } = result;
         let volume = |[a, b, c]: [Vec3; 3]| dot(a, cross(b, c));
         let corners: Vec<[Vec3; 3]> = shell
             .triangles
@@ -188,8 +258,17 @@ impl Skin {
             .map(|t| t.map(|p| shell.points[p as usize]))
             .collect();
         let is_hollow = corners.iter().map(|t| volume(*t)).sum::<f64>() < 0.0;
-        let ids = (0..corners.len() as u32).collect();
-        let Some(onto) = Triangles::new(corners, ids, cx)? else {
+        let is_inside = each(corners.len(), cx, &|n| {
+            let (p, _) = middle(corners[n]);
+            part.contains(p) && !part.within(p, SPLINTER * cell)
+        })?;
+        let inside: Vec<[Vec3; 3]> = corners
+            .iter()
+            .zip(is_inside)
+            .filter(|(_, is)| *is)
+            .map(|(t, _)| *t)
+            .collect();
+        let Some(onto) = numbered(corners, cx)? else {
             return Ok(None);
         };
         let weight = |p: Vec3| {
@@ -198,6 +277,14 @@ impl Skin {
             } else {
                 OUTSIDE
             }
+        };
+        let target = Target {
+            onto: &onto,
+            free,
+            reach: 0.5 * cell,
+            inside: &inside,
+            weight: &weight,
+            deviation: *deviation,
         };
         let mut best: Option<Fitted> = None;
         let mut found = 0;
@@ -208,9 +295,10 @@ impl Skin {
                 continue;
             };
             let rules = Rules::new(&layout.quads, layout.points.len());
-            let points = patches::fitted(&layout, &rules, &onto, deviation, &weight, cx)?;
-            let fitted = Fitted::new(rules.patches(&points), layout.quads, &onto, part);
-            let is_better = |b: &Fitted| (fitted.folds, fitted.farthest) < (b.folds, b.farthest);
+            let points = patches::fitted(&layout, &rules, &target, cx)?;
+            let fitted = Fitted::new(rules.patches(&points), layout.quads, &onto, &inside, part, cx)?;
+            let rank = |f: &Fitted| (f.farthest > FAR * cell, f.folds, f.farthest);
+            let is_better = |b: &Fitted| rank(&fitted) < rank(b);
             let is_good = fitted.folds == 0 && fitted.farthest <= GOOD * deviation;
             if best.as_ref().is_none_or(is_better) {
                 best = Some(fitted);
@@ -223,12 +311,14 @@ impl Skin {
         let Some(Fitted {
             patches,
             corners,
+            places,
             farthest,
             folds,
         }) = best
         else {
             return Ok(None);
         };
+        all.extend(places);
         let mut numbers = BTreeMap::<(u32, u32), i32>::new();
         for (poles, [a, b, c, d]) in patches.iter().zip(corners) {
             let along = [
@@ -263,26 +353,60 @@ impl Skin {
 }
 
 impl Fitted {
-    fn new(patches: Vec<Poles>, corners: Vec<[u32; 4]>, onto: &Triangles, part: &Triangles) -> Self {
-        let (mut farthest, mut folds) = (0.0f64, 0);
+    /// `inside`: triangles of `onto` inside of the part
+    fn new(
+        patches: Vec<Poles>,
+        corners: Vec<[u32; 4]>,
+        onto: &Triangles,
+        inside: &[[Vec3; 3]],
+        part: &Triangles,
+        cx: &Context<'_>,
+    ) -> Result<Self, JobError> {
         let at = |n: usize| n as f64 / MEASURED as f64;
-        for poles in &patches {
+        let measured = each(patches.len(), cx, &|k| {
+            let poles = &patches[k];
             let middle = patches::normal(poles, 0.5, 0.5);
+            let (mut farthest, mut folds) = (0.0f64, 0);
             for n in 0..(MEASURED + 1) * (MEASURED + 1) {
                 let (u, v) = (at(n / (MEASURED + 1)), at(n % (MEASURED + 1)));
                 let p = patches::place(poles, u, v);
                 if part.contains(p) {
-                    farthest = farthest.max(length(sub(p, onto.foot(p))));
+                    let (off, _, across) = onto.nearest(p, &[], f64::INFINITY).unwrap_or_default();
+                    farthest = farthest.max(off);
                     let normal = patches::normal(poles, u, v);
-                    folds += usize::from(dot(normal, middle) < 0.1 * length(normal) * length(middle));
+                    let most = length(normal) * length(across);
+                    folds += usize::from(dot(normal, across) < -0.3 * most || length(normal) < 1e-3 * length(middle));
                 }
             }
+            (farthest, folds)
+        })?;
+        let (mut farthest, folds) = measured
+            .into_iter()
+            .fold((0.0f64, 0), |(m, sum), (far, folds)| (m.max(far), sum + folds));
+        cx.check_cancelled()?;
+        let places: Vec<[Vec3; 3]> = patches.iter().flat_map(through).collect();
+        // Patches may also leave something out, such as a fin.
+        if let Some(to) = numbered(places.clone(), cx)? {
+            farthest = ways(inside, &to, cx)?.iter().fold(farthest, |m, (off, _)| m.max(*off));
         }
-        Self {
+        Ok(Self {
             patches,
             corners,
+            places,
             farthest,
             folds,
-        }
+        })
     }
+}
+
+/// Triangles through places on a patch
+fn through(poles: &Poles) -> impl Iterator<Item = [Vec3; 3]> + use<> {
+    const STEPS: usize = 3;
+    let at = |n: usize| n as f64 / STEPS as f64;
+    let places = [0, 1, 2, 3].map(|i| [0, 1, 2, 3].map(|j| patches::place(poles, at(i), at(j))));
+    (0..STEPS * STEPS).flat_map(move |n| {
+        let (i, j) = (n / STEPS, n % STEPS);
+        let [a, b, c, d] = [places[i][j], places[i + 1][j], places[i + 1][j + 1], places[i][j + 1]];
+        [[a, b, c], [a, c, d]]
+    })
 }

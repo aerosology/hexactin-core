@@ -5,7 +5,8 @@
 //! points that belong to one grid point are a region of the surface, and where three regions meet is a triangle. So the layout is always closed
 //! and goes around the same holes as the surface. Pairs of triangles become quadrilaterals, and each face is cut into four at its middle.
 
-use super::{across, feet};
+use super::regions::{cut, regions};
+use super::{across, each, feet};
 use crate::Surface;
 use crate::struts::Triangles;
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
@@ -16,12 +17,10 @@ use topo_core::job::{Context, JobError, try_collect, try_vec};
 const ROUNDS: usize = 6;
 /// Rounds that move the corners amid their neighbors
 const EVEN: usize = 20;
-/// Of the area of a grid cell: a smaller region joins one beside it.
-const SMALL: f64 = 0.15;
+/// How strongly each is held where it began, or all would slip off the end of a fin
+const HOLD: f64 = 0.3;
 /// The cosine of an angle of a quadrilateral may have at most this size, or two triangles stay apart.
 const SLANTED: f64 = 0.75;
-/// More faces than this around a corner make a bump.
-const MOST_AROUND: usize = 8;
 
 /// All corners counterclockwise as seen from outside
 pub struct Quads {
@@ -30,15 +29,34 @@ pub struct Quads {
 }
 
 /// Points with their neighbors
-struct Level {
-    points: Vec<Vec3>,
-    normals: Vec<Vec3>,
-    areas: Vec<f64>,
+pub struct Level {
+    pub points: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub areas: Vec<f64>,
     /// Those of point `p` are `around[starts[p]..starts[p + 1]]`, with their weight.
     starts: Vec<u32>,
     around: Vec<(u32, f64)>,
+    /// Points none of which are neighbors, so that each can change without the others
+    groups: Vec<Vec<u32>>,
     /// The point of the next level that stands for each
     up: Vec<u32>,
+}
+
+/// In the order of their numbers each point joins the first group without a neighbor.
+fn groups(starts: &[u32], around: &[(u32, f64)]) -> Result<Vec<Vec<u32>>, JobError> {
+    let mut all: Vec<Vec<u32>> = vec![];
+    let mut of = try_vec(usize::MAX, starts.len() - 1)?;
+    for p in 0..of.len() {
+        let beside = &around[starts[p] as usize..starts[p + 1] as usize];
+        let is_taken = |g: &usize| beside.iter().any(|(q, _)| of[*q as usize] == *g);
+        let group = (0..all.len()).find(|g| !is_taken(g)).unwrap_or(all.len());
+        if group == all.len() {
+            all.push(vec![]);
+        }
+        all[group].push(p as u32);
+        of[p] = group;
+    }
+    Ok(all)
 }
 
 fn unit(a: Vec3) -> Vec3 {
@@ -99,13 +117,14 @@ impl Level {
             points: surface.points.clone(),
             normals,
             areas,
+            groups: groups(&starts, &around)?,
             starts,
             around,
             up: vec![],
         })
     }
 
-    fn around(&self, p: usize) -> &[(u32, f64)] {
+    pub fn around(&self, p: usize) -> &[(u32, f64)] {
         &self.around[self.starts[p] as usize..self.starts[p + 1] as usize]
     }
 
@@ -167,6 +186,7 @@ impl Level {
             points,
             normals,
             areas,
+            groups: groups(&starts, &around)?,
             starts,
             around,
             up: vec![],
@@ -175,7 +195,7 @@ impl Level {
 }
 
 /// The two directions of two crosses that agree best. The first is one of the cross `a`.
-fn agreeing(a: Vec3, na: Vec3, b: Vec3, nb: Vec3) -> (Vec3, Vec3) {
+pub fn agreeing(a: Vec3, na: Vec3, b: Vec3, nb: Vec3) -> (Vec3, Vec3) {
     let (first, second) = ([a, cross(na, a)], [b, cross(nb, b)]);
     let mut best = (-1.0, a, b);
     for one in first {
@@ -212,15 +232,15 @@ fn between(a: Vec3, na: Vec3, b: Vec3, nb: Vec3) -> Vec3 {
 
 /// A point with its cross and its grid point
 #[derive(Clone, Copy)]
-struct Site {
-    point: Vec3,
-    normal: Vec3,
-    along: Vec3,
-    origin: Vec3,
+pub struct Site {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub along: Vec3,
+    pub origin: Vec3,
 }
 
 /// The grid points of two sites that are nearest to each other between them, as steps from the origin of each
-fn meeting(a: Site, b: Site, size: f64) -> ([f64; 2], [f64; 2]) {
+pub fn meeting(a: Site, b: Site, size: f64) -> ([f64; 2], [f64; 2]) {
     let middle = between(a.point, a.normal, b.point, b.normal);
     let low = [a, b].map(|s| floor(s.origin, s.along, s.normal, middle, size));
     let mut best = (f64::INFINITY, low[0], low[1]);
@@ -257,8 +277,10 @@ fn fields(levels: &[Level], size: f64, cx: &Context<'_>) -> Result<(Vec<Vec3>, V
             unit(flat(axes, normal))
         };
         let mut own: Vec<Vec3> = try_collect((0..level.points.len()).map(start))?;
-        for _ in 0..ROUNDS {
-            for p in 0..own.len() {
+        for group in level.groups.iter().cycle().take(ROUNDS * level.groups.len()) {
+            cx.check_cancelled()?;
+            let next = each(group.len(), cx, &|k| {
+                let p = group[k] as usize;
                 let normal = level.normals[p];
                 let (mut sum, mut weight) = (own[p], 0.0);
                 for (q, w) in level.around(p) {
@@ -269,14 +291,11 @@ fn fields(levels: &[Level], size: f64, cx: &Context<'_>) -> Result<(Vec<Vec3>, V
                     }
                     weight += w;
                 }
-                own[p] = sum;
-            }
+                sum
+            })?;
+            group.iter().zip(next).for_each(|(p, a)| own[*p as usize] = a);
         }
         along = own;
-        // The same crosses for the grid points need the ones of each level.
-        if n == 0 {
-            break;
-        }
     }
     // Crosses of the coarse levels for the grid points: those of the finest one, joined.
     let mut crosses = vec![along];
@@ -306,8 +325,10 @@ fn fields(levels: &[Level], size: f64, cx: &Context<'_>) -> Result<(Vec<Vec3>, V
             None => level.points[p],
         };
         let mut own: Vec<Vec3> = try_collect((0..level.points.len()).map(start))?;
-        for _ in 0..ROUNDS {
-            for p in 0..own.len() {
+        for group in level.groups.iter().cycle().take(ROUNDS * level.groups.len()) {
+            cx.check_cancelled()?;
+            let next = each(group.len(), cx, &|k| {
+                let p = group[k] as usize;
                 let (point, normal) = (level.points[p], level.normals[p]);
                 let (mut sum, mut weight) = (own[p], 0.0);
                 for (q, w) in level.around(p) {
@@ -335,96 +356,13 @@ fn fields(levels: &[Level], size: f64, cx: &Context<'_>) -> Result<(Vec<Vec3>, V
                 let here = crosses[n][p];
                 let way = sub(point, sum);
                 let steps = [here, cross(normal, here)].map(|d| (dot(way, d) / size).round());
-                own[p] = grid_point(sum, here, normal, steps, size);
-            }
+                grid_point(sum, here, normal, steps, size)
+            })?;
+            group.iter().zip(next).for_each(|(p, o)| own[*p as usize] = o);
         }
         origins = own;
     }
     Ok((crosses.swap_remove(0), origins))
-}
-
-fn root(first: &mut [u32], p: u32) -> u32 {
-    let mut at = p;
-    while first[at as usize] != at {
-        first[at as usize] = first[first[at as usize] as usize];
-        at = first[at as usize];
-    }
-    at
-}
-
-/// For each point the region it belongs to
-fn regions(
-    surface: &Surface,
-    level: &Level,
-    along: &[Vec3],
-    origins: &[Vec3],
-    size: f64,
-) -> Result<Vec<u32>, JobError> {
-    let count = level.points.len();
-    let mut first: Vec<u32> = try_collect((0..count).map(|p| p as u32))?;
-    let site = |p: usize, along: Vec3| Site {
-        point: level.points[p],
-        normal: level.normals[p],
-        along,
-        origin: origins[p],
-    };
-    for p in 0..count {
-        for (q, _) in level.around(p).iter().filter(|(q, _)| *q as usize > p) {
-            let q = *q as usize;
-            let (a, b) = agreeing(along[p], level.normals[p], along[q], level.normals[q]);
-            let (i, j) = meeting(site(p, a), site(q, b), size);
-            if i == j {
-                let (r, s) = (root(&mut first, p as u32), root(&mut first, q as u32));
-                first[r.max(s) as usize] = r.min(s);
-            }
-        }
-    }
-    // Regions too small, and those with fewer than three around them, join the one they share most with.
-    loop {
-        let labels: Vec<u32> = try_collect((0..count).map(|p| p as u32))?;
-        let labels: Vec<u32> = labels.into_iter().map(|p| root(&mut first, p)).collect();
-        let mut area = BTreeMap::<u32, f64>::new();
-        let mut shared = BTreeMap::<u32, BTreeMap<u32, f64>>::new();
-        let mut meets = BTreeMap::<u32, usize>::new();
-        for p in 0..count {
-            *area.entry(labels[p]).or_default() += level.areas[p];
-            for (q, _) in level.around(p).iter().filter(|(q, _)| labels[*q as usize] != labels[p]) {
-                *shared
-                    .entry(labels[p])
-                    .or_default()
-                    .entry(labels[*q as usize])
-                    .or_default() += 1.0;
-            }
-        }
-        for t in &surface.triangles {
-            let [a, b, c] = t.map(|p| labels[p as usize]);
-            if a != b && b != c && c != a {
-                [a, b, c].iter().for_each(|r| *meets.entry(*r).or_default() += 1);
-            }
-        }
-        let mut is_done = true;
-        let mut changed = BTreeSet::new();
-        let mut small: Vec<(f64, u32)> = area.iter().map(|(r, a)| (*a, *r)).collect();
-        small.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        for (own, r) in small {
-            let few = meets.get(&r).copied().unwrap_or(0) < 3;
-            if !few && own >= SMALL * size * size {
-                continue;
-            }
-            let Some(beside) = shared.get(&r) else { continue };
-            let most = beside
-                .iter()
-                .fold((0.0, r), |m, (s, n)| if *n > m.0 { (*n, *s) } else { m });
-            if !changed.contains(&r) && !changed.contains(&most.1) {
-                changed.extend([r, most.1]);
-                first[r.max(most.1) as usize] = r.min(most.1);
-                is_done = false;
-            }
-        }
-        if is_done {
-            return Ok(labels);
-        }
-    }
 }
 
 fn key(a: u32, b: u32) -> (u32, u32) {
@@ -505,6 +443,7 @@ fn in_four(mut points: Vec<Vec3>, faces: &[Vec<u32>]) -> Quads {
 
 /// Slides the corners along the surface until each lies amid its neighbors: uneven quadrilaterals make waves.
 fn even(quads: &mut Quads, onto: &Triangles, cx: &Context<'_>) -> Result<(), JobError> {
+    let first = quads.points.clone();
     for round in 0..=EVEN {
         cx.check_cancelled()?;
         if round > 0 {
@@ -519,8 +458,9 @@ fn even(quads: &mut Quads, onto: &Triangles, cx: &Context<'_>) -> Result<(), Job
                     (*sum, *count) = (add(*sum, both), *count + 2.0);
                 }
             }
-            for (p, (sum, count)) in quads.points.iter_mut().zip(sums) {
-                *p = scale(add(*p, scale(sum, 1.0 / count)), 0.5);
+            for ((p, (sum, count)), o) in quads.points.iter_mut().zip(sums).zip(&first) {
+                let amid = scale(add(*p, scale(sum, 1.0 / count)), 0.5);
+                *p = add(scale(amid, 1.0 - HOLD), scale(*o, HOLD));
             }
         }
         let mut facing = try_vec([0.0; 3], quads.points.len())?;
@@ -555,13 +495,20 @@ pub fn layout(surface: &Surface, onto: &Triangles, edge: f64, cx: &Context<'_>) 
         levels.push(next);
     }
     let (along, origins) = fields(&levels, size, cx)?;
-    let labels = regions(surface, &levels[0], &along, &origins, size)?;
+    let mut labels = regions(surface, &levels[0], &along, &origins, size, cx)?;
+    let new = cut(surface, &levels[0], &mut labels, size, cx)?;
     let mut numbers = BTreeMap::<u32, (u32, Vec3, f64)>::new();
     for (p, label) in labels.iter().enumerate() {
         let next = numbers.len() as u32;
         let (_, sum, area) = numbers.entry(*label).or_insert((next, [0.0; 3], 0.0));
         let own = levels[0].areas[p];
-        (*sum, *area) = (add(*sum, scale(origins[p], own)), *area + own);
+        // The points of a region that was cut all had the same grid point.
+        let at = if new.contains(label) {
+            surface.points[p]
+        } else {
+            origins[p]
+        };
+        (*sum, *area) = (add(*sum, scale(at, own)), *area + own);
     }
     let mut points = try_vec([0.0; 3], numbers.len())?;
     for (n, sum, area) in numbers.values() {
@@ -588,5 +535,5 @@ pub fn layout(surface: &Surface, onto: &Triangles, edge: f64, cx: &Context<'_>) 
         .as_flattened()
         .iter()
         .for_each(|p| valence[*p as usize] += 1);
-    Ok(valence.iter().all(|n| (3..=MOST_AROUND).contains(n)).then_some(quads))
+    Ok(valence.iter().all(|n| *n >= 3).then_some(quads))
 }

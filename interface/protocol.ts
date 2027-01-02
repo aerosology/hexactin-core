@@ -788,7 +788,8 @@ export interface SaveResultSpec {
   readonly shape?: Float64Array;
   /**
    * From version 1.16.0 on, for the format `step` and without `struts`: the surface of the result becomes few curved faces. `deviation` has to be above
-   * zero, and a few places may be up to half a cell off. What is too thin for that is refused.
+   * zero, and a few places may be up to three quarters of a cell off. What cannot be followed that closely is refused. A result that fills the part is
+   * written as without `smooth`.
    */
   readonly smooth?: boolean;
   /** How far the surface may move to need fewer triangles. The sides of the part stay exact. */

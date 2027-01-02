@@ -223,6 +223,7 @@ Parts, their files and conditions.
 | `smooth/mod.rs` | `smooth`: the surface of a result as curved faces, the `Skin`, each a bicubic patch. |
 | `smooth/beyond.rs` | The surface of a result going on beyond the sides of the part: `surface`; `shells`. |
 | `smooth/quads.rs` | `layout`: quadrilaterals all over a closed surface. |
+| `smooth/regions.rs` | `regions`: the part of the surface around each grid point of a layout; `cut`: regions cut in two until the layout is closed. |
 | `smooth/patches.rs` | `Rules`: patches from a mesh of control points; `fitted`: the control points for a surface. |
 | `struts/mod.rs` | The modules. |
 | `struts/read.rs` | `read`: struts off a result, with their `Quality`. |

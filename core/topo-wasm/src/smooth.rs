@@ -68,6 +68,10 @@ impl SmoothFaces {
         uint8(&hollow)
     }
 
+    pub fn more(&self) -> f64 {
+        self.0.more
+    }
+
     pub fn farthest(&self) -> f64 {
         self.0.farthest
     }
