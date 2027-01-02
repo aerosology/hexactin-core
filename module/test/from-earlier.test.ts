@@ -15,9 +15,10 @@ it('goes on with a run that an earlier version has saved', () => {
   expect(fromEarlier({ ...state, asymptotes: new Float64Array(12) }, 2, true).asymptotes).toHaveLength(12);
   // A limited stress keeps what is saved now.
   expect(fromEarlier({ ...state, asymptotes: converted, finished: [2, 3] }, 3, false)).toEqual({ ...state, asymptotes: converted, finished: [2, 3] });
-  // With `maxStress` it may have been a run for one load.
-  expect(fromEarlier({ ...state, asymptotes: converted, finished: 2 }, 2, false)).toMatchObject({ finished: 2 });
-  expect(fromEarlier({ ...state, asymptotes: converted, finished: 2 }, 3, false)).not.toHaveProperty('finished');
+  // So does the highest frequency, which remembers one value more per cell than before.
+  expect(fromEarlier(now, 1, true)).toEqual(now);
+  // Another goal, whose values are as many as those of an earlier version for this one
+  expect(fromEarlier({ ...state, asymptotes: converted }, 1, true)).toEqual({ ...state, asymptotes: converted });
   // A single case with `worst`
   expect(fromEarlier({ ...now, design: Float64Array.of(0.4, 0.6) }, 1, false)).toEqual({ design: Float64Array.of(0.4, 0.6), iterations: 7, beta: 2 });
 });

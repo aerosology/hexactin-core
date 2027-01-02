@@ -13,7 +13,7 @@ still right is for whoever changes the file and for the review.
 | a parameter of an optimization | `Parameters` in `core/topo-core/src/problem.rs`; `core/topo-wasm/src/optimize.rs`; `OptimizeParameters` in `interface/protocol.ts` and `parametersOf` in `module/src/jobs.ts`; for the command line `core/topo-cli/src/job_file.rs` and `core/topo-cli/src/part.rs` |
 | the loop of an optimization, or its goal | `core/topo-core/src/opt.rs` and the files in `opt/` |
 | load cases | `core/topo-core/src/opt/analysis.rs`, `Problem::weights` and `Problem::worst` in `core/topo-core/src/problem.rs`; the worst of them also `core/topo-core/src/opt/multipliers.rs`; a limited stress also in `core/topo-core/src/opt/lightest.rs` and `core/topo-core/src/opt/update.rs`; for the command line `core/topo-cli/src/job_file.rs` and `core/topo-cli/src/part.rs` |
-| the goals of a frequency | `module/src/conducted.ts`; `module/src/load-cases/optimizer.ts`; `interface/cases.ts` |
+| the goals of a frequency | `core/topo-core/src/opt/vibration.rs`, `Problem::swinging` in `core/topo-core/src/problem.rs`; the search `core/topo-core/src/eigen.rs`; what swings `core/topo-geom/src/place/masses.rs`; `interface/cases.ts` |
 | struts of a result | `core/topo-geom/src/struts/design.rs` and the files beside it; their way in: `interface/struts.ts`, `module/src/struts.ts`, `core/topo-wasm/src/struts.rs`, `core/topo-cli/src/struts.rs` |
 | the surface moved to its limits | `core/topo-geom/src/shift/search.rs` and the files beside it; its way in: `interface/adjust.ts`, `module/src/adjust.ts`, `core/topo-wasm/src/adjust.rs`, `core/topo-cli/src/adjust.rs` |
 | natural frequencies, buckling | `module/src/vibration/frequencies.ts`, `module/src/buckling/factors.ts`; the search of both: `module/src/vibration/search.ts` |
@@ -49,7 +49,7 @@ The core for the browser.
 |---|---|
 | `worker.ts` | What a page loads. |
 | `serve.ts` | `serve` answers the page in that worker. |
-| `conductor.ts` | `createConductor` behind it: takes the jobs that ask the core many times (`find-frequencies`, `find-buckling`, `optimize-part` with a frequency) and passes on all others. |
+| `conductor.ts` | `createConductor` behind it: takes the jobs that ask the core many times (`find-frequencies`, `find-buckling`) and passes on all others. |
 | `conducted.ts` | `createConducted`: checks these jobs and starts them. Loaded with the first one. |
 | `relay.ts` | `createRelay` between it and the core: always answers, passes on messages, writes the cancel word; `connectRelay`, `coreWorker`. |
 | `start-core.ts` | `startCore`: a second core, for the other half of a symmetric part. |
@@ -83,13 +83,7 @@ The core for the browser.
 
 | File | Task |
 |---|---|
-| `optimizer.ts` | `FrequencyOptimizer`: the loop for the goals of a frequency, with the core for each design. |
-| `distribution.ts` | `Distribution`: which design comes next. |
-| `moving-asymptotes.ts` | `MovingAsymptotes`: the method for that. |
-| `multipliers.ts` | `sharesOf`: how much each aim and limit counts, so that the highest aim becomes as low as possible. |
-| `symmetry.ts` | Keeps a design symmetric that is computed as a whole: `orbitsOf`, `average`. |
-| `distribution.worker.ts` | Runs it in a worker. |
-| `from-earlier.ts` | `fromEarlier`: goes on with runs for load cases that an earlier version has saved: for the mean or the worst up to 1.6.1, with a limited stress up to 1.10.0. |
+| `from-earlier.ts` | `fromEarlier`: goes on with runs that an earlier version has saved: for the mean or the worst of load cases up to 1.6.1, with a limited stress up to 1.10.0, for the goals of a frequency up to 1.12.0. |
 
 ## `module/src/vibration`
 
@@ -99,12 +93,9 @@ The core for the browser.
 | `masses.ts` | `Masses` of the material and of a `Component`, which moves with its faces without stiffening them. |
 | `modes.ts` | `Vibrations`: the search with masses, and the share of them that swings along. |
 | `modes.worker.ts` | Runs it in a worker. |
-| `of-design.ts` | `DesignFrequencies`: the lowest natural frequency of each design of an optimizer, and its derivative. |
 | `on-grid.ts` | `OnGrid`: the search for the nodes of a grid that are at the part. |
 | `search.ts` | `Search`: the largest values and their movements, after Davidson. Also for buckling, as the rest below. |
 | `components.ts` | Masses that the part carries: `placeComponents` asks the engine for the nodes of their faces. |
-| `design.ts` | `DesignSearch`: the slowest vibrations of a design as one value, and what is needed for its derivative; `massAt`. |
-| `design.worker.ts` | `DesignSearch` in a worker; `ToWorker`, `FromWorker`. |
 | `displace.ts` | `displace`: what forces do to the part, exactly or roughly. |
 | `nodes.ts` | `PartNodes`: from the nodes of a grid to those at the part and back; `farthestBy1`. |
 | `eigen.ts` | `eigen`: values and vectors of a small symmetric matrix. |
@@ -154,7 +145,8 @@ The computations.
 | `opt/multipliers.rs` | `Balance`: how much each of several goals and limits counts, so that the highest goal becomes as low as possible; `Place` of a density between its asymptotes. |
 | `opt/contact.rs` | Finds which contacts hold. |
 | `opt/kept.rs` | `Kept`: the best design of a run with such a limit. |
-| `opt/lightest.rs` | `Lightest`: as light as possible with a limited displacement or stress. |
+| `opt/lightest.rs` | `Lightest`: as light as possible with limits on the displacement, the stress and the lowest natural frequency. |
+| `opt/vibration.rs` | `Vibration`: the slowest vibrations of a design as one value with its derivative, and the lowest frequency of its finished part. |
 | `opt/directions.rs` | `Directions`: forces of uncertain direction, on a share each with what it becomes beyond the planes. |
 | `opt/near.rs` | `Near`: which cells are computed if it is only those near the material. |
 | `opt/update.rs` | One update of the design, by the criteria or the asymptotes. |
@@ -187,6 +179,8 @@ The computations.
 | `fronts.rs` | `Fronts`: the direct solver for nodes in a plane. |
 | `banded.rs` | `Banded`: the direct solver for the coarsest level. |
 | `accelerator.rs` | `Accelerator`: what a graphics card takes over. |
+| `eigen.rs` | `Search`: the largest values of a part and their movements, after Davidson; `eigen` of a small symmetric matrix; `smooth_movements` to begin with. |
+| `masses.rs` | `Masses` of the material and of a `Component`, which moves with its faces without stiffening them. |
 | `faces.rs` | Springs over faces and contacts. |
 | `stress.rs` | `Fit`: von Mises stress at the nodes. |
 | `symmetry.rs` | `Symmetry`, `Turn`: symmetric designs, and computing half of a grid, each load with its own mirroring. |
@@ -208,7 +202,7 @@ Parts, their files and conditions.
 | `run/refined.rs` | From large cubes to small ones, for mesh continuation. |
 | `recalculate.rs` | `Recalculation`: analyzes a result again, on two meshes along its surface. |
 | `recalculate/bolted.rs` | `Bolted`: finds the holes of a bolt on the mesh of a result. |
-| `recalculate/swinging.rs` | `Swinging`, `Mass`, `Swing`: the lowest natural frequency on that mesh, with what the part carries. |
+| `recalculate/swinging.rs` | `Swing`: the lowest natural frequency on that mesh, with what the part carries. |
 | `recalculate/conditions.rs` | `On`: the conditions on the triangles of that mesh; `by_load`; `is_mirrored`: whether both halves have the same. |
 | `shift/mod.rs` | The modules. |
 | `shift/field.rs` | `Shape`; `Shifting`: distances to the free surface of a result, and the surface moved by a shift. |
@@ -256,6 +250,7 @@ Parts, their files and conditions.
 | `place/clip.rs` | `Polygon`: cutting one triangle. |
 | `place/spot.rs` | `Spot`: a condition on a circle or a stretch of its faces. |
 | `place/spared.rs` | `Held`: what lies close to supports and loads, where the stress may be higher than a limit and does not count. |
+| `place/masses.rs` | `Swinging`: what swings with a part; `Mass` of a device; `Together` splits what is placed into loads, and the places of the devices. |
 | `place/lever.rs` | `turning`: what the moment of a force beside the part puts on the nodes of its faces. |
 | `place/enclosed.rs` | `Enclosed`: the cells inside of a surface, for a zone. |
 | `place/zone.rs` | `Body`, `Reach`: the cells of a zone. |

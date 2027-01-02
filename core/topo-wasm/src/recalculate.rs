@@ -1,11 +1,11 @@
 use crate::arrays::{Float32Array, Float64Array, Uint32Array, float32, float64, uint32};
 use crate::geometry::sizes_of;
 use crate::optimize::packed;
-use crate::part::{PartProblem, surface};
-use crate::{Failure, bad, context, step};
+use crate::part::{PartProblem, surface, swinging_of};
+use crate::{Failure, context, step};
 use topo_core::job::try_vec;
 use topo_geom::place::{Effect, Held};
-use topo_geom::recalculate::{Mass, Recalculated, Recalculation, Swinging, by_load};
+use topo_geom::recalculate::{Recalculated, Recalculation, by_load};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -62,21 +62,7 @@ impl RecalculationJob {
 
     /// Finds the lowest natural frequency too. `masses`: mass, x, y and z of each, for which `pulls` has a total force of 1 along x on its faces
     pub fn swinging(self, density: f64, masses: &[f64], pulls: &mut PartProblem) -> Result<RecalculationJob, Failure> {
-        let (masses, rest) = masses.as_chunks::<4>();
-        let pulls = pulls.take()?.conditions;
-        if !rest.is_empty() || pulls.len() != masses.len() {
-            return Err(bad("each mass needs its place and its faces"));
-        }
-        let masses = masses.iter().zip(pulls);
-        let masses = masses.map(|([mass, x, y, z], pull)| Mass {
-            mass: *mass,
-            at: [*x, *y, *z],
-            pull,
-        });
-        let swinging = Swinging {
-            density,
-            masses: masses.collect(),
-        };
+        let swinging = swinging_of(density, masses, pulls)?;
         swinging.check()?;
         Ok(Self {
             job: self.job.swinging(swinging),

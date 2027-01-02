@@ -64,6 +64,7 @@ impl Case {
                 max_compliance: None,
                 max_displacement: None,
                 max_stress: None,
+                least_frequency: None,
                 conservatism: None,
                 bending_modes: false,
                 solver_tolerance: None,

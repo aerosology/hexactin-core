@@ -5,8 +5,8 @@ mod refined;
 
 use crate::place::Solved;
 use crate::place::{
-    Acts, Effect, FaceCondition, Held, Placed, Sampling, coarser, half_alone, images, place, place_on_mesh, symmetry,
-    symmetry_of_box,
+    Acts, Effect, FaceCondition, Held, Placed, Sampling, Swinging, Together, coarser, half_alone, images, place,
+    place_on_mesh, symmetry, symmetry_of_box,
 };
 use crate::scan::bad;
 use crate::vector::{Vec3, bounds};
@@ -38,12 +38,52 @@ pub struct PartInGrid {
     pub weights: Vec<f64>,
     /// As [`Problem::worst`]
     pub worst: bool,
+    /// As [`Problem::swinging`]. All of the part is then computed, whatever its symmetry.
+    pub swinging: Option<Swinging>,
     pub chosen: Vec<Turn>,
     /// A mirroring of them may keep some loads and reverse others, and still only a share is computed.
     pub mirror_each: bool,
     /// Only the half with the smaller coordinates along these axes, for itself: see [`Symmetry::moving`]. Not with a mesh
     /// or a `chosen` symmetry.
     pub half: [Option<Loads>; 3],
+}
+
+impl PartInGrid {
+    fn together(&self) -> Together<'_> {
+        Together {
+            groups: &self.together,
+            weights: &self.weights,
+            worst: self.worst,
+            swinging: self.swinging.as_ref(),
+        }
+    }
+
+    /// With the loads and the masses
+    fn placed(&self, grid: &Grid, symmetry: &Symmetry, cx: &Context<'_>) -> Result<Placed, JobError> {
+        let (together, surface) = (self.together(), &self.surface);
+        let conditions = together.with_pulls(&self.conditions);
+        let placed = place(surface, grid, self.material, &conditions, Some(symmetry), cx);
+        let mut placed = placed.map_err(|why| Together::told(&self.conditions, why))?;
+        together.split(&self.conditions, &mut placed.acts, &mut placed.problem)?;
+        Ok(placed)
+    }
+
+    /// Of what is computed; `start` may come from a version that computed more.
+    fn symmetry(&self, start: &mut Start, cx: &Context<'_>) -> Result<Symmetry, JobError> {
+        let (conditions, chosen) = (&self.conditions, &self.chosen);
+        let symmetry = symmetry(&self.surface, conditions, &self.together, chosen, self.mirror_each, cx)?;
+        if self.needs_whole(start) {
+            return Ok(Symmetry::new(chosen, [false; 3]));
+        }
+        start.take_half(conditions, &self.grid, &symmetry)?;
+        Ok(symmetry)
+    }
+
+    /// Whether the whole is computed in spite of a symmetry: a symmetric part also swings in ways that are not. And an optimizer outside that
+    /// is made for version 1.5 or older has designs of the whole with forces of uncertain direction.
+    fn needs_whole(&self, start: &Start) -> bool {
+        self.swinging.is_some() || (start.for_evaluation && self.conditions.iter().any(is_turning))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -83,12 +123,6 @@ impl Start {
     fn take_half(&mut self, conditions: &[FaceCondition], grid: &Grid, symmetry: &Symmetry) -> Result<(), JobError> {
         let cells = [grid.cell_count(), symmetry.computed(grid.cells).iter().product()];
         self.take_share(conditions, cells, |cell| symmetry.computed_cell(grid.cells, cell).0)
-    }
-
-    /// Whether the whole is computed in spite of a symmetry. An optimizer outside that is made for version 1.5 or older has designs of the
-    /// whole with forces of uncertain direction.
-    fn needs_whole(&self, conditions: &[FaceCondition]) -> bool {
-        self.for_evaluation && conditions.iter().any(is_turning)
     }
 
     /// Up to version 1.5 a symmetric part with forces of uncertain direction was computed as a whole. A design saved from there becomes that
@@ -317,28 +351,25 @@ impl Stage {
                     None => part,
                 };
                 let PartInGrid {
-                    surface,
-                    volume,
+                    ref surface,
+                    ref conditions,
+                    ref together,
+                    ref chosen,
                     grid,
-                    material,
-                    conditions,
-                    together,
-                    weights,
-                    worst,
-                    chosen,
-                    mirror_each,
                     half,
+                    mirror_each,
+                    ..
                 } = part;
                 let is_half = half.iter().any(Option::is_some);
-                if is_half && (volume.is_some() || !chosen.is_empty()) {
+                if is_half && (part.volume.is_some() || !chosen.is_empty()) {
                     return bad("half of a part cannot be placed on a mesh or with a symmetry");
                 }
-                if let Some(volume) = volume {
+                if let Some(volume) = &part.volume {
                     let folded = if chosen.is_empty() {
                         None
                     } else {
-                        let mut images = images(&surface, &conditions, &together, &chosen, mirror_each, cx)?;
-                        if start.needs_whole(&conditions) {
+                        let mut images = images(surface, conditions, together, chosen, mirror_each, cx)?;
+                        if part.needs_whole(&start) {
                             images.iter_mut().flatten().for_each(|image| image.loads = None);
                         }
                         Some(Folded::by_load(&volume.mesh, &images, cx)?)
@@ -346,20 +377,29 @@ impl Stage {
                     if let Some(folded) = &folded {
                         let whole = volume.mesh.kinds.len();
                         let cells = [whole, whole / folded.copies()];
-                        start.take_share(&conditions, cells, |cell| folded.computed_cell(cell).0)?;
+                        start.take_share(conditions, cells, |cell| folded.computed_cell(cell).0)?;
                     }
-                    let (mut problem, mut acts) =
-                        place_on_mesh(&surface, &volume, material, &conditions, folded.as_ref(), false, cx)?;
-                    acts.split(&mut problem, &together, &weights, worst)?;
+                    let all = part.together().with_pulls(conditions);
+                    let placed = place_on_mesh(surface, volume, part.material, &all, folded.as_ref(), false, cx);
+                    let (mut problem, mut acts) = placed.map_err(|why| Together::told(conditions, why))?;
+                    part.together().split(conditions, &mut acts, &mut problem)?;
                     spare(
                         &mut problem,
-                        &surface,
-                        Some(&volume),
+                        surface,
+                        Some(volume),
                         &grid,
-                        &conditions,
+                        conditions,
                         start.spared(),
                         cx,
                     )?;
+                    let PartInGrid {
+                        surface,
+                        volume: Some(volume),
+                        ..
+                    } = part
+                    else {
+                        unreachable!("the part has a mesh");
+                    };
                     let on_mesh = OnMesh {
                         surface,
                         volume,
@@ -379,24 +419,17 @@ impl Stage {
                     if (0..3).any(|d| half[d].is_some() && is_off(d)) {
                         return bad("the middle of the grid is not that of the part");
                     }
-                    half_alone(&surface, &conditions, &together, half, cx)?
+                    half_alone(surface, conditions, together, half, cx)?
                 } else {
-                    let symmetry = symmetry(&surface, &conditions, &together, &chosen, mirror_each, cx)?;
-                    if start.needs_whole(&conditions) {
-                        Symmetry::new(&chosen, [false; 3])
-                    } else {
-                        start.take_half(&conditions, &grid, &symmetry)?;
-                        symmetry
-                    }
+                    part.symmetry(&mut start, cx)?
                 };
-                let mut placed = place(&surface, &grid, material, &conditions, Some(&symmetry), cx)?
-                    .split(&together, &weights, worst)?;
+                let mut placed = part.placed(&grid, &symmetry, cx)?;
                 spare(
                     &mut placed.problem,
-                    &surface,
+                    surface,
                     None,
                     &grid,
-                    &conditions,
+                    conditions,
                     start.spared(),
                     cx,
                 )?;
@@ -497,8 +530,8 @@ impl Run {
             return bad("only a part in a grid of cubes can start with larger ones");
         }
         // Otherwise `keep_best` refuses this only after the large cubes.
-        if keeps_best && parameters.max_displacement.or(parameters.max_stress).is_none() {
-            return bad("only a run with a limited displacement or stress can keep its best design");
+        if keeps_best && !parameters.has_limit() {
+            return bad("only a run with a limited displacement, stress or frequency can keep its best design");
         }
         if !(1..parameters.max_iterations).contains(&iterations) {
             return bad(format!(
@@ -517,16 +550,8 @@ impl Run {
         let Some(coarse) = coarser(&part.grid, &part.chosen) else {
             return bad("the grid cannot be divided into cubes twice as large: it has to be planned for it");
         };
-        let symmetry = symmetry(
-            &part.surface,
-            &part.conditions,
-            &part.together,
-            &part.chosen,
-            part.mirror_each,
-            cx,
-        )?;
+        let symmetry = part.symmetry(start, cx)?;
         let computed = symmetry.computed(coarse.cells);
-        start.take_half(&part.conditions, &part.grid, &symmetry)?;
         let from = match &start.from {
             // A design of the large cubes after all their iterations still tells where the material is.
             Some(state) if near.is_none() && state.iterations >= iterations => return Ok(Err((part, iterations))),
@@ -538,16 +563,7 @@ impl Run {
         };
         // Either the large cubes ended early or there never were any, which the same part shows once more.
         let was_small = start.from.is_some() && from.is_none();
-        let job = place(
-            &part.surface,
-            &coarse,
-            part.material,
-            &part.conditions,
-            Some(&symmetry),
-            cx,
-        )
-        .and_then(|placed| {
-            let mut placed = placed.split(&part.together, &part.weights, part.worst)?;
+        let job = part.placed(&coarse, &symmetry, cx).and_then(|mut placed| {
             spare(
                 &mut placed.problem,
                 &part.surface,

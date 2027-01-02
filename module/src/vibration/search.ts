@@ -103,13 +103,12 @@ export class Search {
 
   /**
    * `places`: x, y, z of each node. `exact`: what may still be wrong with a movement, relative to its value; after the last round `EXACT` will do.
-   * `weight`: how much a movement counts whose value is this share of the largest, at most 1; what may be wrong with it grows as this falls.
-   * `from`: movements to begin with beside those without symmetry, those of a part that is nearly the same. They alone would never lead to one of a symmetry that none of them has; `alone`: for once without the others. `twice`: looks once more after all are found, from other movements, as very many may be nearly equal and the largest among them hidden.
+   * `twice`: looks once more after all are found, from other movements, as very many may be nearly equal and the largest among them hidden.
    */
-  constructor(private readonly part: Part, private readonly places: Float32Array, private readonly wanted: number, private readonly how: { readonly exact: number; readonly twice: boolean; readonly from?: readonly Float32Array[]; readonly alone?: boolean; readonly weight?: (share: number) => number }) {}
+  constructor(private readonly part: Part, private readonly places: Float32Array, private readonly wanted: number, private readonly how: { readonly exact: number; readonly twice: boolean }) {}
 
   first(): Next {
-    return this.ask([...(this.how.from ?? []), ...(this.how.alone ? [] : smoothMovements(this.places, BLOCK))].map((u) => this.part.on(u)), 0, []);
+    return this.ask(smoothMovements(this.places, BLOCK).map((u) => this.part.on(u)), 0, []);
   }
 
   /**
@@ -132,9 +131,7 @@ export class Search {
           settled.add(i);
           return true;
         }
-        // As if its value were as large as what is wrong with it allows.
-        const weight = this.how.weight?.(Math.min(1, (value + off) / (wrong.best[0]?.value ?? NaN))) ?? 1;
-        return off * weight <= enough * Math.abs(value) || value + 2 * off < this.part.least;
+        return off <= enough * Math.abs(value) || value + 2 * off < this.part.least;
       });
       const first = isExact.indexOf(false);
       found = wrong.from + (first < 0 ? isExact.length : first);

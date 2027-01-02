@@ -3,7 +3,7 @@ import type { AnalyzePartSpec, FaceCondition, PlaceDensitySpec, Vec3 } from './p
 
 /** Forces that act together, but not at the same time as those of the other cases. */
 export interface LoadCase {
-  /** Above 0. Only the ratios count. Without effect with `maxStress` and with `vibration`. */
+  /** Above 0. Only the ratios count. Without effect with a limit and with `vibration`. */
   readonly weight: number;
   /** The numbers of its forces in `conditions`, counted from 0, as in `loads` of `analyze-part`. */
   readonly forces: readonly number[];
@@ -26,21 +26,26 @@ export interface Swinging {
   readonly masses: readonly CarriedMass[];
 }
 
-/** What `optimize-part` takes in addition. Without `cases` and `vibration` all forces act together. Neither goes with an `output`, an `aim` or `maxDisplacement`, and with `continuation` only `cases`, from version 1.7.0 on, with `maxStress` from version 1.11.0 on. */
+/**
+ * What `optimize-part` takes in addition. Without `cases` all forces act together. `cases` and `vibration` go neither with an `output` nor with an
+ * `aim`. Up to version 1.12.0 they did not go with `maxDisplacement`; from which version on they go with `continuation`: `cases` from 1.7.0 on, with
+ * `maxStress` from 1.11.0 on, `vibration` from 1.13.0 on.
+ */
 export interface CasesOfPart {
   /**
-   * The weighted mean of their compliances is to become small, or with `maxStress` the part as light as that allows in every one of them. None only
+   * The weighted mean of their compliances is to become small, or with limits the part as light as these allow in every one of them. None only
    * with `vibration`.
    */
   readonly cases?: readonly LoadCase[];
-  /** The highest of the compliances, each times its weight, takes the place of their mean. Without effect with `maxStress` and with `vibration`. */
+  /** The highest of the compliances, each times its weight, takes the place of their mean. Without effect with a limit and with `vibration`. */
   readonly worst?: boolean;
   /** With `cases`, as in `analyze-part`. */
   readonly mirrorEach?: boolean;
   /**
    * The slowest natural frequency is to become high, or the part light with at least `leastFrequency` once it is finished; `volumeFraction` is then
-   * without effect. The `cases` are only looked at: without them no force acts, and `deformation` is `not-carried`. Not with a `mesh`, `maxStress`
-   * or `mirrorEach`. All of a symmetric part is computed.
+   * without effect. From version 1.13.0 on `leastFrequency` goes together with `maxStress` and `maxDisplacement`, and the part keeps all limits
+   * in every one of the `cases`. Without such a limit the `cases` are only looked at, and without them no force acts: `deformation` is then
+   * `not-carried`. All of a symmetric part is computed, whatever `mirrorEach` says. Up to version 1.12.0 not with `mirrorEach` or a `mesh`.
    */
   readonly vibration?: Swinging & { readonly leastFrequency?: number };
 }

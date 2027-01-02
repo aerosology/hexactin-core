@@ -10,8 +10,9 @@ the loads with little material.
 - **Input:** STL and mesh files, in the browser also STEP
 - **Loads and supports on faces:** fixed supports, forces, springs, loose bolts, solid and void zones, forces of uncertain
   direction, weight and other accelerations
-- **Objectives:** stiffest part, lightest part with limited displacement or stress, compliant mechanism, the mean or the worst of several load
-  cases that act apart, or a limited stress in each of them; in the browser also the natural frequency
+- **Objectives:** stiffest part, highest natural frequency, compliant mechanism, or lightest part with any combination of limits on displacement,
+  stress and natural frequency
+- **Load cases:** several loads that act apart, for the mean or the worst of them or with limits that hold in each
 - **Analysis of the finished part:** stress and deformation, in the browser also natural frequencies and buckling
 - **Discretization:** grids of cubes with cells cut at the surface, body-fitted meshes, or the user's own mesh
 - **Reproducibility:** the same result bit for bit on every computer and with any number of threads, with one [exception](docs/ARCHITECTURE.md)

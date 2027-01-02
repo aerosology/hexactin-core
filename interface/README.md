@@ -15,7 +15,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.12.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.13.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -91,10 +91,12 @@ be processed by two workers. An error or a cancellation also discards the kept o
 From version 1.5.0 on `optimize-part` takes the fields of [cases.ts](cases.ts):
 
 - **Load cases.** With `cases` the forces act in groups, each with a weight. The goal is the weighted mean of their compliances, with `worst` the
-  highest of them, or with `maxStress` the lightest part that keeps the limit in every case. The result has one entry of `deformations` for each
+  highest of them, or with limits the lightest part that keeps them in every case. The result has one entry of `deformations` for each
   case. See [load cases](../docs/architecture/load-cases.md).
 - **Natural frequency.** With `vibration` the slowest natural frequency becomes high, or the part light with a `leastFrequency`. `frequency` of
   the result is that of the finished part. See [natural frequency as the goal](../docs/architecture/frequency-goal.md).
+- **Several limits.** From version 1.13.0 on `maxStress`, `maxDisplacement` and `leastFrequency` can be combined, with and without `cases`. An older
+  core refuses the combinations with `bad-input`. See [several limits](../docs/architecture/optimization.md#several-limits).
 
 `find-frequencies` and `find-buckling` examine a finished part given by its density, see
 [natural frequencies and buckling](../docs/architecture/eigenvalues.md). Both replace the kept optimization, also the one whose result they examine.

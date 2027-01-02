@@ -224,6 +224,8 @@ pub struct Outcome {
     pub run: Box<Run>,
     /// As from `Optimization::show_kept`
     pub kept: Option<Iteration>,
+    /// With a `vibration`: as from `Optimization::finished_frequency`
+    pub frequency: Option<Option<f64>>,
     pub struts: Option<StrutsEntry>,
     pub adjustment: Option<Adjust>,
 }
@@ -288,10 +290,13 @@ pub fn optimize(
         .into_iter()
         .map(|entry| condition(entry, &of_triangle, &open));
     let conditions = conditions.collect::<Result<Vec<_>>>()?;
-    let adjustment = file.adjust.filter(|_| then.adjust);
     let on_faces = |entry| condition(entry, &of_triangle, &open);
+    let adjustment = file.adjust.filter(|_| then.adjust);
     let adjustment = adjustment.map(|entry| entry.read(&conditions, file.parameters.filter_radius, &on_faces));
     let adjustment = adjustment.transpose()?;
+    let swings = file.vibration.is_some();
+    let least_frequency = file.vibration.as_ref().and_then(|vibration| vibration.least_frequency);
+    let swinging = file.vibration.map(|vibration| vibration.read(&on_faces));
     let turn = |name: &String| {
         let number = SYMMETRIES.iter().position(|s| s == name);
         number
@@ -345,6 +350,7 @@ pub fn optimize(
             max_compliance,
             max_displacement,
             max_stress,
+            least_frequency,
             conservatism,
             bending_modes,
             solver_tolerance,
@@ -375,6 +381,7 @@ pub fn optimize(
         together: together.clone(),
         weights,
         worst: file.worst,
+        swinging: swinging.transpose()?,
         chosen,
         mirror_each,
         half: [None; 3],
@@ -418,6 +425,7 @@ pub fn optimize(
     // As `shownFrom` in `interface/protocol.ts`
     let largest = density.iter().fold(0.0, |most: f32, x| most.max(*x));
     let level = f64::from(largest / 2.0).min(0.5);
+    let frequency = swings.then(|| run.job_mut().finished_frequency(cx, level));
     Ok(Outcome {
         part: Computed {
             surface,
@@ -431,6 +439,7 @@ pub fn optimize(
         },
         run,
         kept,
+        frequency: frequency.transpose()?,
         struts: file.struts,
         adjustment,
     })

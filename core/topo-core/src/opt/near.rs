@@ -134,7 +134,7 @@ pub(super) fn leave_out(
     Ok((computed, part.iter().sum()))
 }
 
-/// The nodes on which a load acts
+/// The nodes on which a load acts, and those that carry a mass
 fn loaded(problem: &Problem, nodes: usize) -> Result<Vec<bool>, JobError> {
     let mut loaded = try_vec(false, nodes)?;
     for forces in problem.load.chunks_exact(3 * nodes).chain([&problem.output[..]]) {
@@ -146,6 +146,10 @@ fn loaded(problem: &Problem, nodes: usize) -> Result<Vec<bool>, JobError> {
         for (loaded, share) in loaded.iter_mut().zip(&turning.spread) {
             *loaded |= *share != 0.0;
         }
+    }
+    let carried = problem.swinging.iter().flat_map(|swinging| &swinging.carried);
+    for (node, share) in carried.flat_map(|one| &one.shares) {
+        loaded[*node as usize] |= *share > 0.0;
     }
     Ok(loaded)
 }
@@ -273,6 +277,30 @@ fn forget(asymptotes: &mut [f64], count: usize, cell: usize, x: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::masses::Component;
+    use crate::problem::{Material, Swinging};
+
+    #[test]
+    fn what_carries_a_mass_is_needed() {
+        let material = Material {
+            young: 1.0,
+            poisson: 0.3,
+        };
+        let mut problem = Problem::new(material, 1, 8).unwrap();
+        let shares = vec![(2, 1.0), (5, 0.0), (7, 0.5)];
+        let device = Component {
+            mass: 1.0,
+            at: [0.0; 3],
+            shares,
+        };
+        problem.swinging = Some(Swinging {
+            density: 1.0,
+            carried: vec![device],
+        });
+        let known = [2, 7];
+        let loaded = loaded(&problem, 8).unwrap();
+        assert!((0..8).all(|node| loaded[node] == known.contains(&node)), "{loaded:?}");
+    }
 
     #[test]
     fn what_is_near_lies_within_the_reach_in_every_unit() {

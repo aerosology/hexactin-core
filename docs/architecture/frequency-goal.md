@@ -2,11 +2,10 @@
 
 [Overview](../ARCHITECTURE.md)
 
-With the field `vibration` of `optimize-part` the module looks for the part that, with a given amount of material, has the highest lowest natural
-frequency. Devices that the part carries swing along. The loads have no influence on the shape; stress and displacement are only evaluated for them
-at the end. With `leastFrequency` it looks for the lightest part whose lowest natural frequency is at least as high as asked for; this is
-described under [Least frequency](#least-frequency). The method has an optimizer of its own, which is written in TypeScript
-(`module/src/load-cases/`), and is available in the browser only.
+With `vibration` in the [job file](../command-line.md#natural-frequency) or in `optimize-part` the program looks for the part that, with a given
+amount of material, has the highest lowest natural frequency. Devices that the part carries swing along. The loads have no influence on the shape;
+stress and displacement are only evaluated for them at the end. With `leastFrequency` it looks for the lightest part whose lowest natural frequency is
+at least as high as asked for, see [Least frequency](#least-frequency). This limit can be combined with limits on stress and displacement.
 
 ## Problem statement
 
@@ -39,7 +38,8 @@ $`\bar\mu`$ would be 19 % above $`\mu_1`$, and the frequency belonging to it 8 %
  - \mu_i\, \frac{\partial \mathbf K}{\partial \rho_e} \Big) \boldsymbol\varphi_i .
 ```
 
-The solver provides the second term and passes the first one, which is given per node, through its filter and projection.
+The first term is evaluated for each node and the second one for each cell; both pass the same filter and projection as every other
+[derivative](optimization.md#sensitivities).
 
 **Nearly empty regions.** The stiffness of a cell decreases with the third power of its density. If its mass decreased only linearly, nearly empty
 regions would swing by themselves at very low frequencies. Below a density of 0.1 the mass therefore decreases faster than the stiffness, with the
@@ -57,22 +57,12 @@ Masses count in this goal and in the [analysis of a finished part](eigenvalues.m
 ## Course of an iteration
 
 ```mermaid
-sequenceDiagram
-    participant O as Optimizer (worker)
-    participant F as Frequencies (worker)
-    participant W as Update (worker)
-    participant K as Solver
-    O->>K: evaluate: design
-    K-->>O: densities, volume and its derivative
-    loop until the shapes are accurate
-        O->>F: displacements
-        F-->>O: forces
-        O->>K: displace: forces
-    end
-    O->>K: differentiate: shapes
-    K-->>O: derivative
-    O->>W: value, derivative, volume
-    W-->>O: next design
+flowchart LR
+    A["Design"] --> B["Stiffness and masses"]
+    B --> C["Slowest vibrations"]
+    C --> D["Derivative of their mean"]
+    D --> E["Update"]
+    E --> A
 ```
 
 The shapes are found with the [method for finished parts](eigenvalues.md#solution-method), but for the partly dense design. The search starts from the
@@ -80,11 +70,13 @@ shapes of the previous design together with displacements without any symmetry, 
 former alone. These are added in every third iteration only. A shape needs to be the less accurate, the less its $`\mu_i`$ counts in the power mean:
 one with $`\mu_i = 0.7\,\mu_1`$ may be off about four times as far as the lowest. Together this saves a fifth of the computing time; over ten runs
 each, with masses that differ by 1 %, the mean frequency stayed the same (753.5 and 753.0 Hz). It usually takes four rounds. The next design is
-determined by the [same approximation](load-cases.md#approximation), because additional material can lower a frequency. At the end the run determines
-the lowest frequency of the solid part.
+determined by the [method of moving asymptotes](load-cases.md#approximation), because additional material can lower a frequency. At the end the run
+determines the lowest frequency of the solid part. Unless stress or displacement are limited as well, the compliance of an iteration has no influence on
+the part. It is then solved less accurately and may be off by a few hundredths of a percent.
 
 **Symmetry.** A symmetric part also has antisymmetric shapes, so the whole part is always analyzed. The derivatives of equivalent cells are
-averaged instead, which keeps the design symmetric. `find-symmetry` knows nothing of the masses, so a page has to check that a symmetry also maps them onto each other.
+averaged instead, which keeps the design symmetric. `find-symmetry` knows nothing of the masses, so a page has to check that a symmetry also maps them
+onto each other.
 
 ## Least frequency
 
@@ -92,46 +84,46 @@ averaged instead, which keeps the design symmetric. `find-symmetry` knows nothin
 \min_{\boldsymbol\rho}\ V(\bar{\boldsymbol\rho}) / V_0 \quad \text{subject to}\quad r\, \bar\mu\, (2\pi f_{\min})^2 \le 1 , \qquad 0 \le \rho_e \le 1 .
 ```
 
-The run starts from the full part. The update uses the [same approximation](load-cases.md#approximation) with this
-constraint in addition; one that cannot be met in one step is
-approached at a price, so that a run may also start below the frequency asked for. If even the full part is too slow, it remains, and the `frequency` of the result says so.
+The limit is one of those that `optimize-part` and the job file can combine. What they have in common is described under [several
+limits](optimization.md#several-limits): the update looks for the stiffest part of a volume, and the volume follows the limit that is closest.
+Without loads the stiffest part is the one with the smallest $`\bar\mu`$. The run starts from a uniform density that follows from the frequency of the
+full part. If even the full part is too slow, the volume grows until nearly all of it is solid, and the `frequency` of the result says so.
 
 **Finished part.** The limit applies to the solid part that is saved, whose frequency can differ clearly from that of its partly dense design; in the
 examples below it was up to 40 % higher. From $`\beta = 8`$ on, every third iteration therefore determines the frequency of the finished part as well.
-$`r`$ follows the ratio of its $`\mu_1`$ to the $`\bar\mu`$ of the design and begins with 1. A thin strut that is missing in one finished part and present in
-the next changes this ratio abruptly, and a limit that followed at once made the material swing between 33 and 57 %. $`r`$ therefore changes by at most
-10 % each time, and not any further while the design has not reached the present limit. Where the finished part no longer joins every mass to a support,
-it has no frequency; $`r`$ then grows by 10 % as well, and by 30 % as long as no finished part has held all of them. $`r`$ is saved with the design, so that a run that is resumed continues unchanged.
+$`r`$ is the ratio of its $`\mu_1`$ to the $`\bar\mu`$ of the design, and 1 before. Where the finished part does not join every mass to a support, it has
+no frequency; the volume then grows by 10 % per iteration until it does. $`r`$ is saved with the design, so that a run that is resumed continues
+unchanged.
 
-**Step size.** The steeper the projection, the more a step of the design changes the densities. The move limit is therefore at most $`0.4/\beta`$, which
-changes a density by about 0.2. Without this, up to 60 % of the material vanished within a few iterations.
-
-**End.** If the finished part is more than 1 % too slow at the last iteration, the run goes on until it is not, for at most 30 iterations. Runs of fewer than
-30 iterations are not extended.
+**Result.** The volume settles where the frequency is 1 % above the limit. With light devices the struts can become about as thin as a cell. Single ones
+then appear and disappear until the end, and the frequency jumps with them. [`keepsBest`](optimization.md#best-design-of-a-run-with-a-limit)
+returns the lightest design that meets the limit in place of the last one.
 
 ## Validation
 
 | Case | Reference | Result |
 |---|---|---|
-| Beam of 8 × 1 m clamped at both ends, half of the material [[2]](#references): even density | 146.1 rad/s | 144.9 rad/s |
-| The same, optimized, filter radius 0.1 m | 456.4 rad/s, without a filter | 421 rad/s for the design with its partly dense edges; 439 to 503 rad/s for the finished part, depending on the shape the run ends at |
-| Cantilever with a device of 5 kg at its end, cells of 2.5 and 1.25 mm | Beam theory | Deviation up to 2 % |
-| Derivative for a cantilever with a device | Differences | Deviation up to 0.3 % |
-| Arm with a device beside its end: meters instead of millimeters | Same run in millimeters | Equal to 6 digits |
-| The same with cells of 1.67 mm instead of 2.5 mm | 230.5 Hz | 231.8 Hz |
-| Least frequency of 150 Hz for this arm, 130 iterations | 150 Hz | 150 to 155 Hz with 18 to 19 % of the material |
-| The same in meters, and with cells of 1.67 mm | Material of the first run | Deviation 5 % and 6 %: with struts of about one cell rounding can decide whether one is there |
-| Least frequency of 250 Hz in meters | Material in millimeters | Deviation below 2 % |
-| Least frequency of 100 Hz with a light device of 0.1 kg | 100 Hz | 107 Hz with 8 % after 200 iterations; 302 Hz with 13 % after 109 |
-| Least frequency of 250 Hz, compared with the highest frequency for the same material | 251 Hz | 249 Hz |
+| Beam of 8 × 1 m clamped at both ends, half of the material [[2]](#references): even density | 146.1 rad/s | 145.4 rad/s |
+| The same, optimized, filter radius 0.1 m | 456.4 rad/s, without a filter | 426 rad/s for the design with its partly dense edges, 446 rad/s for the finished part |
+| Cantilever with a device of 5 kg beside its end, cells of 2.5 and 1.25 mm | Beam theory | Deviation up to 2 % |
+| Derivative for a cantilever with a device, on a grid, with cut cells and on a mesh | Differences | Deviation up to 0.005 % |
+| Arm with a device beside its end, 30 % of the material: meters instead of millimeters | 207.6 Hz | 207.6 Hz |
+| The same with cells of 1.67 mm instead of 2.5 mm | 207.6 Hz | 209.0 Hz |
+| Least frequency of 150 Hz for this arm, 130 iterations | 150 Hz | 151.2 Hz with 18.2 % of the material |
+| The same in meters, and with cells of 1.67 mm | 18.2 % | 18.2 % and 18.9 % |
+| Least frequency of 250 Hz | 250 Hz | 252.6 Hz with 40.1 % |
+| Highest frequency with this material after 130 iterations | 252.6 Hz | 244.9 Hz |
+| Least frequency of 100 Hz with a light device of 0.1 kg and `keepsBest` | 100 Hz | 176 Hz with 9.7 %; the last design has only 37 Hz |
+
+"The arm" is a block of 80 × 20 × 20 mm held at one end, with a device of 2 kg whose center of gravity is 20 mm beside the other end.
 
 ## Limitations
 
-- Only cubes, without mesh continuation; no compliant mechanisms and no forces of uncertain direction.
+- Neither for compliant mechanisms nor with forces of uncertain direction.
+- The whole part is computed, also if it is symmetric.
 - In a plane problem only vibrations in the plane count; a thin plate usually bends out of it at a lower frequency.
 - Bolts need a force: where they touch is determined under it, not by the vibration.
-- With a least frequency and struts of about one cell, as with light devices, the result of a short run can be clearly heavier than necessary; more
-  iterations or finer cells help.
+- With struts of about one cell, as with light devices, the part can be much faster and heavier than necessary; finer cells help.
 - The influence of the loads and of the weight on the stiffness is not included, nor is damping.
 - With a large amount of material and without a device the optimum may be a part that hardly reaches beyond its supports. A page should therefore ask
   for a mass or for material that is kept solid.

@@ -2,7 +2,7 @@
 
 use crate::cut;
 use crate::evaluate::{DEVIATION, cut_solid, faces_of, pockets_of};
-use crate::job_file::{Entry, PerEntry, SpotEntry};
+use crate::job_file::{Entry, MassEntry};
 use crate::part::{Computed, Result};
 use crate::tidy::tidy;
 use serde::Deserialize;
@@ -10,8 +10,8 @@ use std::fmt::Write;
 use topo_core::discretization::Grid;
 use topo_core::job::{Context, Job, JobError, Status};
 use topo_geom::Surface;
-use topo_geom::place::{Body, FaceCondition};
-use topo_geom::recalculate::{Mass, Recalculated, Recalculation, Swinging, by_load};
+use topo_geom::place::{Body, FaceCondition, Swinging};
+use topo_geom::recalculate::{Recalculated, Recalculation, by_load};
 use topo_geom::shift::{Adjustment, Limit, Limits, Shape, Tried, check};
 
 #[derive(Deserialize)]
@@ -27,15 +27,6 @@ pub struct AdjustEntry {
     mass_density: Option<f64>,
     #[serde(default)]
     masses: Vec<MassEntry>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MassEntry {
-    faces: Vec<u32>,
-    within: Option<SpotEntry>,
-    mass: f64,
-    at: [f64; 3],
 }
 
 pub struct Adjust {
@@ -62,24 +53,8 @@ impl AdjustEntry {
         };
         limits.check()?;
         check(conditions)?;
-        let mass = |MassEntry {
-                        faces,
-                        within,
-                        mass,
-                        at,
-                    }| {
-            let pull = Entry::Force {
-                faces,
-                within,
-                force: [1.0, 0.0, 0.0],
-                per: PerEntry::Total,
-                aim: None,
-                at: None,
-            };
-            let pull = on_faces(pull)?;
-            Ok(Mass { mass, at, pull })
-        };
-        let masses = self.masses.into_iter().map(mass).collect::<Result<Vec<_>>>()?;
+        let masses = self.masses.into_iter().map(|one| one.read(on_faces));
+        let masses = masses.collect::<Result<Vec<_>>>()?;
         let swinging = match (self.least_frequency, self.mass_density) {
             (None, _) => None,
             (Some(_), Some(density)) => Some(Swinging { density, masses }),

@@ -8,12 +8,15 @@
 
 use crate::eigen::eigen;
 use crate::job::{JobError, try_vec};
+use crate::pool::Pool;
+use crate::vector::change;
 
 type Vec3 = [f64; 3];
 
 /// A direction in which the nodes spread less than this share of the farthest one does not say how the component turns about it.
 const IN_LINE: f64 = 1e-6;
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Component {
     pub mass: f64,
     /// Its center of gravity, which may lie beside the part
@@ -117,12 +120,17 @@ impl Masses {
     }
 
     /// M u, three values per node
-    pub fn on(&self, u: &[f64]) -> Result<Vec<f64>, JobError> {
+    pub fn on(&self, pool: &Pool, u: &[f64]) -> Result<Vec<f64>, JobError> {
         let mut forces = try_vec(0.0, u.len())?;
-        let (u, to) = (u.as_chunks::<3>().0, forces.as_chunks_mut::<3>().0);
-        for ((to, u), mass) in to.iter_mut().zip(u).zip(&self.own) {
-            *to = u.map(|x| mass * x);
+        let u = u.as_chunks::<3>().0;
+        if !self.own.is_empty() {
+            change(pool, [forces.as_chunks_mut::<3>().0], |piece, [to]| {
+                for ((to, u), mass) in to.iter_mut().zip(&u[piece.clone()]).zip(&self.own[piece]) {
+                    *to = u.map(|x| mass * x);
+                }
+            });
         }
+        let to = forces.as_chunks_mut::<3>().0;
         for one in &self.carried {
             one.add(u, to);
         }

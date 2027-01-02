@@ -9,7 +9,7 @@ use crate::fitted::{FEW, Few, Fitted, closely_fitted, is_nearly_mirrored};
 use crate::memory::room_for;
 use crate::place::tree::Tree;
 use crate::place::zone::closest;
-use crate::place::{Acts, Effect, FaceCondition, Sampling, Solved, mirrored_loads, place_on_mesh};
+use crate::place::{Acts, Effect, FaceCondition, Sampling, Solved, Swinging, mirrored_loads, place_on_mesh};
 use crate::scan::bad;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use crate::{Format, Part, Surface, Volume, surface};
@@ -18,7 +18,6 @@ pub use conditions::by_load;
 use conditions::{On, faces_of, is_force, is_mirrored, reaches};
 use std::cell::Cell;
 use swinging::Swing;
-pub use swinging::{Mass, Swinging};
 use topo_core::discretization::{Grid, Mesh};
 use topo_core::job::{Context, Job, JobError, Status, try_vec};
 use topo_core::math::powi;
@@ -560,6 +559,7 @@ impl Recalculation {
             max_compliance: (!problem.output.is_empty()).then_some(f64::MAX),
             max_displacement: None,
             max_stress: None,
+            least_frequency: None,
             conservatism: (!problem.turning.is_empty()).then_some(0.0),
             bending_modes: true,
             solver_tolerance: None,

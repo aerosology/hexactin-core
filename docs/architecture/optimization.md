@@ -99,7 +99,7 @@ With several [load cases](load-cases.md), $`c`$ is the weighted mean of their co
 that the volume constraint is satisfied.
 
 **The method of moving asymptotes** (MMA) [[4]](#references) serves the problems with two constraints described below, the worst of
-several load cases and the minimum compliance with body forces. Each iteration replaces
+several load cases, a [natural frequency](frequency-goal.md) and the minimum compliance with body forces. Each iteration replaces
 objective and constraints by separable convex approximations, whose asymptotes adapt to the history of each variable. The subproblem is solved
 through its Lagrange multipliers, one for each constraint. With body forces and for the worst load case the approximation of the compliance also has the derivatives of the previous design
 [[6]](#references), see [the formulas](load-cases.md#approximation). This is left out where it yields no minimum and after an increase of $`\beta`$.
@@ -107,9 +107,9 @@ through its Lagrange multipliers, one for each constraint. With body forces and 
 The bounds are $`[0, 1]`$ in general, $`[0.99, 1]`$ in prescribed solid zones and $`[0, 0.01]`$ in prescribed voids. The physical density of nodes
 that lie entirely within such a zone is set to exactly 1 or 0.
 
-The iteration ends when no design variable changes by more than `tolerance`, or at `maxIterations`. With a limit on displacement or stress it
+The iteration ends when no design variable changes by more than `tolerance`, or at `maxIterations`. With a limit it
 only ends early from $`\beta = 8`$ on, and only if the solid part has just been analyzed and carries its loads; if `betaMax` is smaller, from `betaMax` on
-and without such an analysis. Where a limit on the stress makes the move
+and without such an analysis. Where a limit makes the move
 limit smaller, as described below, `tolerance` is reduced in the same ratio.
 
 ## Objectives
@@ -119,6 +119,8 @@ limit smaller, as described below, `tolerance` is reduced in the same ratio.
 | Minimum compliance | $`\min c`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria; MMA with body forces | 1 |
 | Minimum volume | $`\min V`$ subject to $`\max \lVert \mathbf u \rVert \le u_{\max}`$ | MMA | 2, from $`\beta = 8`$ on 3 |
 | Minimum volume, stress | $`\min V`$ subject to $`\max \sigma \le \sigma_{\max}`$ | Volume adapted to the stress, MMA for the stiffest part of this volume | 2, from $`\beta = 8`$ on 3 in every third iteration |
+| Minimum volume, several limits | $`\min V`$ subject to limits on displacement, stress and [natural frequency](frequency-goal.md#least-frequency) | As for the stress | 1, one more for each limit on displacement or stress, and the search for the vibrations |
+| Highest natural frequency | $`\max \omega_1`$ subject to $`V \le v_{\max} V_0`$ | MMA | [The search for the vibrations](frequency-goal.md#course-of-an-iteration) |
 | Compliant mechanism | $`\max \mathbf l^{\mathsf T} \mathbf u`$ subject to $`V \le v_{\max} V_0`$, $`c \le c_{\max}`$ | MMA | 2 |
 | Uncertain load direction | $`\min \sqrt{\mu_c^2 + (\kappa \sigma_c)^2}`$ subject to $`V \le v_{\max} V_0`$ | Optimality criteria; MMA with body forces | 1, with 3 load vectors per uncertain force and one for all fixed forces |
 
@@ -180,13 +182,43 @@ If even the full design domain exceeds the limit, the run ends with nearly all o
 mean less stress, for instance at a sharp inner corner. The stress of an iteration is that of the cells. The smoothed surface of the part can carry
 more, see [accuracy of the limit](../notes/optimization.md#minimum-volume-under-a-stress-limit).
 
+### Several limits
+
+Displacement, stress and [natural frequency](frequency-goal.md#least-frequency) can be limited together, also for several [load
+cases](load-cases.md). A limit on the displacement with several load cases and a limit on the frequency follow the same scheme. It is that of the
+stress with these additions:
+
+**Limits.** Each limit has its own value, derivative and ratio of the solid part to the design, for displacement and stress under each load case. All are constraints
+of the update. The volume follows the value that is the closest to its limit or the farthest above, relative to the limit. For the
+frequency the value is $`1/\omega^2`$, because it decreases with more stiffness as displacement and stress do. The solid part is analyzed in every third
+iteration for all of them.
+
+**Objective.** The update looks for the stiffest part of the volume. With loads and a limited frequency this is the part with the smallest product of the compliances of
+all load cases and $`\bar\mu`$ of the frequency; a percent counts the same for each of them, so neither units nor the size of a load matter.
+If the part carries nothing but its own weight, the compliance counts only in proportion to how close the weight comes to a limit: what is stiffest against its
+own weight is a lump beside the supports, which carries no mass well.
+
+With a limit on the displacement alone and a single load the scheme of the [previous section](#minimum-volume-under-a-displacement-limit) remains.
+
+An arm of 80 × 20 × 20 mm, held at one end, with a device of 2 kg beside the other end and two load cases of 200 N at its center of gravity, downwards and
+sideways; cells of 2.5 mm, 130 iterations:
+
+| Limits | Volume fraction | Frequency | Largest stress | Largest displacement |
+|---|--:|--:|--:|--:|
+| 175 Hz | 0.223 | 176.8 Hz | | |
+| 65 N/mm² | 0.184 | | 65.4 N/mm² | |
+| 0.075 mm | 0.227 | | | 0.0743 mm |
+| 175 Hz and 65 N/mm² | 0.223 | 177.1 Hz | 48.0 N/mm² | |
+| 65 N/mm² and 0.075 mm | 0.218 | | 64.6 N/mm² | 0.0741 mm |
+| All three | 0.236 | 180.8 Hz | 46.7 N/mm² | 0.0722 mm |
+
 ### Best design of a run with a limit
 
-Where struts are about as thin as the cells, single ones appear and disappear until the end, and the displacement or stress varies with them. The
+Where struts are about as thin as the cells, single ones appear and disappear until the end, and the limited values vary with them. The
 last iteration can then exceed the limit by a third or more, or contain far more material than an earlier one. With `keepsBest` the result of a run is
-therefore the lightest design whose solid part satisfies the limit. Only designs with the largest $`\beta`$ for which there is one are compared,
-from $`\beta = 8`$ on: the smaller $`\beta`$, the less the volume of the design says about that of the solid part. If no design satisfies the
-limit, the last one remains the result. The iteration itself does not change, and a run that continues starts from its last design, not from the
+therefore the lightest design whose solid part satisfies all limits. Only designs with the largest $`\beta`$ for which there is one are compared,
+from $`\beta = 8`$ on: the smaller $`\beta`$, the less the volume of the design says about that of the solid part. If no design satisfies
+them, the last one remains the result. The iteration itself does not change, and a run that continues starts from its last design, not from the
 best one. [Measurements](../notes/optimization.md#best-design-of-a-run)
 
 ### Compliant mechanisms
@@ -301,7 +333,7 @@ analyses. Afterwards each iteration updates it from the current solution for the
 
 A run held in memory continues bit for bit as if it had not been interrupted. A saved state contains the design variables, the ratio of the
 solid part to the design, $`\beta`$, the iteration counter, the active contacts, the asymptotes, with `keepsBest` the best design so far and,
-with body forces or for the worst load case, the last derivatives of the compliance, but not the start vectors of the solvers. A run
+with body forces, for the worst load case or for the highest natural frequency, the last derivatives of the objective, but not the start vectors of the solvers. A run
 continued from it agrees with the uninterrupted one within the tolerance of the solver.
 
 ---

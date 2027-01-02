@@ -225,11 +225,10 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
         adjust: adjusted.is_some(),
     };
     let mut out = part::optimize(Path::new(job), then, &cx, look, |i| {
-        let limited = match (i.displacement, i.stress) {
-            (Some(u), _) => format!("  moves {u:.6}"),
-            (_, Some(stress)) => format!("  stress {stress:.6}"),
-            _ => String::new(),
-        };
+        let value = |name: &str, value: Option<f64>| value.map_or(String::new(), |x| format!("  {name} {x:.6}"));
+        let limited = value("moves", i.displacement)
+            + &value("stress", i.stress)
+            + &value("frequency", i.finished_frequency.or(i.frequency));
         println!(
             "{:9} {:8} {:18.10} {:10.6} {:8.5}{limited}",
             i.number, i.beta, i.compliance, i.volume, i.change
@@ -237,7 +236,7 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
     })?;
     if let Some(i) = out.kept {
         println!(
-            "the result is iteration {}, the lightest that meets the limit",
+            "the result is iteration {}, the lightest that meets its limits",
             i.number
         );
     }
@@ -254,6 +253,15 @@ fn optimize(job: &str, result: &str, options: &[String]) -> Result<(), Box<dyn E
         },
         out.checksum()
     );
+    match out.frequency {
+        Some(Some(frequency)) => println!("slowest natural frequency of the finished part {frequency:.6}"),
+        Some(None) => {
+            println!(
+                "a mass is no longer joined to a support, or the solver cannot tell: no natural frequency of the finished part"
+            )
+        }
+        None => {}
+    }
     // `load`: that of the values, if there are several
     let mut finish = |what: &str, load: Option<usize>, name: &str, values: part::Result<(Vec<u8>, String)>| {
         let what = match load {

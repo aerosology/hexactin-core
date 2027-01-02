@@ -9,6 +9,7 @@ mod cubes;
 mod enclosed;
 mod groups;
 pub(crate) mod lever;
+mod masses;
 mod on_mesh;
 mod sampling;
 mod shape;
@@ -35,6 +36,8 @@ use bolts::{Seat, Sunk, add_contacts, bolts, check_floor, pockets};
 pub use cubes::cubes;
 use enclosed::Enclosed;
 use groups::Groups;
+pub(crate) use masses::Together;
+pub use masses::{Mass, Swinging};
 pub use on_mesh::place_on_mesh;
 pub use sampling::{Sampling, mesh_size, sampling_grid, sampling_layer};
 use shape::{Layers, Shape};
@@ -139,14 +142,6 @@ pub struct Placed {
     pub inside: Vec<[f32; 8]>,
     pub problem: Problem,
     pub acts: Acts,
-}
-
-impl Placed {
-    /// As [`Acts::split`]
-    pub(crate) fn split(mut self, together: &[Vec<usize>], weights: &[f64], worst: bool) -> Result<Self, JobError> {
-        self.acts.split(&mut self.problem, together, weights, worst)?;
-        Ok(self)
-    }
 }
 
 /// The solver needs about 860 bytes for each that it computes and 100 for each other one (measured), and a browser gives a
