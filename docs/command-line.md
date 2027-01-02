@@ -92,7 +92,7 @@ Prints one line per iteration and writes the surface of the result as a binary S
 | `symmetry` | No | Symmetries that the design has to keep, see [Symmetry](#symmetry) |
 | `cases` | No | Groups of forces that do not act at the same time, see [Load cases](#load-cases) |
 | `worst` | No | `true`: the worst of the `cases` counts instead of their mean |
-| `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. With `"nearMaterial": 3` the small cubes are then computed only up to this distance from the material, see [Small cells near the material only](architecture/cells.md#small-cells-near-the-material-only); requires version 1.12.0. |
+| `continuation` | No | `{ "coarseIterations": 60 }`: computes at most this number of iterations with cubes twice as large first, not available for mesh files, see [Mesh continuation](architecture/cells.md#mesh-continuation). This is faster and changes the result slightly. With `"nearMaterial": 3` the small cubes are then computed only up to this distance from the material, see [Small cells near the material only](architecture/cells.md#small-cells-near-the-material-only); requires version 1.13.0. |
 | `struts` | For `--struts` | What the struts have to keep, see [A part made of struts](#a-part-made-of-struts) |
 | `adjust` | For `--adjust` | The limits for the surface, see [A surface moved to the limits](#a-surface-moved-to-the-limits) |
 
