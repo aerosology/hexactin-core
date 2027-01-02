@@ -50,19 +50,19 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('the finished part swings as fast as asked for, with little material, in every unit and mesh', async ({ page }) => {
-  const plain = await page.evaluate(run, { aim: { leastFrequency: 150 }, maxIterations: 130 });
-  const meters = await page.evaluate(run, { aim: { leastFrequency: 150 }, unit: 1000, maxIterations: 130 });
-  const fine = await page.evaluate(run, { aim: { leastFrequency: 150 }, cellSize: 5 / 3, maxIterations: 130 });
+  // With struts of about one cell, one comes or goes until the end, and about one design in 15 is too slow just then.
+  const plain = await page.evaluate(run, { aim: { leastFrequency: 150 }, maxIterations: 130, keepsBest: true });
+  const meters = await page.evaluate(run, { aim: { leastFrequency: 150 }, unit: 1000, maxIterations: 130, keepsBest: true });
+  const fine = await page.evaluate(run, { aim: { leastFrequency: 150 }, cellSize: 5 / 3, maxIterations: 130, keepsBest: true });
   // The first finished part is looked at in iteration 54; from there rounding can decide whether a strut is there.
   for (let i = 0; i < 50; i++) expect(Math.abs((meters.volumes[i] ?? NaN) / (plain.volumes[i] ?? NaN) - 1)).toBeLessThan(1e-3);
   // Nothing vanishes at once.
   for (const { volume, volumes } of [plain, meters, fine]) expect(Math.min(...volumes)).toBeGreaterThan(0.85 * volume);
   for (const { frequency } of [plain, meters, fine]) {
-    expect(frequency).toBeGreaterThan(0.97 * 150);
+    expect(frequency).toBeGreaterThan(0.999 * 150);
     expect(frequency).toBeLessThan(1.05 * 150);
   }
   expect(plain.volume).toBeLessThan(0.3);
-  // Its struts are about one cell thick.
   expect(Math.abs(meters.volume / plain.volume - 1)).toBeLessThan(0.06);
   expect(Math.abs(fine.volume / plain.volume - 1)).toBeLessThan(0.1);
 });
