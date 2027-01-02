@@ -12,8 +12,8 @@ export interface StepShape {
   readonly lostBodies: number;
 }
 
-/** A circle becomes at least 120 sides, unless it is very small beside the part. */
-const ANGLE = (3 * Math.PI) / 180;
+/** In degrees: a circle becomes at least 120 sides, unless it is very small beside the part. */
+const ANGLE = 3;
 /** Between a triangle and the true surface, as a share of the part's diagonal. */
 const DISTANCE = 5e-4;
 /** Share of the part's diagonal, and angle, up to which two surfaces are the same. */
@@ -94,7 +94,7 @@ function joinSeams(kernel: OcctKernel, shape: ReturnType<OcctKernel['importStep'
   return first.map(root);
 }
 
-export function readStep(kernel: OcctKernel, bytes: ArrayBuffer): StepShape {
+export function readStep(kernel: OcctKernel, bytes: ArrayBuffer, angle = ANGLE): StepShape {
   try {
     const text = new TextDecoder().decode(bytes);
     const read = kernel.importStep(text);
@@ -104,7 +104,7 @@ export function readStep(kernel: OcctKernel, bytes: ArrayBuffer): StepShape {
     const size = Math.hypot(box.xmax - box.xmin, box.ymax - box.ymin, box.zmax - box.zmin);
     // The triangles come in single precision, which is best around the origin.
     const shape = kernel.translate(read, -x, -y, -z);
-    const { positions, indices, faceGroups, faceGroupsIndexed } = kernel.meshShape(shape, { linearDeflection: DISTANCE * size, angularDeflection: ANGLE });
+    const { positions, indices, faceGroups, faceGroupsIndexed } = kernel.meshShape(shape, { linearDeflection: DISTANCE * size, angularDeflection: (angle * Math.PI) / 180 });
     if (!faceGroups || !faceGroupsIndexed) throw new Error('the triangles came without their faces');
     const surfaces = joinSeams(kernel, shape, size);
     const faces = new Uint32Array(indices.length / 3);

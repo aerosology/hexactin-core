@@ -38,6 +38,7 @@ still right is for whoever changes the file and for the review.
 |---|---|
 | `protocol.ts` | Every message and every kind of job with what it takes and returns: `Jobs`, `JobSpec`, `INTERFACE`. |
 | `cases.ts` | Load cases, natural frequencies and buckling: what their jobs take and return. |
+| `check.ts` | A finished part calculated on its surface: what its job takes and returns. |
 | `struts.ts` | Struts of a result: what their jobs take and return. |
 | `adjust.ts` | The surface moved to its limits: what its job takes and returns. |
 | `client.ts` | The page's side, `EngineClient`: runs jobs and replaces a core that crashed or hangs. |
@@ -74,6 +75,7 @@ The core for the browser.
 | `result-tidy.ts` | `tidy` keeps a surface closed when points fall together in a file. |
 | `result-recalculate.ts` | `createRecalculation`: the job that recalculates a result. |
 | `adjust.ts` | `createSurfaceAdjustment`: the job that moves the surface of a result until its limits just hold. |
+| `check.ts` | `createPartCheck`: the job that calculates a finished part. |
 | `smooth.ts` | `smoothFacesOf`: the curved faces of a result from the core; `uncutSmooth`: a body of them for the cut with the part. |
 | `struts.ts` | `createStrutReading`, `createStrutDesign`: the jobs that read struts off a result and make a part of them. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
@@ -207,6 +209,7 @@ Parts, their files and conditions.
 | `run/refined.rs` | From large cubes to small ones, for mesh continuation. |
 | `recalculate.rs` | `Recalculation`: analyzes a result again, on two meshes along its surface. |
 | `recalculate/bolted.rs` | `Bolted`: finds the holes of a bolt on the mesh of a result. |
+| `recalculate/finished.rs` | What a finished part needs in addition: `first_size` of its cells, and `near_sharp`, which places are at a sharp inner edge. |
 | `recalculate/swinging.rs` | `Swing`: the lowest natural frequency on that mesh, with what the part carries. |
 | `recalculate/conditions.rs` | `On`: the conditions on the triangles of that mesh; `by_load`; `is_mirrored`: whether both halves have the same. |
 | `shift/mod.rs` | The modules. |

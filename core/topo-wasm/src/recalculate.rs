@@ -5,7 +5,7 @@ use crate::part::{PartProblem, surface, swinging_of};
 use crate::{Failure, context, step};
 use topo_core::job::try_vec;
 use topo_geom::place::{Effect, Held};
-use topo_geom::recalculate::{Recalculated, Recalculation, by_load};
+use topo_geom::recalculate::{Recalculated, Recalculation, by_load, first_size, near_sharp};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -60,6 +60,14 @@ impl RecalculationJob {
         }
     }
 
+    /// For a part that is no result of an optimization: looks for a size of cells longer.
+    pub fn finished(self) -> RecalculationJob {
+        Self {
+            job: self.job.finished(),
+            ..self
+        }
+    }
+
     /// Finds the lowest natural frequency too. `masses`: mass, x, y and z of each, for which `pulls` has a total force of 1 along x on its faces
     pub fn swinging(self, density: f64, masses: &[f64], pulls: &mut PartProblem) -> Result<RecalculationJob, Failure> {
         let swinging = swinging_of(density, masses, pulls)?;
@@ -106,6 +114,16 @@ impl RecalculatedResult {
     pub fn near(&self) -> Option<Vec<u8>> {
         let near = self.1.as_ref()?;
         Some(near.iter().map(|near| u8::from(*near)).collect())
+    }
+
+    /// Of the loads, how far the place moves that moves farthest
+    pub fn farthest(&self) -> f64 {
+        self.0.farthest
+    }
+
+    /// With `swinging`
+    pub fn frequency(&self) -> Option<f64> {
+        self.0.frequency
     }
 
     pub fn displacement(&self) -> Result<Float32Array, Failure> {
@@ -178,6 +196,25 @@ impl RecalculatedResult {
         let larger = self.0.larger.as_ref();
         larger.map(|(_, values)| all(&values.effects)).transpose()
     }
+}
+
+/// The size of cells to begin with for a part that is no result of an optimization
+#[wasm_bindgen]
+pub fn first_cell_size(points: &js_sys::Float64Array, triangles: &js_sys::Uint32Array) -> Result<f64, Failure> {
+    Ok(first_size(&surface(points, triangles)?)?)
+}
+
+/// 1 for each of the `places` at most `reach` away from a sharp inner edge of the part
+#[wasm_bindgen]
+pub fn places_near_sharp(
+    id: u32,
+    points: &js_sys::Float64Array,
+    triangles: &js_sys::Uint32Array,
+    places: &[f64],
+    reach: f64,
+) -> Result<Vec<u8>, Failure> {
+    let near = near_sharp(&surface(points, triangles)?, places.as_chunks().0, reach, &context(id))?;
+    Ok(near.into_iter().map(u8::from).collect())
 }
 
 fn single(values: &[f64]) -> Result<Float32Array, Failure> {
