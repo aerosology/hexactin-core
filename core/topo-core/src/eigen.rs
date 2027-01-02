@@ -172,8 +172,6 @@ struct Wrong {
     settled: Vec<bool>,
     /// Which of `best` each of the forces belongs to
     asked: Vec<usize>,
-    /// Once all that are wanted are exact: of each kind, whether the next one may belong to them
-    open: Option<Vec<bool>>,
 }
 
 pub struct Search {
@@ -395,7 +393,7 @@ impl Search {
             }
             if is_end && self.again.is_none() {
                 self.again = Some(self.rounds);
-                self.ask(self.unlike(cx, part, asked.first().map_or(0, |(_, force)| force.len()))?);
+                self.ask(self.unlike(cx, part)?);
                 return Ok(None);
             }
             if self.rounds >= MOST_ROUNDS && self.among_many {
@@ -430,9 +428,7 @@ impl Search {
         let of = |one: &Movement| self.counts.map_or(1.0, |counts| counts(one.value / best[0].value));
         let is_same = |(now, before): (&Movement, &Movement)| {
             let grown = now.value - before.value;
-            // Of those below the least it is enough that they stay there.
-            let is_small = grown * of(now) <= NEW * before.value.abs() || now.value + FAR * grown < self.least;
-            now.kind == before.kind && is_small
+            now.kind == before.kind && grown * of(now) <= NEW * before.value.abs().max(self.least)
         };
         let pairs = best.iter().zip(before.iter().flat_map(|before| &before.best));
         settled = pairs
@@ -471,12 +467,7 @@ impl Search {
         };
         let forces = self.left(cx, part, &asked.iter().map(|i| &best[*i]).collect::<Vec<_>>())?;
         self.ask(forces);
-        self.wrong = Some(Wrong {
-            best,
-            settled,
-            asked,
-            open,
-        });
+        self.wrong = Some(Wrong { best, settled, asked });
         Ok(None)
     }
 
@@ -523,8 +514,7 @@ impl Search {
             settled(best[enough - 1].value)
         };
         // The first vectors tell little of a kind: its largest value may look far too low.
-        let was_open = |kind: usize| wrong.open.as_ref().is_none_or(|open| open[kind]);
-        let is_open = |kind| self.looks && was_open(kind) && next_of(best, enough, kind).any(|i| !all[i]);
+        let is_open = |kind| self.looks && next_of(best, enough, kind).any(|i| !all[i]);
         let open = (0..self.kinds.len()).map(is_open).collect();
         (all, found, Some(open))
     }
@@ -535,8 +525,13 @@ impl Search {
     }
 
     /// What G makes of movements of single nodes, in which every strut has its share
-    fn unlike(&self, cx: &Context<'_>, part: &dyn Part, len: usize) -> Result<Vec<Start>, JobError> {
+    fn unlike(&self, cx: &Context<'_>, part: &dyn Part) -> Result<Vec<Start>, JobError> {
         let mut random = random();
+        let len = self
+            .kinds
+            .iter()
+            .find_map(|kind| kind.vectors.first())
+            .map_or(0, Vec::len);
         let mut all = vec![];
         for kind in 0..self.kinds.len() {
             for _ in 0..BLOCK {

@@ -342,10 +342,24 @@ fn of_all_masses(row: &Row, kind: usize) -> Vec<f64> {
         1 => -1.0,
         _ => 0.0,
     };
-    let scaled = |i: usize| (0..n).map(move |j| held(i, j) / (row.masses[i] * row.masses[j]).sqrt());
-    let squares = eigen(&(0..n).map(|i| scaled(i).collect()).collect::<Vec<_>>());
-    let squares = squares.iter().flat_map(|(x, _)| row.springs.map(|k| k * x));
-    squares.map(|x| 1.0 / x).collect()
+    let held = eigen(&(0..n).map(|i| (0..n).map(|j| held(i, j)).collect()).collect::<Vec<_>>());
+    let between = |(a, x): &(f64, Vec<f64>), (b, y): &(f64, Vec<f64>)| {
+        let all = row.masses.iter().zip(x.iter().zip(y));
+        all.map(|(mass, (x, y))| mass * x * y).sum::<f64>() / (a * b).sqrt()
+    };
+    let masses: Vec<Vec<f64>> = held
+        .iter()
+        .map(|one| held.iter().map(|other| between(one, other)).collect())
+        .collect();
+    let values = eigen(&masses).into_iter();
+    values.flat_map(|(value, _)| row.springs.map(|k| value / k)).collect()
+}
+
+/// The values of all kinds, the largest first
+fn of_all_kinds(row: &Row) -> Vec<f64> {
+    let mut all: Vec<f64> = (0..row.last.len()).flat_map(|kind| of_all_masses(row, kind)).collect();
+    all.sort_by(|a, b| b.total_cmp(a));
+    all
 }
 
 /// After the first steps the largest value of a kind can look far too low.
@@ -361,9 +375,7 @@ fn no_kind_of_movements_is_forgotten_in_any_symmetric_row() {
             excess: None,
             solves: 0,
         };
-        let all = (0..row.last.len()).map(|kind| of_all_masses(&row, kind));
-        let mut exact = all.collect::<Vec<_>>().concat();
-        exact.sort_by(|a, b| b.total_cmp(a));
+        let exact = of_all_kinds(&row);
         let wanted = 1 + n / 3 % 4;
         let all = found(&mut row, wanted, 0.0, vec![]);
         assert_eq!(all.len(), wanted);
@@ -399,5 +411,71 @@ fn no_kind_is_left_out_that_seems_to_be_smaller_at_first() {
             end(cx, &mut row, &mut search.rough(0.03, |share| share.powi(8))).unwrap()
         });
         assert!((all[0].value / each - 1.0).abs() < 0.01, "{n}: {} {each}", all[0].value);
+    }
+}
+
+/// Searches as for buckling, and compares with all values of the row, the largest first. None may be missing unless the search says so.
+fn all_above_are_found(row: &mut Row, exact: &[f64], least: f64) {
+    with(|cx| {
+        let others = smooth_of_all_kinds(&row.places(), row.kinds()).unwrap();
+        let search = Search::new(cx, row, (3, least), vec![], &others).unwrap();
+        let mut search = search.exact(0.01).among_many();
+        let all = end(cx, row, &mut search).unwrap();
+        let above = exact.iter().take(3).filter(|value| **value > least);
+        assert!(
+            all.len() == above.clone().count() || search.open().is_some(),
+            "{least} {:?}",
+            &exact[..3]
+        );
+        for (one, exact) in all.iter().zip(above) {
+            assert!((one.value / exact - 1.0).abs() < 0.01, "{} {exact}", one.value);
+        }
+    });
+}
+
+/// With masses of both signs, as the stress of a part that buckles has them, and a least value anywhere between the largest ones
+#[test]
+fn no_value_above_the_least_is_missing_among_many_below_it() {
+    let mut random = random();
+    for n in 0..400 {
+        let mut random = || 0.5 * (random() + 1.0);
+        let positive = [0.1, 0.3, 0.6][n % 3];
+        let mut mass = || (random().powi(4), if random() < positive { 1.0 } else { -1.0 });
+        let masses = (0..20).map(|_| mass()).map(|(mass, sign)| mass * sign).collect();
+        let mut row = Row {
+            masses,
+            last: (0..1 + n / 3 % 4).map(|_| 1.0 + 0.1 * random()).collect(),
+            springs: [1.0, 1.0 + 0.5 * random(), 1.0 + 0.5 * random()],
+            excess: None,
+            solves: 0,
+        };
+        let exact = of_all_kinds(&row);
+        let above = (4.0 * random()) as usize;
+        let high = if above == 0 { 2.0 * exact[0] } else { exact[above - 1] };
+        let low = exact[above].max(0.0);
+        if high > 1.05 * low {
+            all_above_are_found(&mut row, &exact, low + (0.2 + 0.6 * random()) * (high - low));
+        }
+    }
+}
+
+/// Of these rows the search has looked at everything when it begins again.
+#[test]
+fn a_second_beginning_works_also_with_nothing_left_to_ask_for() {
+    let rows: [(&[f64], [f64; 3], f64); 3] = [
+        (&[-2.0, 4.0, -3.0, -5.0], [4.0, 2.0, 3.0], 3.0),
+        (&[8.0, 1.0, -1.0], [3.0, 5.0, 2.0], 5.0),
+        (&[0.0, 3.0, 10.0], [2.0, 3.0, 4.0], 6.0),
+    ];
+    for (masses, last, least) in rows {
+        let mut row = Row {
+            masses: masses.to_vec(),
+            last: last.to_vec(),
+            springs: [1.0, 1.0, 2.0],
+            excess: None,
+            solves: 0,
+        };
+        let exact = of_all_kinds(&row);
+        all_above_are_found(&mut row, &exact, least);
     }
 }

@@ -29,9 +29,10 @@ The architecture page explains why a single iteration of the solver per force is
 - **End of the search.** At first the largest value of a kind can look far too small. An estimate is therefore not sufficient to close a kind, only its
   residual is. With a margin of four residuals instead of six, 2 of 6000 random rows of masses missed a shape. With one shape per kind instead of two,
   5 of 6000 rows with a few heavy masses ended with a value that was 1 % too small.
-- **Changes of the order.** A new shape can appear in front of accurate ones. A shape whose value has grown by more than $`10^{-4}`$ is therefore
-  looked at again. In an optimization this growth is weighted like the accuracy. Otherwise shapes that contribute nothing to the power mean caused all
-  others to be solved for again, and a half took more than twice as many forces as the whole part.
+- **Changes of the order.** A new shape can appear in front of accurate ones. A shape whose value has grown by more than $`10^{-4}`$ of itself, or of
+  the smallest value that is wanted if that is larger, is therefore looked at again, and with it its kind. In an optimization this growth is weighted
+  like the accuracy. Otherwise shapes that contribute nothing to the power mean caused all others to be solved for again, and a half took more than
+  twice as many forces as the whole part.
 - **Forces sorted by kind.** On a grid a change of the kind requires a new setup of the multigrid levels.
 - **Buckling.** Strain and thickness are determined as on the whole part. On a half, a strut that lies on the plane of symmetry would otherwise
   appear only half as thick.
@@ -44,6 +45,10 @@ full correction, the thin layer of material in such a cell would buckle by itsel
 
 **End of the search.** Every search gives up after 300 rounds. For natural frequencies this is an error, in an optimization the values are taken as they
 are. For buckling, the result contains the factors found so far, and `atMost` the last estimate as an upper limit of the next one.
+
+**Reliability.** Of 2500 random blocks with holes that were pulled, bent or compressed, each gave the same factors as a whole and by its share. In half
+of them at least one factor was found. The search is a numerical method without a proof, though: of 1700 random rows of 20 masses with both signs,
+10 ended without a factor that exists. In 8 of these, nine of ten masses had the sign that does not buckle.
 
 **Several loads.** Only the chosen load acts. The conditions of the others stay in place with a force of 0, so that every condition keeps its number.
 
