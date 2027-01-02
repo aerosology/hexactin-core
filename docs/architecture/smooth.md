@@ -32,10 +32,11 @@ collapse. Conversely, what lies farther from all patches than `deviation`, such 
 the distance is that to the triangles of the result itself, so a slender strut keeps its volume.
 
 **Choice.** A side of a patch is about two cells long. Ten times `deviation` is tried first if that is longer: a smoothed surface shows no steps, and its
-cells may be finer than it needs. The result is accepted if no patch runs backwards and no place inside the part is farther off than twice
-`deviation` or half a cell. Otherwise a layout of slightly different size is tried, then patches with 0.7 and 0.5 times the length. The distance is measured in both
-directions, from the patches to the surface and back, so nothing can be missing unnoticed. A result that is more than three quarters of a cell off is
-refused. Splinters closer than a tenth of a cell to a side of the part are not counted.
+cells may be finer than it needs. The result is accepted if no patch runs backwards and no place inside the part is farther off than twice `deviation`, or a
+cell if that is less. Otherwise a layout of slightly different size is tried, then patches with 0.7 and 0.5 times the length of two cells, and the best of
+them is taken unless it is more than three quarters of a cell off. The distance is measured in both directions, from the patches to the surface and back,
+so nothing can be missing unnoticed. Splinters closer than a tenth of a cell to a side of the part are not counted. Faces that enclose 5 % more or less
+volume than the triangles are refused.
 
 **Cut.** OpenCascade joins the patches to a solid, subtracts hollows, and intersects the solid with the original part. Round bores of a part of triangles
 become true cylinders beforehand.

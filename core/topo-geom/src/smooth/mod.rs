@@ -127,7 +127,7 @@ const BEYOND: f64 = 2.5;
 /// How much places there count: they only keep the surface from bending at the cut.
 const OUTSIDE: f64 = 0.1;
 /// Each layout of a slightly other size comes out differently. Of the first few that work the best is taken,
-/// or the first one that nowhere folds and is at most so many times the allowed deviation off.
+/// or the first one that nowhere folds and is at most so many times the allowed deviation off, and no more than a cell.
 const TRIES: u32 = 4;
 const ENOUGH: usize = 2;
 const GOOD: f64 = 2.0;
@@ -203,10 +203,10 @@ pub fn smooth(shape: &Shape<'_>, uncut: &Surface, deviation: f64, cx: &Context<'
             }
             skin.more += 0.5 * out * length(cross(sub(*b, *a), sub(*c, *a)));
         }
-        let is_good = folds == 0 && skin.farthest <= (GOOD * deviation).min(FAR * cell);
+        let is_good = result.is_good(folds, skin.farthest);
         let rank = |skin: &Skin, folds: usize| (skin.farthest > FAR * cell, folds, skin.farthest);
         let is_better = |(known, its): &(Skin, usize)| rank(&skin, folds) < rank(known, *its);
-        if skin.farthest <= MOST * cell && best.as_ref().is_none_or(is_better) {
+        if (is_good || skin.farthest <= MOST * cell) && best.as_ref().is_none_or(is_better) {
             best = Some((skin, folds));
         }
         if is_good {
@@ -231,6 +231,12 @@ struct Cut {
     part: Triangles,
     cell: f64,
     deviation: f64,
+}
+
+impl Cut {
+    fn is_good(&self, folds: usize, farthest: f64) -> bool {
+        folds == 0 && farthest <= (GOOD * self.deviation).min(self.cell)
+    }
 }
 
 /// A shell of patches and how well it follows the surface
@@ -308,7 +314,7 @@ impl Skin {
             let fitted = Fitted::new(rules.patches(&points), layout.quads, &onto, &inside, part, cx)?;
             let rank = |f: &Fitted| (f.farthest > FAR * cell, f.folds, f.farthest);
             let is_better = |b: &Fitted| rank(&fitted) < rank(b);
-            let is_good = fitted.folds == 0 && fitted.farthest <= (GOOD * deviation).min(FAR * cell);
+            let is_good = result.is_good(fitted.folds, fitted.farthest);
             if best.as_ref().is_none_or(is_better) {
                 best = Some(fitted);
             }
