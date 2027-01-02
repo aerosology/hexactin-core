@@ -5,7 +5,7 @@ mod bolted;
 mod conditions;
 mod swinging;
 
-use crate::fitted::{FEW, Fitted, closely_fitted, is_nearly_mirrored};
+use crate::fitted::{FEW, Few, Fitted, closely_fitted, is_nearly_mirrored};
 use crate::memory::room_for;
 use crate::place::tree::Tree;
 use crate::place::zone::closest;
@@ -42,8 +42,8 @@ const MOST_CELLS: f64 = 6e5;
 const ON_FACE: f64 = 1e-4;
 /// The cosine of the angle between a triangle and the face of the part it lies on.
 const ALONG: f64 = 0.9;
-/// Share of the points at which a mesh may be farther from the result where one mesh is enough
-const FEW_ONCE: f64 = 1e-2;
+/// Shares of the points at which a mesh may be farther from the result where one mesh is enough
+const FEW_ONCE: Few = [1e-2, 1e-3];
 /// Everything is solid.
 const LEVEL: f64 = 0.5;
 
