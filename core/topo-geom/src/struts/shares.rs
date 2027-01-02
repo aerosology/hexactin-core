@@ -111,20 +111,40 @@ pub fn shares(arms: &[Vec3], longest: f64) -> Option<Shares> {
                 let both = corners
                     .iter()
                     .filter(|(.., near)| near.contains(&i) && near.contains(&j));
-                let ends: Vec<Vec3> = both.map(|(at, ..)| *at).collect();
-                let [from, to] = ends[..] else { continue };
-                // The half of the circle on which these two are the nearest
+                let mut ends: Vec<Vec3> = both.map(|(at, ..)| *at).collect();
+                if ends.len() < 2 {
+                    continue;
+                }
+                // Around the circle on which both are as near. One that several corners became may lie on it beside their border.
                 let out = unit(sub(arms[i], arms[j]));
-                let middle = add(from, to);
-                let middle = if length(middle) > 0.2 { middle } else { cross(out, from) };
-                let middle = unit(sub(middle, scale(out, dot(middle, out))));
-                let is_ours = |m: &Vec3| {
-                    let others = (0..arms.len()).filter(|n| *n != i && *n != j);
-                    others.map(|n| dot(arms[n], *m)).fold(-9.0, f64::max) <= dot(arms[i], *m)
+                let first = unit(square_to(ends[0], out));
+                let around = |p: &Vec3| {
+                    let p = unit(square_to(*p, out));
+                    let (x, y) = (dot(p, first), dot(p, cross(out, first)));
+                    if y >= 0.0 { 1.0 - x } else { 3.0 + x }
                 };
-                let Some(middle) = [middle, scale(middle, -1.0)].into_iter().find(is_ours) else {
+                ends[1..].sort_by(|a, b| around(a).total_cmp(&around(b)));
+                let parts = (0..ends.len()).map(|k| {
+                    let (from, to) = (ends[k], ends[(k + 1) % ends.len()]);
+                    let between = add(from, to);
+                    let middle = if length(between) < 0.2 {
+                        cross(out, from)
+                    } else if dot(cross(from, to), out) > 0.0 {
+                        between
+                    } else {
+                        scale(between, -1.0)
+                    };
+                    let middle = unit(square_to(middle, out));
+                    let others = (0..arms.len()).filter(|n| *n != i && *n != j);
+                    let room = dot(arms[i], middle) - others.map(|n| dot(arms[n], middle)).fold(-9.0, f64::max);
+                    (room, from, middle, to)
+                });
+                let Some((room, from, middle, to)) = parts.max_by(|a, b| a.0.total_cmp(&b.0)) else {
                     continue;
                 };
+                if room < 0.0 {
+                    continue;
+                }
                 let first = of.arcs.len();
                 let half = dot(from, middle);
                 if half > 0.0 && 2.0 * half * half - 1.0 >= longest {
@@ -171,7 +191,14 @@ mod tests {
 
     #[test]
     fn every_direction_belongs_to_the_nearest_arm() {
-        let sets: [&[Vec3]; 5] = [
+        let sets: [&[Vec3]; 6] = [
+            // Two corners of the last two and the first two become one, which is on the circle between the last two as well.
+            &[
+                [0.738, 0.674, 0.0],
+                [-0.152, -0.988, 0.0],
+                [-0.042, -0.638, 0.769],
+                [-0.042, -0.638, -0.769],
+            ],
             &[[1.0, 0.0, 0.0], [-0.2, 1.0, 0.1]],
             &[[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
             &[[1.0, 0.0, 0.0], [-0.3, 1.0, 0.0], [0.1, -0.4, 1.0]],

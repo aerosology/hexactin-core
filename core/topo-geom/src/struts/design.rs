@@ -258,7 +258,7 @@ impl Design {
         let mut zones = in_order(solid, empty, part.as_ref(), off, beyond)?;
         zones.resize(zones.len().max(1), vec![]);
         for plate in plates {
-            zones[0].extend(Exact::of(&plate.region, part.as_ref(), off, beyond)?);
+            zones[0].extend(Exact::of(&plate.region, part.as_ref(), beyond)?);
         }
         Some(Form {
             middle: self.struts.middle,

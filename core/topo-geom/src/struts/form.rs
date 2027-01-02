@@ -57,7 +57,7 @@ pub fn in_order(
         if turn == before {
             let mut zones = vec![vec![]; turn.iter().max().map_or(0, |most| most + 1)];
             for (turn, (zone, _)) in turn.iter().zip(&all) {
-                zones[*turn].extend(Exact::of(zone, part, off, beyond)?);
+                zones[*turn].extend(Exact::of(zone, part, beyond)?);
             }
             return Some(zones);
         }

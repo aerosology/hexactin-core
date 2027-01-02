@@ -40,30 +40,11 @@ impl Rim<'_> {
     }
 
     fn stretch(&self, from: Flat, to: Flat) -> Option<Border> {
-        const PARTS: usize = 32;
-        let outside = |p: Vec3| self.near.outside(p);
-        let place = |k: usize| {
-            let way = self.at(towards(from, to, k as f64 / PARTS as f64))?;
-            Some(scale(way, leaves(&outside, self.middle, way, 1.3 * self.size)?))
-        };
-        let all: Vec<Vec3> = (0..=PARTS).map(place).collect::<Option<_>>()?;
-        let speed = |k: usize| {
-            let (a, b) = (k.max(1) - 1, (k + 1).min(PARTS));
-            length(sub(all[b], all[a])) * PARTS as f64 / (b - a) as f64
-        };
-        let speeds: Vec<f64> = (0..=PARTS).map(speed).collect();
-        let mut lengths = vec![0.0];
-        for k in 0..PARTS {
-            lengths.push(lengths[k] + 0.5 * (speeds[k] + speeds[k + 1]) / PARTS as f64);
-        }
-        let whole = lengths[PARTS];
-        let places = (0..=PARTS).map(|k| [lengths[k] / whole, k as f64 / PARTS as f64, whole / speeds[k]]);
-        (whole > 0.0).then(|| {
-            Border::Rim(Stretch {
-                ends: [from, to],
-                places: places.collect(),
-            })
-        })
+        let steps = steps(&|t| {
+            let way = self.at(towards(from, to, t))?;
+            on_surface(self.near, self.middle, way, self.size)
+        });
+        Some(Border::Rim([from, to], Even::new(&steps?)?))
     }
 
     /// Around the way into the zone, in this direction beside it
@@ -95,33 +76,63 @@ impl Rim<'_> {
     }
 }
 
-/// A part of the border around an arm, as directions
-#[derive(Clone, Debug)]
-pub enum Border {
-    Arc(Arc),
-    Rim(Stretch),
-}
+/// So many places decide how long a curve is up to each of them.
+pub const PARTS: usize = 32;
 
-/// Of a rim, from one direction beside the way into the zone to another. Its parameter grows evenly with the length, as the rim may bend sharply
-/// around an edge of the zone.
+/// Makes the parameter of a curve grow evenly with its length. Where a joint reaches far between two struts, or bends around an edge of a zone, a
+/// small change of the direction is a long way.
 #[derive(Clone, Debug)]
-pub struct Stretch {
-    ends: [Flat; 2],
-    /// Length up to some places, where these are as a share of the way in direction, and how fast that grows with the length
+pub struct Even {
+    /// Share of the length up to some places, their own parameter, and how fast that grows there with the share
     places: Vec<[f64; 3]>,
 }
 
-impl Stretch {
-    fn beside(&self, t: f64) -> Flat {
+impl Even {
+    /// From the lengths between places with evenly growing parameters. `None` if there is no length
+    pub fn new(steps: &[f64; PARTS]) -> Option<Self> {
+        let speed = |k: usize| 0.5 * (steps[k.max(1) - 1] + steps[k.min(PARTS - 1)]);
+        let mut lengths = vec![0.0];
+        for k in 0..PARTS {
+            lengths.push(lengths[k] + 0.5 * (speed(k) + speed(k + 1)));
+        }
+        let whole = lengths[PARTS];
+        let even = |k: usize| k as f64 / PARTS as f64;
+        let places = (0..=PARTS).map(|k| [lengths[k] / whole, even(k), whole / (PARTS as f64 * speed(k))]);
+        (whole > 0.0).then(|| Self {
+            places: places.collect(),
+        })
+    }
+
+    pub fn at(&self, t: f64) -> f64 {
         let last = self.places.len() - 2;
         let k = self.places.partition_point(|[long, ..]| *long <= t).clamp(1, last + 1) - 1;
         let [[a, from, slope], [b, to, other]] = [self.places[k], self.places[k + 1]];
         let (x, long) = ((t - a) / (b - a), b - a);
-        let at = from * (1.0 + 2.0 * x) * (1.0 - x) * (1.0 - x)
+        from * (1.0 + 2.0 * x) * (1.0 - x) * (1.0 - x)
             + to * (3.0 - 2.0 * x) * x * x
-            + long * x * (1.0 - x) * (slope * (1.0 - x) - other * x);
-        towards(self.ends[0], self.ends[1], at)
+            + long * x * (1.0 - x) * (slope * (1.0 - x) - other * x)
     }
+}
+
+/// The lengths between places on the surface
+pub fn steps(place: &dyn Fn(f64) -> Option<Vec3>) -> Option<[f64; PARTS]> {
+    let all = (0..=PARTS).map(|k| place(k as f64 / PARTS as f64));
+    let all: Vec<Vec3> = all.collect::<Option<_>>()?;
+    Some(std::array::from_fn(|k| length(sub(all[k + 1], all[k]))))
+}
+
+/// The surface in this direction from the middle of a joint, whose thickest arm has this radius
+pub fn on_surface(near: &Near<'_>, middle: Vec3, way: Vec3, widest: f64) -> Option<Vec3> {
+    let far = leaves(&|p| near.outside(p), middle, way, 1.3 * widest)?;
+    Some(add(middle, scale(way, far)))
+}
+
+/// A part of the border around an arm, as directions
+#[derive(Clone, Debug)]
+pub enum Border {
+    Arc(Arc, Even),
+    /// Of a rim, from one direction beside the way into the zone to another
+    Rim([Flat; 2], Even),
 }
 
 /// Borders, the loop of them around each arm, and those at a zone in their order around it
@@ -135,8 +146,8 @@ impl Borders {
     pub fn at(&self, near: &Near<'_>, joint: &Joint, widest: f64, (n, back): Side, t: f64) -> Option<Vec3> {
         let t = if back { 1.0 - t } else { t };
         match &self.all[n] {
-            Border::Arc(arc) => Some(arc.at(t)),
-            Border::Rim(part) => joint.rim(near, widest).at(part.beside(t)),
+            Border::Arc(arc, even) => Some(arc.at(even.at(t))),
+            Border::Rim([from, to], even) => joint.rim(near, widest).at(towards(*from, *to, even.at(t))),
         }
     }
 }
@@ -144,10 +155,14 @@ impl Borders {
 impl Joint {
     /// `longest`: the cosine of it. `widest`: radius of the thickest arm
     pub fn borders(&self, near: &Near<'_>, ways: &[Vec3], longest: f64, widest: f64) -> Option<Borders> {
+        let even = |arc: Arc| {
+            let steps = steps(&|t| on_surface(near, self.middle, arc.at(t), widest));
+            Some(Border::Arc(arc, Even::new(&steps?)?))
+        };
         if !self.in_zone {
             let Shares { arcs, loops } = shares(ways, longest)?;
             return Some(Borders {
-                all: arcs.into_iter().map(Border::Arc).collect(),
+                all: arcs.into_iter().map(even).collect::<Option<_>>()?,
                 loops,
                 rim: vec![],
             });
@@ -205,15 +220,13 @@ impl Joint {
             }));
         }
         let mut borders: Vec<Border> = vec![];
-        let number: Vec<Option<usize>> = all
-            .iter()
-            .map(|arc| {
-                arc.map(|arc| {
-                    borders.push(Border::Arc(arc));
-                    borders.len() - 1
-                })
-            })
-            .collect();
+        let mut number: Vec<Option<usize>> = vec![];
+        for arc in &all {
+            number.push(arc.map(|_| borders.len()));
+            if let Some(arc) = arc {
+                borders.push(even(*arc)?);
+            }
+        }
         let (mut new, mut around) = (vec![], vec![]);
         for (own, way) in loops.iter().zip(ways) {
             let ends = |(a, back): Side| all[a].map(|Arc { from, to }| if back { [to, from] } else { [from, to] });
@@ -269,8 +282,8 @@ impl Joint {
         }
         // In one line around the zone
         let ends = |(n, _): Side| match &borders[n] {
-            Border::Rim(Stretch { ends, .. }) => *ends,
-            Border::Arc(_) => [[0.0; 2]; 2],
+            Border::Rim(ends, _) => *ends,
+            Border::Arc(..) => [[0.0; 2]; 2],
         };
         let mut ordered: Vec<Side> = vec![];
         while !around.is_empty() {
@@ -305,5 +318,29 @@ impl Joint {
             size: widest,
             arms: &self.arms,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn even_steps_of_the_parameter_are_even_steps_of_the_length() {
+        // A parabola, with a parameter that leaves most of its length to the last places
+        let place = |t: f64| [t + t * t * t, t * t * t * t * t * t, 0.0];
+        let even = Even::new(&steps(&|t| Some(place(t))).unwrap()).unwrap();
+        assert_eq!([0.0, 1.0].map(|t| even.at(t)), [0.0, 1.0]);
+        let own: Vec<f64> = (0..10)
+            .map(|k| {
+                length(sub(
+                    place(even.at(0.1 * f64::from(k + 1))),
+                    place(even.at(0.1 * f64::from(k))),
+                ))
+            })
+            .collect();
+        let mean = own.iter().sum::<f64>() / 10.0;
+        assert!(own.iter().all(|step| (step / mean - 1.0).abs() < 0.03), "{own:?}");
+        assert!(Even::new(&[0.0; PARTS]).is_none());
     }
 }

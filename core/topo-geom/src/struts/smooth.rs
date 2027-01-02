@@ -11,6 +11,10 @@ use crate::vector::{Vec3, length, sub};
 use std::sync::Mutex;
 use topo_core::job::{Context, JobError};
 
+/// How deep in a zone a joint ends, in [`SUNK`](super::near::SUNK). The less deep, the smoother its faces go over into the zone; the deeper, the less
+/// they have to go around its edges.
+const DEPTHS: [f64; 3] = [1.0, 2.0, 4.0];
+
 /// A cylinder between two joints
 #[derive(Clone, Debug)]
 pub struct Tube {
@@ -162,7 +166,12 @@ pub fn smooth(form: &Form, cx: &Context<'_>) -> Result<Option<Smooth>, JobError>
             length(sub(part.on_axis(arm.rod, along), joint.middle)) + rod.widest()
         });
         let within = far.fold(0.0, f64::max) + 2.0 * part.thinnest;
-        joint.faces(&part.near(joint.middle, within))
+        let mut near = part.near(joint.middle, within);
+        let (sunk, depths) = (near.sunk, if joint.in_zone { DEPTHS.len() } else { 1 });
+        DEPTHS[..depths].iter().find_map(|deeper| {
+            near.sunk = deeper * sunk;
+            joint.faces(&near)
+        })
     })?;
     let made: Option<Vec<Faces>> = made.into_iter().collect();
     Ok(made.and_then(|made| assembled(&part, &joints, &made, form.middle, zones)))
