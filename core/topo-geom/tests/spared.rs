@@ -220,7 +220,8 @@ fn an_evaluation_spares_what_a_run_with_a_limit_does() {
                         .evaluate(cx, design, iteration.beta, Stress::Mean)
                         .unwrap();
                     assert_eq!(found.compliances[0].0, iteration.compliance);
-                    if iteration.beta >= 8.0 {
+                    // In between the run only estimates the stress of the finished part.
+                    if iteration.beta >= 8.0 && iteration.number.is_multiple_of(3) {
                         let highest = outside.job_mut().finished_stress(cx).unwrap();
                         assert_eq!(highest[0], iteration.stress);
                         compared += 1;

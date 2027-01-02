@@ -1,10 +1,10 @@
 //! The method of moving asymptotes, for all that the optimality criteria cannot treat, `mma_optimizer` in FEniTop's `optimize.py` (Svanberg,
 //! <https://doi.org/10.1002/nme.1620240207>).
 //!
-//! Each update minimizes a convex approximation of the goal under approximations of two limits, where every density has
+//! Each update minimizes a convex approximation of the goal under approximations of the limits, where every density has
 //! terms p / (high - x) + q / (x - low) of its own. For given multipliers of the limits the best density follows from a
-//! formula, so only the two multipliers are searched. Of several goals the highest is to become small: [`Balance`] finds how
-//! much each of them counts.
+//! formula, so only the multipliers are searched. Of several goals the highest is to become small: [`Balance`] finds how
+//! much each of them counts, and the multipliers of more than two limits.
 
 use super::criteria::bounds;
 use super::multipliers::{Balance, Place};
@@ -46,8 +46,8 @@ pub const fn kept_if_fitted(goals: usize) -> usize {
     KEPT_ARRAYS + goals
 }
 
-/// Whether what an update has `kept` has a design between its asymptotes. The optimizer for a limited stress with load cases keeps as
-/// many numbers of another meaning.
+/// Whether what an update has `kept` has a design between its asymptotes. The optimizer that versions up to 1.9.0 had for a limited stress with
+/// load cases kept as many numbers of another meaning.
 pub fn enclose(kept: &[f64], cells: usize) -> bool {
     let array = |n: usize| &kept[n * cells..(n + 1) * cells];
     let pairs = array(2).iter().zip(array(3));
@@ -57,7 +57,7 @@ pub fn enclose(kept: &[f64], cells: usize) -> bool {
 /// What is to become small, with its derivative.
 #[derive(Clone, Copy)]
 pub struct Goal<'a> {
-    /// Only matters beside other goals.
+    /// Only matters beside other goals or more than two limits.
     pub value: f64,
     pub change: &'a [f64],
 }
@@ -66,13 +66,13 @@ pub struct Goal<'a> {
 pub struct Update<'a> {
     /// The highest of them counts.
     pub goals: &'a [Goal<'a>],
-    /// Of the limited quantities, by their limits.
-    pub limited: [&'a [f64]; 2],
+    /// Of the limited quantities, by their limits. At least two
+    pub limited: &'a [&'a [f64]],
     /// How far each is above its limit, by the limit. -1 if there is none.
-    pub excess: [f64; 2],
+    pub excess: &'a [f64],
     pub zones: &'a [Zone],
     pub move_limit: f64,
-    /// From 1. The first two start new asymptotes.
+    /// From 1. The first two start new asymptotes, and a later one without any.
     pub iteration: usize,
     /// Of the approximation of the goal.
     pub curvature: Curvature,
@@ -124,8 +124,11 @@ impl Update<'_> {
     /// Returns the largest change. `kept` is empty before the first update.
     pub fn apply(self, pool: &Pool, design: &mut [f64], kept: &mut Vec<f64>) -> Result<f64, JobError> {
         let (len, goals) = (design.len(), self.goals);
+        let starts = kept.is_empty() || self.iteration < 3;
+        let fits = !kept.is_empty() && self.curvature == Curvature::Fitted { anew: false };
         if kept.is_empty() {
             *kept = try_vec(0.0, KEPT_ARRAYS * len)?;
+            kept[..len].copy_from_slice(design);
         }
         let with_goals = kept_if_fitted(goals.len()) * len;
         if self.curvature != Curvature::Least && kept.len() < with_goals {
@@ -138,7 +141,7 @@ impl Update<'_> {
         let (before, earlier) = designs.split_at_mut(len);
         let (low, others) = others.split_at_mut(len);
         let (high, goals_before) = others.split_at_mut(len);
-        self.move_asymptotes(pool, design, [before, earlier], [&mut *low, &mut *high]);
+        self.move_asymptotes(pool, design, starts, [before, earlier], [&mut *low, &mut *high]);
 
         // The approximation compares the derivatives with plain numbers. With a mean derivative of 1 for the goal, or for the one with
         // the largest, and the same factor for the limits as the cells become more, neither units nor mesh matter.
@@ -169,7 +172,6 @@ impl Update<'_> {
             let (x, low, high) = (design[cell], low[cell], high[cell]);
             let (least, most) = bounds(self.zones[cell]);
             let goal = scale * goals[n].change[cell];
-            let fits = self.curvature == Curvature::Fitted { anew: false };
             let moved = (x - before[cell]).abs() > MOVED * (high - low);
             let fitted = if fits && moved {
                 through(
@@ -186,12 +188,25 @@ impl Update<'_> {
             let convex = curved * goal.abs() + CONVEX / (high - low);
             fitted.unwrap_or([larger(goal, 0.0) + convex, larger(-goal, 0.0) + convex])
         };
-        let limited = |cell: usize| {
-            let [first, second] = self.limited.map(|d| count * d[cell]);
-            [
-                [larger(first, 0.0), larger(-first, 0.0)],
-                [larger(second, 0.0), larger(-second, 0.0)],
-            ]
+        let limited = |n: usize, cell: usize| {
+            let change = count * self.limited[n][cell];
+            [larger(change, 0.0), larger(-change, 0.0)]
+        };
+        let balance = |own: &(dyn Fn(usize, usize) -> [f64; 2] + Sync)| {
+            let balance = Balance {
+                goals: &goals.iter().map(|goal| scale * goal.value / count).collect::<Vec<_>>(),
+                excess: self.excess,
+                place: &place,
+                factors: &|cell, factors| {
+                    let (of_goals, of_limits) = factors.split_at_mut(goals.len());
+                    of_goals.iter_mut().enumerate().for_each(|(n, to)| *to = own(n, cell));
+                    of_limits
+                        .iter_mut()
+                        .enumerate()
+                        .for_each(|(n, to)| *to = limited(n, cell));
+                },
+            };
+            balance.multipliers(pool, len)
         };
         // Of several goals: first p of each, then p and q of all, each goal by what it counts
         let mut together = vec![];
@@ -202,20 +217,11 @@ impl Update<'_> {
                     piece.zip(p).for_each(|(cell, p)| *p = approximated(n, cell)[0]);
                 });
             }
-            let with_limits = Balance {
-                goals: &goals.iter().map(|goal| scale * goal.value / count).collect::<Vec<_>>(),
-                excess: self.excess,
-                place: &place,
-                factors: &|cell, factors| {
-                    let (own, limits) = factors.split_at_mut(goals.len());
-                    for ((goal, p), to) in goals.iter().zip(together.chunks_exact(len)).zip(own) {
-                        // The approximation has the derivative of the goal.
-                        *to = [p[cell], p[cell] - scale * goal.change[cell]];
-                    }
-                    limits.copy_from_slice(&limited(cell));
-                },
-            };
-            let shares = with_limits.shares(pool, len);
+            // The approximation has the derivative of the goal.
+            let (shares, _) = balance(&|n, cell| {
+                let p = together[n * len + cell];
+                [p, p - scale * goals[n].change[cell]]
+            });
             let (p, others) = together.split_at_mut(len);
             let (q, others) = others.split_at_mut(len);
             change(pool, [p, q], |piece, [p, q]| {
@@ -229,32 +235,45 @@ impl Update<'_> {
                 }
             });
         }
-        let term = |cell: usize| {
-            let [p, q] = if together.is_empty() {
+        let goal = |cell: usize| {
+            if together.is_empty() {
                 approximated(0, cell)
             } else {
                 [together[cell], together[len + cell]]
-            };
-            let [[first, more], [second, less]] = limited(cell);
-            Term {
-                at: place(cell),
-                p: [p, first, second],
-                q: [q, more, less],
             }
         };
-        let multipliers = search(self.excess.map(|e| count * e), |multipliers| {
-            sums(pool, len, |piece| {
-                piece.fold([0.0; 5], |mut all, cell| {
-                    let added = term(cell).added(multipliers);
-                    all.iter_mut().zip(added).for_each(|(all, x)| *all += x);
-                    all
+        let multipliers = if let [first, second] = *self.excess {
+            let term = |cell: usize| {
+                let [[p, q], [first, more], [second, less]] = [goal(cell), limited(0, cell), limited(1, cell)];
+                Term {
+                    at: place(cell),
+                    p: [p, first, second],
+                    q: [q, more, less],
+                }
+            };
+            let found = search([first, second].map(|e| count * e), |multipliers| {
+                sums(pool, len, |piece| {
+                    piece.fold([0.0; 5], |mut all, cell| {
+                        let added = term(cell).added(multipliers);
+                        all.iter_mut().zip(added).for_each(|(all, x)| *all += x);
+                        all
+                    })
                 })
-            })
-        });
+            });
+            found.to_vec()
+        } else {
+            balance(&|_, cell| goal(cell)).1
+        };
         // The oldest design makes room for the new one.
         change(pool, [&mut *earlier], |piece, [new]| {
             for (cell, new) in piece.zip(new) {
-                *new = term(cell).best(multipliers);
+                let [mut p, mut q] = goal(cell);
+                for (n, multiplier) in multipliers.iter().enumerate() {
+                    let [more, less] = limited(n, cell);
+                    p += multiplier * more;
+                    q += multiplier * less;
+                }
+                *new = place(cell).best(p, q);
             }
         });
         if !goals_before.is_empty() {
@@ -282,7 +301,14 @@ impl Update<'_> {
         )))
     }
 
-    fn move_asymptotes(&self, pool: &Pool, design: &[f64], [before, earlier]: [&[f64]; 2], both: [&mut [f64]; 2]) {
+    fn move_asymptotes(
+        &self,
+        pool: &Pool,
+        design: &[f64],
+        starts: bool,
+        [before, earlier]: [&[f64]; 2],
+        both: [&mut [f64]; 2],
+    ) {
         let farthest = if self.goals.len() > 1 {
             FARTHEST_OF_SEVERAL
         } else {
@@ -293,7 +319,7 @@ impl Update<'_> {
                 let (least, most) = bounds(self.zones[cell]);
                 let (x, range) = (design[cell], most - least);
                 let away = |distance: f64| distance.clamp(NEAREST * range, farthest * range);
-                let (below, above) = if self.iteration < 3 {
+                let (below, above) = if starts {
                     (START * range, START * range)
                 } else {
                     let turned = (x - before[cell]) * (before[cell] - earlier[cell]);
@@ -404,8 +430,8 @@ mod tests {
             let goal: Vec<f64> = design.iter().zip(WEIGHTS).map(|(x, w)| -scale * w / (x * x)).collect();
             Update {
                 goals: &only(&goal),
-                limited: [&[1.0 / most[0]; 5], &COSTS.map(|c| c / most[1])],
-                excess: [
+                limited: &[&[1.0 / most[0]; 5], &COSTS.map(|c| c / most[1])],
+                excess: &[
                     total(&design, &[1.0; 5]) / most[0] - 1.0,
                     total(&design, &COSTS) / most[1] - 1.0,
                 ],
@@ -459,8 +485,8 @@ mod tests {
                     let goal: Vec<f64> = design.iter().zip(best).map(|(x, best)| x - best).collect();
                     Update {
                         goals: &only(&goal),
-                        limited: [&[1.0; 5], &[0.0; 5]],
-                        excess: [-1.0, -1.0],
+                        limited: &[&[1.0; 5], &[0.0; 5]],
+                        excess: &[-1.0, -1.0],
                         zones: &[Zone::Free; 5],
                         move_limit: 0.1,
                         iteration,
@@ -492,8 +518,8 @@ mod tests {
         let mut design = [x, 0.9];
         Update {
             goals: &only(&[goal, -1.0]),
-            limited: [&[0.5; 2], &[0.0; 2]],
-            excess: [-1.0, -1.0],
+            limited: &[&[0.5; 2], &[0.0; 2]],
+            excess: &[-1.0, -1.0],
             zones: &[Zone::Free; 2],
             move_limit: 0.1,
             iteration: 9,
@@ -512,8 +538,8 @@ mod tests {
         let mut design = vec![start; 3];
         let change = Update {
             goals: &only(&[-1.0; 3]),
-            limited: [&[0.4; 3], &[0.4; 3]],
-            excess,
+            limited: &[&[0.4; 3], &[0.4; 3]],
+            excess: &excess,
             zones: &[zone; 3],
             move_limit: 0.1,
             iteration: 1,

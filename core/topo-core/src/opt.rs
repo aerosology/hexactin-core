@@ -76,8 +76,9 @@ pub struct State {
     pub asymptotes: Vec<f64>,
     /// With a [limited displacement](Parameters::max_displacement) how many times as far as the design the finished part
     /// moves, with a [limited stress](Parameters::max_stress) how many times the mean stress of the design its highest one
-    /// is, see [`Optimization::follow_finished`]. 1 otherwise, and at the start.
-    pub finished: f64,
+    /// is, and that below zero as long as the finished part does not carry the load, see [`Optimization::follow_finished`]. One for each load;
+    /// empty otherwise, and before the first iteration, which stands for 1.
+    pub finished: Vec<f64>,
 }
 
 /// Compliance and volume belong to the design the iteration started with, `change` to the update at its end, as in the
@@ -94,7 +95,7 @@ pub struct Iteration {
     /// in the finished part; `None` where that does not carry the load.
     pub displacement: Option<f64>,
     /// The highest stress, where this is [limited](Parameters::max_stress) and not [spared](Problem::spared). As for the
-    /// displacement.
+    /// displacement, but the finished part is looked at in every third iteration only; the others estimate it.
     pub stress: Option<f64>,
     pub volume: f64,
     /// Of a cell density.
@@ -151,6 +152,15 @@ fn loaded(load: &[f64]) -> Vec<bool> {
         .collect()
 }
 
+/// For each of the nodes whether one of the loads acts on it
+fn loaded_by_any(loads: &[f64], nodes: usize) -> Result<Vec<bool>, JobError> {
+    let mut any = try_vec(false, nodes)?;
+    for load in loads.chunks_exact(3 * nodes) {
+        any.iter_mut().zip(loaded(load)).for_each(|(any, own)| *any |= own);
+    }
+    Ok(any)
+}
+
 /// Notes in `to` where `load` acts, whose values belong to it one by one.
 fn mark(to: &mut [f64], load: impl Iterator<Item = f64> + Clone) {
     let largest = load.clone().fold(0.0, |most: f64, f| most.max(f.abs()));
@@ -185,6 +195,7 @@ pub struct Optimization {
     state: State,
     physical: Vec<f64>,
     last: Option<Iteration>,
+    converged: bool,
     on: Box<dyn Discretization>,
     /// As entered, also where the direction is uncertain. Several stand one after another.
     load: Vec<f64>,
@@ -485,7 +496,7 @@ impl Optimization {
                     beta: 1.0,
                     contact: vec![],
                     asymptotes: vec![],
-                    finished: 1.0,
+                    finished: vec![],
                 }
             }
         };
@@ -535,11 +546,12 @@ impl Optimization {
             state,
             physical: vec![],
             last: None,
+            converged: false,
             solid: on.nodes_inside(&|cell| zones[cell] == Zone::Solid)?,
             void: on.nodes_inside(&|cell| zones[cell] == Zone::Void)?,
             load,
             weights,
-            worst: worst && loads > 1,
+            worst: worst && loads > 1 && lightest.is_none(),
             weight,
             directions,
             springs,
@@ -577,9 +589,9 @@ impl Optimization {
         self.last
     }
 
-    /// Whether the last iteration changed no cell density by more than the tolerance.
+    /// As [`Parameters::tolerance`] says, after the last iteration
     pub fn converged(&self) -> bool {
-        self.last.is_some_and(|i| i.change <= self.parameters.tolerance)
+        self.converged
     }
 
     /// A run that ended at its limit goes on with the next step.
@@ -690,7 +702,7 @@ impl Optimization {
         }
         let mut density = try_collect(self.physical().iter().copied())?;
         let size = 3 * density.len();
-        let is_loaded = self.loaded_by_any()?;
+        let is_loaded = loaded_by_any(&self.load, self.on.nodes())?;
         for (rho, _) in density
             .iter_mut()
             .zip(&is_loaded)
@@ -737,15 +749,6 @@ impl Optimization {
             Err(JobError::NotConverged { .. }) => Ok(None),
             carried => carried,
         }
-    }
-
-    /// For each node whether one of the loads acts on it
-    fn loaded_by_any(&self) -> Result<Vec<bool>, JobError> {
-        let mut any = try_vec(false, self.on.nodes())?;
-        for load in self.load.chunks_exact(3 * any.len()) {
-            any.iter_mut().zip(loaded(load)).for_each(|(any, own)| *any |= own);
-        }
-        Ok(any)
     }
 
     /// As in [`Finished`]
@@ -940,14 +943,23 @@ fn check_saved(
     parameters: &Parameters,
 ) -> Result<(), JobError> {
     let limited = parameters.max_displacement.is_some() || parameters.max_stress.is_some();
-    let contacts = problem.contacts.len() * (problem.load.len() / (3 * nodes));
+    let loads = problem.load.len() / (3 * nodes);
+    let contacts = problem.contacts.len() * loads;
     let has_goal = !problem.output.is_empty() || limited;
     // By the method of moving asymptotes after its first iteration
-    let goals = if problem.worst { problem.weights.len().max(1) } else { 1 };
+    let goals = if problem.worst && !limited {
+        problem.weights.len().max(1)
+    } else {
+        1
+    };
     let moves = has_goal || problem.weighs() || goals > 1;
     let is_kept = |iterations, asymptotes: &[f64]| {
         if iterations == 0 || !moves {
             return asymptotes.is_empty();
+        }
+        // For load cases with a limited stress versions up to 1.9.0 went on from a run for another goal.
+        if parameters.max_stress.is_some() && asymptotes.is_empty() {
+            return true;
         }
         let arrays = asymptotes.len() / cells;
         asymptotes.len().is_multiple_of(cells)
@@ -968,7 +980,8 @@ fn check_saved(
             || !(contact.len() == contacts || contact.is_empty())
             || !design.iter().all(|x| (0.0..=1.0).contains(x))
             || !(beta.is_finite() && *beta >= 1.0)
-            || !(finished.is_finite() && *finished > 0.0))
+            || !(finished.len() == loads || finished.is_empty())
+            || !finished.iter().all(|x| x.is_finite() && *x != 0.0))
     {
         return Err(JobError::BadInput("the saved design does not fit this problem".into()));
     }
@@ -1022,7 +1035,11 @@ impl Job for Optimization {
         if number.is_multiple_of(beta_interval) && beta < beta_max {
             beta *= 2.0;
         }
-        let asked = if self.worst { Asked::Weighted } else { Asked::Mean };
+        let asked = match &self.lightest {
+            Some(_) => Asked::Product,
+            None if self.worst => Asked::Weighted,
+            None => Asked::Mean,
+        };
         let mut analysis = self.analyze(cx, beta, asked)?;
         if !self.orbits.is_empty() {
             for (_, change) in &mut analysis.compliances {
@@ -1032,24 +1049,12 @@ impl Job for Optimization {
             if let Some((_, change)) = &mut analysis.movement {
                 average(&self.orbits, change)?;
             }
-            if let Some((_, change)) = &mut analysis.largest {
+            for (_, change) in &mut analysis.largest {
                 average(&self.orbits, change)?;
             }
         }
-        let formed = beta >= FORMED;
-        let steady = analysis.largest.as_ref().map_or(0.0, |(largest, _)| largest.steady);
-        let most = self.lightest.as_ref().map(|lightest| lightest.limit.most());
-        let apart = most.is_some_and(|most| steady * self.state.finished > APART * most);
-        let has = match &mut analysis.largest {
-            Some((largest, _)) if formed => {
-                let (finished, has) = self.follow_finished(cx, largest)?;
-                self.state.finished = finished;
-                largest.value = largest.steady * finished;
-                has
-            }
-            largest => largest.as_ref().map(|(largest, _)| largest.value),
-        };
-        let change = self.update(cx, number, beta, &mut analysis, apart)?;
+        let finished = self.follow_finished(cx, number, beta, &mut analysis.largest)?;
+        let change = self.update(cx, number, beta, &mut analysis, finished.apart)?;
         if let Some(computed) = &self.computed {
             for (x, computed) in self.state.design.iter_mut().zip(computed) {
                 *x = if *computed { x.max(near::LEAST) } else { 0.0 };
@@ -1068,16 +1073,19 @@ impl Job for Optimization {
             number,
             compliance: self.copies * compliance,
             output: analysis.movement.map(|(output, _)| self.copies * output),
-            displacement: has.filter(|_| self.parameters.max_displacement.is_some()),
-            stress: has.filter(|_| self.parameters.max_stress.is_some()),
+            displacement: finished.highest.filter(|_| self.parameters.max_displacement.is_some()),
+            stress: finished.highest.filter(|_| self.parameters.max_stress.is_some()),
             volume: analysis.volume,
             change,
             beta,
             solver_iterations: analysis.solver_iterations,
         };
         self.last = Some(iteration);
-        self.consider(iteration, contact)?;
-        Ok(if self.converged() || number >= self.parameters.max_iterations {
+        self.converged = self.rests(change, beta, &finished);
+        if finished.is_measured {
+            self.consider(iteration, contact)?;
+        }
+        Ok(if self.converged || number >= self.parameters.max_iterations {
             Status::Done
         } else {
             Status::Running
@@ -1131,7 +1139,7 @@ mod tests {
                 beta,
                 contact: vec![],
                 asymptotes: vec![],
-                finished: 1.0,
+                finished: vec![],
             };
             Optimization::on_grid(&grid, problem.clone(), PARAMETERS, Some(from)).err()
         };
@@ -1152,7 +1160,7 @@ mod tests {
                 beta: 1.0,
                 contact: vec![],
                 asymptotes: asymptotes.to_vec(),
-                finished: 1.0,
+                finished: vec![],
             };
             let parameters = Parameters {
                 max_compliance,

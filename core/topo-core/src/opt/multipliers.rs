@@ -11,6 +11,8 @@ use crate::vector::sums_of;
 const BARRIER: f64 = 1e-1;
 const LAST_BARRIER: f64 = 1e-8;
 const SMALLER: f64 = 0.03;
+/// What another step may still gain in the end, by the barrier. Otherwise two runs that only differ by rounding soon differ by far more.
+const LEFT: f64 = 1e-16;
 /// Share of the way to zero, or to [`DEAREST`], that a multiplier goes at most in one step.
 const TOWARDS_THE_END: f64 = 0.9;
 const MOST_STEPS: usize = 100;
@@ -41,7 +43,7 @@ pub struct Balance<'a> {
     /// What the goals are now. None is below 0.
     pub goals: &'a [f64],
     /// How far each limited quantity is above its limit
-    pub excess: [f64; 2],
+    pub excess: &'a [f64],
     pub place: &'a (dyn Fn(usize) -> Place + Sync),
     /// Writes p and q of a cell, as in [`Place::best`], for each goal and then each limit. Their sums over the cells change the goals
     /// by the number of cells.
@@ -57,72 +59,97 @@ struct Answer {
 }
 
 impl Balance<'_> {
-    /// For each goal, above 0 and together 1.
-    pub fn shares(&self, pool: &Pool, cells: usize) -> Vec<f64> {
+    /// Of the goals, above 0 and together 1, and of the limits, from 0 to [`DEAREST`].
+    pub fn multipliers(&self, pool: &Pool, cells: usize) -> (Vec<f64>, Vec<f64>) {
         let count = self.goals.len();
         let highest = self.goals.iter().copied().fold(0.0, f64::max);
-        let even = vec![1.0 / count as f64; count];
+        let (mut multipliers, limits) = (vec![1.0 / count as f64; count], vec![1.0; self.excess.len()]);
         if !(highest > 0.0 && highest < f64::INFINITY) {
-            return even;
+            return (multipliers, limits);
         }
-        let mut multipliers = even;
-        multipliers.extend([1.0; 2]);
+        multipliers.extend(limits);
         let size = multipliers.len();
         let is_limit = |j: usize| j >= count;
+        // To DEAREST, not taken from the multiplier: close to it the difference would only be rounding, and the steps would never get small.
+        let mut left: Vec<f64> = (0..size)
+            .map(|j| {
+                if is_limit(j) {
+                    DEAREST - multipliers[j]
+                } else {
+                    f64::INFINITY
+                }
+            })
+            .collect();
         let mut now = self.answer(pool, cells, &multipliers);
         let mut barrier = BARRIER * highest;
         for _ in 0..MOST_STEPS {
-            let uphill = |at: &[f64], values: &[f64]| -> Vec<f64> {
-                let ends = |j: usize| barrier / at[j] - if is_limit(j) { barrier / (DEAREST - at[j]) } else { 0.0 };
-                (0..size).map(|j| values[j] + ends(j)).collect()
+            let uphill = |at: &[f64], left: &[f64], values: &[f64]| -> Vec<f64> {
+                (0..size)
+                    .map(|j| values[j] + barrier / at[j] - barrier / left[j])
+                    .collect()
             };
-            let slope = uphill(&multipliers, &now.values);
+            let slope = uphill(&multipliers, &left, &now.values);
             let mut matrix = now.reaction.clone();
-            for (j, x) in multipliers.iter().enumerate() {
+            for (j, (x, left)) in multipliers.iter().zip(&left).enumerate() {
                 let bent = |distance: f64| barrier / (distance * distance);
-                matrix[j * size + j] += bent(*x) + if is_limit(j) { bent(DEAREST - x) } else { 0.0 };
+                matrix[j * size + j] += bent(*x) + bent(*left);
             }
-            // The goals keep their total.
-            let total: Vec<f64> = (0..size).map(|j| if is_limit(j) { 0.0 } else { 1.0 }).collect();
-            let [alone, along] = [&slope, &total].map(|right| solved(matrix.clone(), right.clone()));
-            let level = dot(&total, &alone) / dot(&total, &along);
-            let step: Vec<f64> = alone.iter().zip(&along).map(|(x, along)| x - level * along).collect();
+            // The goals keep their total: the one that counts most takes what the others give. Without that, all multipliers together could grow
+            // and nothing would change, which the matrix shows only as rounding.
+            let most = (1..count).fold(0, |most, j| if multipliers[j] > multipliers[most] { j } else { most });
+            let others: Vec<usize> = (0..size).filter(|j| *j != most).collect();
+            let taken = |j: usize| if is_limit(j) { 0.0 } else { 1.0 };
+            let of = |j: usize, k: usize| {
+                let [j_gives, k_gives] = [j, k].map(taken);
+                matrix[j * size + k] - j_gives * matrix[most * size + k] - k_gives * matrix[j * size + most]
+                    + j_gives * k_gives * matrix[most * size + most]
+            };
+            let reduced = others.iter().flat_map(|j| others.iter().map(|k| of(*j, *k))).collect();
+            let found = solved(
+                reduced,
+                others.iter().map(|j| slope[*j] - taken(*j) * slope[most]).collect(),
+            );
+            let mut step = vec![0.0; size];
+            for (j, found) in others.into_iter().zip(found) {
+                step[j] = found;
+                step[most] -= taken(j) * found;
+            }
             let gain = dot(&slope, &step);
             if !gain.is_finite() {
                 break;
             }
-            if gain <= barrier {
-                if barrier <= LAST_BARRIER * highest {
-                    break;
-                }
+            let is_last = barrier <= LAST_BARRIER * highest;
+            if is_last && gain <= LEFT * barrier {
+                break;
+            }
+            if !is_last && gain <= barrier {
                 barrier *= SMALLER;
                 continue;
             }
-            let room = |(j, (x, step)): (usize, (&f64, &f64))| match *step {
+            let room = |((x, left), step): ((&f64, &f64), &f64)| match *step {
                 step if step < 0.0 => -TOWARDS_THE_END * x / step,
-                step if step > 0.0 && is_limit(j) => TOWARDS_THE_END * (DEAREST - x) / step,
+                step if step > 0.0 => TOWARDS_THE_END * left / step,
                 _ => 1.0,
             };
-            let mut length = multipliers.iter().zip(&step).enumerate().map(room).fold(1.0, f64::min);
+            let mut length = multipliers.iter().zip(&left).zip(&step).map(room).fold(1.0, f64::min);
             for halvings in 0.. {
-                let next: Vec<f64> = multipliers
-                    .iter()
-                    .zip(&step)
-                    .map(|(x, step)| x + length * step)
-                    .collect();
+                let moved = |from: &[f64], length: f64| -> Vec<f64> {
+                    from.iter().zip(&step).map(|(x, step)| x + length * step).collect()
+                };
+                let (next, next_left) = (moved(&multipliers, length), moved(&left, -length));
                 let there = self.answer(pool, cells, &next);
                 // Still uphill, or not far beyond the top
-                if halvings == MOST_HALVINGS || dot(&uphill(&next, &there.values), &step) >= -gain / 2.0 {
-                    (multipliers, now) = (next, there);
+                if halvings == MOST_HALVINGS || dot(&uphill(&next, &next_left, &there.values), &step) >= -gain / 2.0 {
+                    (multipliers, left, now) = (next, next_left, there);
                     break;
                 }
                 length /= 2.0;
             }
         }
-        multipliers.truncate(count);
+        let limits = multipliers.split_off(count);
         let all: f64 = multipliers.iter().sum();
         multipliers.iter_mut().for_each(|x| *x /= all);
-        multipliers
+        (multipliers, limits)
     }
 
     fn answer(&self, pool: &Pool, cells: usize, multipliers: &[f64]) -> Answer {
@@ -162,7 +189,7 @@ impl Balance<'_> {
                 reaction[k * size + j] = reaction[j * size + k];
             }
         }
-        let present = self.goals.iter().chain(&self.excess);
+        let present = self.goals.iter().chain(self.excess);
         sums.iter_mut().zip(present).for_each(|(sum, now)| *sum += now);
         Answer { values: sums, reaction }
     }
@@ -251,15 +278,16 @@ mod tests {
         for excess in [0.0, 0.05, -0.02] {
             let balance = Balance {
                 goals: &goals,
-                excess: [excess, -1.0],
+                excess: &[excess, -1.0],
                 place: &place,
                 factors: &factors,
             };
             calls.store(0, Relaxed);
-            let shares = balance.shares(&NativePool::new(3).unwrap(), cells);
+            let found = balance.multipliers(&NativePool::new(3).unwrap(), cells);
             let rounds = calls.load(Relaxed) / cells;
-            assert!(rounds < 35, "{rounds}");
-            assert_eq!(shares, balance.shares(&Pool::new(), cells));
+            assert!(rounds < 40, "{rounds}");
+            assert_eq!(found, balance.multipliers(&Pool::new(), cells));
+            let (shares, _) = found;
             assert!(
                 (shares.iter().sum::<f64>() - 1.0).abs() < 1e-12 && shares[2] < 1e-5,
                 "{shares:?}"
@@ -268,6 +296,47 @@ mod tests {
             for other in [0.0, 0.25, 0.5, 0.75, 1.0, shares[0] - 1e-3, shares[0] + 1e-3] {
                 assert!(best < highest(excess, other), "{excess} {other} {shares:?}");
             }
+        }
+    }
+
+    /// The stiffest design with a volume and two stresses, each of which falls with other cells. One iteration changes each by at most 0.1.
+    #[test]
+    fn a_limit_out_of_reach_takes_no_more_steps() {
+        let cells = 4 * 500;
+        let place = |_| Place {
+            x: 0.5,
+            low: 0.2,
+            high: 0.9,
+            from: 0.4,
+            to: 0.6,
+        };
+        let falls = [[0.8, 0.5, 0.1, 0.2], [0.1, 0.3, 0.9, 0.4]];
+        let calls = AtomicUsize::new(0);
+        let factors = |cell: usize, factors: &mut [[f64; 2]]| {
+            calls.fetch_add(1, Relaxed);
+            let scatter = 1.0 + 0.3 * (cell as f64 / cells as f64);
+            factors[..2].copy_from_slice(&[[0.001, scatter + 0.001], [1.0, 0.0]]);
+            for (to, falls) in factors[2..].iter_mut().zip(&falls) {
+                *to = [0.0, falls[cell % 4] * scatter];
+            }
+        };
+        for (excess, is_missed) in [
+            ([0.01, 0.01, -0.02], [false, true, false]),
+            ([-0.2, 0.3, 0.0], [false, true, false]),
+            ([0.3, 0.3, 0.3], [true; 3]),
+        ] {
+            let balance = Balance {
+                goals: &[1.0],
+                excess: &excess,
+                place: &place,
+                factors: &factors,
+            };
+            calls.store(0, Relaxed);
+            let (_, limits) = balance.multipliers(&Pool::new(), cells);
+            let rounds = calls.load(Relaxed) / cells;
+            assert!(rounds < 50, "{excess:?} {rounds}");
+            let at_the_end = limits.iter().map(|x| *x > 0.999 * DEAREST);
+            assert!(at_the_end.eq(is_missed), "{excess:?} {limits:?}");
         }
     }
 
@@ -282,10 +351,10 @@ mod tests {
         };
         let balance = Balance {
             goals: &[0.0, 0.0],
-            excess: [0.0, -1.0],
+            excess: &[0.0, -1.0],
             place: &place,
             factors: &|_, factors| factors.fill([1.0, 1.0]),
         };
-        assert_eq!(balance.shares(&Pool::new(), 8), [0.5, 0.5]);
+        assert_eq!(balance.multipliers(&Pool::new(), 8).0, [0.5, 0.5]);
     }
 }

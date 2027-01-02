@@ -640,7 +640,7 @@ impl Run {
             beta: from.beta,
             contact: vec![],
             asymptotes: self.per_cell(&from.asymptotes)?.into_owned(),
-            finished: from.finished,
+            finished: from.finished.clone(),
         };
         if near.is_some() {
             state.begin_again(SOFT)?;
@@ -765,6 +765,6 @@ fn coarser_state(computed: [usize; 3], state: &State) -> Result<Option<State>, J
         beta: state.beta,
         contact: vec![],
         asymptotes,
-        finished: state.finished,
+        finished: state.finished.clone(),
     }))
 }

@@ -109,6 +109,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     readonly cells: number;
     readonly nodes: number;
     loads = 0;
+    cases = 0;
     turning = 0;
     bolts = 0;
     outputs = 0;
@@ -140,7 +141,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     zone_in_cylinder(...a: unknown[]) { this.add('cylinder', ...a); }
     zone_in_cone(...a: unknown[]) { this.add('cone', ...a); }
     zone_inside(...a: unknown[]) { this.add('inside', ...a); }
-    act_together(...a: unknown[]) { this.add('together', ...a); }
+    act_together(...a: unknown[]) { this.add('together', ...a); this.cases++; }
     worst() { this.add('worst'); }
     on_mesh(...a: unknown[]) { this.add('mesh', ...a); this.withMesh = true; }
     keep_symmetric(...a: unknown[]) { this.add('symmetric', ...a); }
@@ -175,8 +176,8 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     for_evaluation = false;
     coarse_iterations: number | undefined;
     near_material: number | undefined;
-    from: { design?: Float64Array; iterations: number; beta: number; contact?: Uint8Array | undefined; asymptotes?: Float64Array | undefined; finished?: number | undefined } = { iterations: 0, beta: 1 };
-    go_on_from(design: Float64Array, iterations: number, beta: number, contact?: Uint8Array, asymptotes?: Float64Array, finished?: number) {
+    from: { design?: Float64Array; iterations: number; beta: number; contact?: Uint8Array | undefined; asymptotes?: Float64Array | undefined; finished?: Float64Array | undefined } = { iterations: 0, beta: 1 };
+    go_on_from(design: Float64Array, iterations: number, beta: number, contact?: Uint8Array, asymptotes?: Float64Array, finished?: Float64Array) {
       this.from = { design, iterations, beta, contact, asymptotes, finished };
     }
     keeps_best = false;
@@ -244,7 +245,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
     private readonly mechanism: boolean;
     private readonly light: boolean;
     private readonly safe: boolean;
-    private readonly softer: number;
+    private readonly softer: Float64Array;
     /** The best design is that of the second iteration. */
     private best: number | undefined;
     private showsBest = false;
@@ -254,7 +255,7 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       problem.take();
       if (p.coarse_iterations !== undefined) given.push(['coarse', p.coarse_iterations, ...(p.near_material === undefined ? [] : [p.near_material])]);
       const { design, contact } = p.from;
-      const job = new OptimizationJob(id, { cells: problem.cells, nodes: problem.nodes, loads: 1, outputs: problem.outputs, turning: problem.turning }, p);
+      const job = new OptimizationJob(id, { cells: problem.cells, nodes: problem.nodes, loads: problem.cases || 1, outputs: problem.outputs, turning: problem.turning }, p);
       job.holds = Uint8Array.from({ length: problem.bolts }, (_, i) => i % 2);
       if (design && String(contact ?? '') !== String(job.holds)) throw error('bad-input', 'the saved design does not fit');
       job.before = 2;
@@ -269,12 +270,14 @@ export function createStandIn({ shared, stepMs = 0, placeMs = stepMs, noRoom = f
       if (!problem.loads) throw noLoad();
       if (Boolean(problem.turning) !== (p.conservatism !== undefined)) throw error('bad-input', 'forces of uncertain direction need a conservatism');
       if (problem.outputs > 0 !== (p.max_compliance !== undefined)) throw error('bad-input', 'a mechanism needs a limit of its compliance');
-      if ((asymptotes?.length ?? 0) !== ((problem.outputs || p.max_displacement !== undefined || p.max_stress !== undefined) && iterations ? 4 * problem.cells : 0)) throw error('bad-input', 'the saved design does not fit');
+      const startsAnew = p.max_stress !== undefined && !asymptotes?.length;
+      if (!startsAnew && (asymptotes?.length ?? 0) !== ((problem.outputs || p.max_displacement !== undefined || p.max_stress !== undefined) && iterations ? 4 * problem.cells : 0)) throw error('bad-input', 'the saved design does not fit');
+      if (finished && finished.length !== problem.loads) throw error('bad-input', 'the saved design does not fit');
       super();
       this.mechanism = problem.outputs > 0;
       this.light = p.max_displacement !== undefined;
       this.safe = p.max_stress !== undefined;
-      this.softer = finished ?? (this.light || this.safe ? 0.8 : 1);
+      this.softer = finished ?? new Float64Array(this.light || this.safe ? problem.loads : 0).fill(0.8);
       this.keeps = p.keeps_best;
       this.best = p.kept;
       this.values = design?.slice() ?? new Float64Array(problem.cells).fill(p.volume_fraction);

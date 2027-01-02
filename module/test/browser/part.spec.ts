@@ -166,18 +166,21 @@ test('the bracket ends with the same best design here and natively, and with the
   expect(stdout).toContain(`the result is iteration ${String(seen.kept?.number)}, the lightest that meets the limit`);
 });
 
-test('the bracket as light as safe is the same here and natively, and says where the stress may be higher', async ({ page }) => {
+for (const inCases of [false, true]) test(`the bracket as light as safe ${inCases ? 'in each of two load cases ' : ''}is the same here and natively, and says where the stress may be higher`, async ({ page }) => {
   test.setTimeout(180_000);
-  const seen = await page.evaluate(async (cellSize) => {
+  const seen = await page.evaluate(async ([cellSize, inCases]) => {
     const [engine, geometry] = [topo.client(), topo.client({ lazy: true, build: 'single' })];
     const opened = (await geometry.run(await topo.bracket('stl'))).result;
     const { grid } = (await geometry.run({ kind: 'plan-grid', cellSize, symmetry: [] })).result;
     const part = topo.bracketPart(opened, grid, cellSize, 25);
-    const { state, iterations } = (await engine.run({ ...part, parameters: { ...part.parameters, volumeFraction: 1, maxStress: 1, betaInterval: 5 } })).result;
-    return { design: [...state.design], finished: state.finished, last: iterations.at(-1) };
-  }, CELL);
-  expect(checksum(seen.design)).toBe(await natively(path('fixtures/jobs/bracket-safe.json')));
-  expect(seen.finished).not.toBe(1);
+    const forces = part.conditions.flatMap(({ type }, i) => (type === 'force' ? [i] : []));
+    const cases = inCases ? { cases: forces.map((force) => ({ weight: 1, forces: [force] })) } : {};
+    const { state, iterations } = (await engine.run({ ...part, ...cases, parameters: { ...part.parameters, volumeFraction: 1, maxStress: 1, betaInterval: 5 } })).result;
+    return { design: [...state.design], finished: [state.finished].flat(), last: iterations.at(-1) };
+  }, [CELL, inCases] as const);
+  expect(checksum(seen.design)).toBe(await natively(path(`fixtures/jobs/bracket-safe${inCases ? '-cases' : ''}.json`)));
+  expect(seen.finished).toHaveLength(inCases ? 2 : 1);
+  expect(seen.finished).not.toContain(1);
   expect(seen.last?.stress).toBeGreaterThan(0);
   expect(seen.last?.displacement).toBeUndefined();
 });

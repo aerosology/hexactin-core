@@ -168,7 +168,7 @@ impl OptimizationParameters {
     }
 
     /// The run goes on from this `design`, after `iterations` iterations, with `beta`, with the `contact` that was
-    /// found, with the `asymptotes` and with the factor `finished` that it reported. Otherwise it starts anew.
+    /// found, with the `asymptotes` and with the factors `finished` that it reported. Otherwise it starts anew.
     pub fn go_on_from(
         &mut self,
         design: Vec<f64>,
@@ -176,7 +176,7 @@ impl OptimizationParameters {
         beta: f64,
         contact: Option<Vec<u8>>,
         asymptotes: Option<Vec<f64>>,
-        finished: Option<f64>,
+        finished: Option<Vec<f64>>,
     ) -> Result<(), Failure> {
         self.from = Some(State {
             design,
@@ -184,7 +184,7 @@ impl OptimizationParameters {
             beta,
             contact: contact.unwrap_or_default().into_iter().map(|c| c != 0).collect(),
             asymptotes: asymptotes.unwrap_or_default(),
-            finished: finished.unwrap_or(1.0),
+            finished: finished.unwrap_or_default(),
         });
         Ok(())
     }
@@ -702,9 +702,9 @@ impl OptimizationJob {
         float64(&run.per_cell(&run.job().state().asymptotes)?)
     }
 
-    /// Of the state; 1 without a limited displacement or stress.
-    pub fn finished(&self) -> Result<f64, Failure> {
-        Ok(self.running()?.job().state().finished)
+    /// Of the state, one for each load; empty without a limited displacement or stress.
+    pub fn finished(&self) -> Result<Vec<f64>, Failure> {
+        Ok(self.running()?.job().state().finished.clone())
     }
 
     /// Which contacts hold, 1 or 0 for each; empty without bolts, and while the cubes are twice as large.

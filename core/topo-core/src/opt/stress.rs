@@ -2,7 +2,7 @@
 
 use super::adjoint::{Adjoint, Densities};
 use super::lightest::shown_from;
-use super::{Carried, MOST_IN_VOID, Optimization, weight};
+use super::{Carried, MOST_IN_VOID, Optimization, loaded_by_any, weight};
 use crate::discretization::{Discretization, StressMean};
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::problem::Zone;
@@ -121,7 +121,7 @@ impl Optimization {
             let adjoints = (0..self.loads()).map(|_| Adjoint::new(self.on.nodes(), self.parameters.solver_tolerance()));
             self.stressed = Some(Stressed {
                 counted: Counted::new(&self.spared, &self.zones, &*self.on)?,
-                loaded: self.loaded_by_any()?,
+                loaded: loaded_by_any(&self.load, self.on.nodes())?,
                 adjoints: adjoints.collect::<Result<_, _>>()?,
                 contact: vec![],
             });
@@ -136,22 +136,30 @@ impl Optimization {
             return Err(JobError::BadInput("no design was evaluated with its stress".into()));
         };
         swap(&mut self.state.contact, &mut stressed.contact);
-        let found = (0..self.loads()).map(|number| self.highest_stress(cx, &stressed, number));
+        let Stressed { counted, loaded, .. } = &stressed;
+        let found = (0..self.loads()).map(|number| self.highest_stress(cx, counted, loaded, number));
         let found = found.collect();
         swap(&mut self.state.contact, &mut stressed.contact);
         self.stressed = Some(stressed);
         found
     }
 
-    fn highest_stress(&mut self, cx: &Context<'_>, of: &Stressed, number: usize) -> Result<Option<f64>, JobError> {
+    /// In the finished part under one load, `None` where that does not carry it. `loaded`: nodes with any load
+    pub(super) fn highest_stress(
+        &mut self,
+        cx: &Context<'_>,
+        counted: &Counted,
+        loaded: &[bool],
+        number: usize,
+    ) -> Result<Option<f64>, JobError> {
         let level = shown_from(&self.physical);
         let Some(part) = self.carry_if_solved(cx, level, number)? else {
             return Ok(None);
         };
-        if !self.has_material(&of.counted, &part, level, number)? {
+        if !self.has_material(counted, &part, level, number)? {
             return Ok(None);
         }
-        of.counted.highest(cx, &*self.on, &of.loaded, &part, level).map(Some)
+        counted.highest(cx, &*self.on, loaded, &part, level).map(Some)
     }
 
     /// Whether material of the design carries the load. What is solid under the loads only because they have to act on something may be

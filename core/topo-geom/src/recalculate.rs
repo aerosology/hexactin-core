@@ -528,7 +528,7 @@ impl Recalculation {
             beta: 1.0,
             contact: vec![],
             asymptotes: vec![],
-            finished: 1.0,
+            finished: vec![],
         };
         let mut job = match &mut folded {
             Some(folded) => {

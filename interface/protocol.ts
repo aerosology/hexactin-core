@@ -203,7 +203,11 @@ export interface OptimizeParameters {
   readonly betaMax: number;
   /** Counted from the very first iteration, also after going on. */
   readonly maxIterations: number;
-  /** Largest change of a cell density at which it counts as converged. */
+  /**
+   * Largest change of a cell density at which it counts as converged. With `maxStress` the densities may change by less than `moveLimit` once β is
+   * large, and this becomes smaller in the same ratio. With `maxDisplacement` or `maxStress` a run also goes on until β has reached 8, or `betaMax`
+   * below that, and the finished part carries its loads.
+   */
   readonly tolerance: number;
   /** For mechanisms only: the most compliance, forces times their movement. */
   readonly maxCompliance?: number;
@@ -235,14 +239,15 @@ export interface OptimizeParameters {
    * the stiffest part, 1e-6 saves up to a third of the time and shifts the compliance by less than 0.1 %. With `maxDisplacement` and
    * `maxStress` it saves as much; where the material still swings at the end of a run, every value leads to another part, on average as good.
    * A mechanism should keep the default: nobody has examined what a larger one does to it. The evaluation at the end always uses 1e-8.
-   * Ignored with `vibration` and with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
+   * Ignored with `vibration`, up to version 1.9.0 with `cases` and `maxStress`, and up to version 1.6.1 with all `cases`.
    */
   readonly solverTolerance?: number;
   /**
    * From version 1.8.0 on, only with `maxDisplacement` or `maxStress`; off when left out. The result is then not the last design but the lightest
    * one whose finished part meets the limit, see `OptimizeResult.kept`: where struts are about as thin as the cells, the last one may be far off
    * by chance. Only designs with the largest β that has one count, from β = 8 on, and with `continuation` only those of the small cells. The
-   * run itself stays the same. Without effect with `vibration` and with `cases` and `maxStress`.
+   * run itself stays the same. Without effect with `vibration`, and up to version 1.9.0 with `cases` and `maxStress`: there such a run took up to 30
+   * iterations more than `maxIterations` until its part carried the loads, which a later version leaves to this option.
    */
   readonly keepsBest?: boolean;
 }
@@ -256,7 +261,7 @@ export interface MeshContinuation {
    */
   readonly coarseIterations: number;
   /**
-   * From version 1.10.0 on, earlier ones ignore it. After the large cells only the small ones up to this distance from the material are computed,
+   * From version 1.11.0 on, earlier ones ignore it. After the large cells only the small ones up to this distance from the material are computed,
    * in the length unit of the part, at least `filterRadius`. They move along with the material: every 10 iterations it is determined anew which
    * ones they are. A thin part in a large space takes less time and memory; the result changes slightly. What the large cells show only faintly
    * is lost, so they need enough iterations to form all struts; as long as the material does not join every load with a support, all cells are
@@ -279,9 +284,10 @@ export interface DesignState {
   /**
    * With `maxDisplacement`: how many times as far as the design the finished part is taken to move. With `maxStress`: how many times the mean
    * stress of the design its highest one is taken to be. With `leastFrequency`: how many times 1 / frequency² of the design that of the finished
-   * part is taken to be. 1 when left out.
+   * part is taken to be. 1 when left out. From version 1.10.0 on with several `cases` and `maxStress` one number for each of them, and with
+   * `maxStress` below 0 as long as the finished part does not carry the load.
    */
-  readonly finished?: number;
+  readonly finished?: number | readonly number[];
   /**
    * With `keepsBest`: the best design so far. Leave it out for a run that goes on with other loads or supports, or that shall not end with this
    * design. One that does not meet the limit of that run is ignored.
@@ -666,7 +672,10 @@ export interface Iteration {
    * that does not carry the load, or the solver gave up on it.
    */
   readonly displacement?: number;
-  /** With `maxStress`: the highest stress where it counts. Before β has reached 8 that of the design, so only an estimate. As for `displacement`. */
+  /**
+   * With `maxStress`: the highest stress where it counts, left out as `displacement`. An estimate before β has reached 8 and, from version 1.10.0 on
+   * (with `cases` always), in two of three iterations after that; the last iteration looks at the finished part, unless the run was stopped.
+   */
   readonly stress?: number;
   /** With `vibration`: the slowest natural frequency of the design. */
   readonly frequency?: number;

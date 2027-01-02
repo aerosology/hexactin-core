@@ -164,7 +164,7 @@ fn state(run: &Run) -> State {
         design: run.per_cell(&own.design).unwrap().into_owned(),
         contact: run.contact().to_vec(),
         asymptotes: run.per_cell(&own.asymptotes).unwrap().into_owned(),
-        ..*own
+        ..own.clone()
     }
 }
 
@@ -450,5 +450,33 @@ fn a_run_whose_large_cubes_ended_early_goes_on_with_the_same_cells() {
         let mut rest = Case { from, ..case() }.start(cx).unwrap();
         assert_eq!(go(&mut rest, cx, 60).last().unwrap().number, rows.len());
         close(share(&rest), share(&whole), 1e-2);
+    });
+}
+
+/// Several loads with a limit for the stress of each
+#[test]
+fn it_ends_as_light_and_safe_as_the_whole_part_for_each_load() {
+    on(4, |cx| {
+        let case = || Case {
+            worst: true,
+            keeps_best: true,
+            parameters: Parameters {
+                volume_fraction: 1.0,
+                max_stress: Some(40.0),
+                beta_interval: 10,
+                max_iterations: 90,
+                ..PARAMETERS
+            },
+            ..PLAIN
+        };
+        let end = |near| {
+            let mut run = Case { near, ..case() }.start(cx).unwrap();
+            go(&mut run, cx, 90);
+            (run.job().kept().unwrap().iteration, share(&run))
+        };
+        let ((near, share), (whole, _)) = (end(Some(3.0)), end(None));
+        assert!(share < 0.9, "{share}");
+        assert!(near.stress.unwrap() <= 40.0 && whole.stress.unwrap() <= 40.0);
+        close(near.volume, whole.volume, 0.03);
     });
 }
