@@ -168,8 +168,8 @@ fn next_of(best: &[Movement], from: usize, kind: usize) -> impl Iterator<Item = 
 struct Wrong {
     /// All that the vectors make, the largest value first
     best: Vec<Movement>,
-    /// So many of the first ones are exact.
-    from: usize,
+    /// Which of them were exact, or known not to count, before
+    settled: Vec<bool>,
     /// Which of `best` each of the forces belongs to
     asked: Vec<usize>,
     /// Once all that are wanted are exact: of each kind, whether the next one may belong to them
@@ -185,6 +185,8 @@ pub struct Search {
     /// As from [`Search::rough`]
     counts: Option<fn(f64) -> f64>,
     kinds: Vec<Kind>,
+    /// Whether another movement may have been left out of those that the search began with
+    looks: bool,
     asked: Vec<Start>,
     /// What each of them does, once it is known
     moved: Vec<Option<Rough>>,
@@ -311,6 +313,7 @@ impl Search {
             exact: EXACT,
             counts: None,
             kinds,
+            looks: !others.is_empty(),
             moved: asked.iter().map(|_| None).collect(),
             asked,
             last: 0,
@@ -359,7 +362,7 @@ impl Search {
         let wrong = self
             .wrong
             .as_ref()
-            .filter(|wrong| self.rounds == DOUBTFUL && is_new && wrong.from == 0);
+            .filter(|wrong| self.rounds == DOUBTFUL && is_new && !wrong.settled[0]);
         let first = wrong.map(|wrong| self.end(cx.pool, &wrong.best, 1)).transpose()?;
         Ok(first.into_iter().flatten().next())
     }
@@ -381,11 +384,11 @@ impl Search {
         self.rounds += 1;
         let asked = std::mem::take(&mut self.asked);
         let moved: Vec<Rough> = std::mem::take(&mut self.moved).into_iter().flatten().collect();
-        let (mut found, mut open) = (0, None);
+        let (mut settled, mut found, mut open) = (vec![], 0, None);
         let before = self.wrong.take();
         if let Some(wrong) = &before {
             let best = &wrong.best;
-            (found, open) = self.exact_ones(cx.pool, wrong, &asked, &moved);
+            (settled, found, open) = self.exact_ones(cx.pool, wrong, &asked, &moved);
             let is_end = open.as_ref().is_some_and(|open| !open.contains(&true));
             if is_end && (!self.among_many || self.again.is_some_and(|round| self.rounds > round + MORE_ROUNDS)) {
                 return self.end(cx.pool, best, found).map(Some);
@@ -423,16 +426,23 @@ impl Search {
             self.kinds[n].add(cx, (part, n), vectors, forces)?;
         }
         let best = self.largest();
-        if let Some(before) = &before {
-            // One that was not seen before may stand in front of those that were exact.
-            let is_new = |(now, before): (&Movement, &Movement)| now.value > (1.0 + NEW) * before.value;
-            if best.iter().zip(&before.best).take(found).any(is_new) {
-                found = 0;
-                open = None;
-            }
+        // What grew is not the same movement: one that was not seen before may stand in front of those that were exact.
+        let of = |one: &Movement| self.counts.map_or(1.0, |counts| counts(one.value / best[0].value));
+        let is_same = |(now, before): (&Movement, &Movement)| {
+            now.kind == before.kind && (now.value - before.value) * of(now) <= NEW * before.value.abs()
+        };
+        let pairs = best.iter().zip(before.iter().flat_map(|before| &before.best));
+        settled = pairs
+            .zip(settled)
+            .map(|(pair, settled)| settled && is_same(pair))
+            .collect();
+        settled.resize(best.len(), false);
+        let still = settled.iter().take_while(|settled| **settled).count();
+        if still < found.min(self.wanted) {
+            open = None;
         }
-        let from = found.min(self.wanted);
-        if from >= best.len() {
+        let from = still.min(self.wanted);
+        if from == best.len() {
             return self.end(cx.pool, &best, from).map(Some);
         }
         self.before = before.map_or(vec![], |Wrong { best, asked, .. }| {
@@ -444,22 +454,36 @@ impl Search {
                 let kinds = (0..open.len()).filter(|kind| open[*kind]);
                 kinds.flat_map(|kind| next_of(&best, from, kind)).collect()
             }
-            _ => (from..best.len().min(from + BLOCK)).collect(),
+            // Without others to look at only those that are wanted
+            _ => {
+                let last = if self.looks {
+                    best.len()
+                } else {
+                    self.wanted.min(best.len())
+                };
+                (from..last).filter(|i| !settled[*i]).take(BLOCK).collect()
+            }
         };
         let forces = self.left(cx, part, &asked.iter().map(|i| &best[*i]).collect::<Vec<_>>())?;
         self.ask(forces);
         self.wrong = Some(Wrong {
             best,
-            from,
+            settled,
             asked,
             open,
         });
         Ok(None)
     }
 
-    /// How many of the first ones are exact or not wanted, now that it is known what the forces `asked` for do, and once these are all: of which
-    /// kinds another one may belong to them
-    fn exact_ones(&self, pool: &Pool, wrong: &Wrong, asked: &[Start], moved: &[Rough]) -> (usize, Option<Vec<bool>>) {
+    /// Which ones are exact or not wanted, now that it is known what the forces `asked` for do, how many of the first ones are, and once these are
+    /// all: of which kinds another one may belong to them
+    fn exact_ones(
+        &self,
+        pool: &Pool,
+        wrong: &Wrong,
+        asked: &[Start],
+        moved: &[Rough],
+    ) -> (Vec<bool>, usize, Option<Vec<bool>>) {
         let best = &wrong.best;
         let mut off = vec![f64::INFINITY; best.len()];
         for ((i, (_, force)), moved) in wrong.asked.iter().zip(asked).zip(moved) {
@@ -467,27 +491,32 @@ impl Search {
             off[*i] = dot(pool, &moved.displacement, force).sqrt();
         }
         // Exact, or so far below this value that it stays there
-        let is_settled = |i: usize, below: f64| {
-            let (value, off) = (best[i].value, off[i]);
-            // As if its value were as large as what is wrong with it allows
-            let share = ((value + off) / best[0].value).min(1.0);
-            let counts = self.counts.map_or(1.0, |counts| counts(share));
-            i < wrong.from || off * counts <= self.exact * value.abs() || value + FAR * off < below
+        let settled = |below: f64| {
+            let is_settled = |i: usize| {
+                let (value, off) = (best[i].value, off[i]);
+                // As if its value were as large as what is wrong with it allows
+                let share = ((value + off) / best[0].value).min(1.0);
+                let counts = self.counts.map_or(1.0, |counts| counts(share));
+                wrong.settled[i] || off * counts <= self.exact * value.abs() || value + FAR * off < below
+            };
+            (0..best.len()).map(is_settled).collect::<Vec<_>>()
         };
-        let found = (0..best.len()).take_while(|i| is_settled(*i, self.least)).count();
+        let all = settled(self.least);
+        let found = all.iter().take_while(|settled| **settled).count();
         let (enough, least) = match found.checked_sub(1).map(|last| (last, best[last].value)) {
             Some((last, value)) if value < ALIKE * self.least => (last, self.least),
             Some((last, _)) if found >= self.wanted.min(best.len()) => {
                 let enough = self.wanted.min(last + 1);
                 (enough, best[enough - 1].value)
             }
-            _ => return (found, None),
+            _ => return (all, found, None),
         };
+        let all = settled(least);
         // The first vectors tell little of a kind: its largest value may look far too low.
         let was_open = |kind: usize| wrong.open.as_ref().is_none_or(|open| open[kind]);
-        let may_hide = |i: usize| i >= found && !is_settled(i, least);
-        let is_open = |kind| was_open(kind) && next_of(best, enough, kind).any(may_hide);
-        (found, Some((0..self.kinds.len()).map(is_open).collect()))
+        let is_open = |kind| self.looks && was_open(kind) && next_of(best, enough, kind).any(|i| !all[i]);
+        let open = (0..self.kinds.len()).map(is_open).collect();
+        (all, found, Some(open))
     }
 
     fn ask(&mut self, forces: Vec<Start>) {

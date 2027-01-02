@@ -181,6 +181,43 @@ fn a_known_movement_shortens_the_search_and_hides_nothing() {
     assert!(row.solves < solves / 2, "{} {solves}", row.solves);
 }
 
+/// As from one design to the next, where the values are added up by a high power of their share of the largest
+#[test]
+fn movements_that_count_for_little_are_not_looked_at_again() {
+    let n = 200;
+    let mut row = Row {
+        masses: (0..n).map(|i| 1.0 + 0.5 * (i as f64).cos()).collect(),
+        last: vec![1.0, 3.0],
+        springs: [1.0, 1.3, 1.6],
+        excess: None,
+        solves: 0,
+    };
+    let others = smooth_of_all_kinds(&row.places(), 2).unwrap();
+    let (mut with_others, mut with_known) = (0, 0);
+    let mut before = found(&mut row, 4, 0.0, vec![]);
+    for round in 1..=6 {
+        let step = |i: usize| 1.0 + 0.1 * ((i * round) as f64).sin();
+        row.masses.iter_mut().enumerate().for_each(|(i, mass)| *mass *= step(i));
+        let exact = found(&mut row, 1, 0.0, vec![])[0].value;
+        for (others, solves) in [(&others[..], &mut with_others), (&[], &mut with_known)] {
+            let known = before.iter().map(|one| Known {
+                kind: one.kind,
+                held: row.held(one.kind, &one.shape),
+                movement: one.shape.clone(),
+            });
+            let known = known.collect();
+            row.solves = 0;
+            before = with(|cx| {
+                let search = Search::new(cx, &row, (4, 0.0), known, others).unwrap();
+                end(cx, &mut row, &mut search.rough(0.001, |share| share.powi(8))).unwrap()
+            });
+            *solves += row.solves;
+            assert!((before[0].value / exact - 1.0).abs() < 1e-3);
+        }
+    }
+    assert!(with_others <= 110 && with_known <= 30, "{with_others} {with_known}");
+}
+
 /// The other half of the row moves like this one, or the other way.
 #[test]
 fn a_half_has_the_values_of_the_whole_in_two_kinds_of_movements() {
