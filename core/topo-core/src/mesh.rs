@@ -13,7 +13,7 @@ mod stressed;
 #[cfg(test)]
 mod tests;
 
-use crate::discretization::{CellKind, Discretization, Mesh, StressMean};
+use crate::discretization::{CellKind, Discretization, Mesh, StressMean, Volumes};
 use crate::faces::{Face, Layers, Place};
 use crate::gradients::{Gradients, LIMIT, Preconditioner};
 use crate::job::{Context, JobError, try_collect, try_vec};
@@ -677,6 +677,36 @@ impl Free {
         )
     }
 
+    /// The load and the start into `gradients`, by place, in the frames and without unit
+    fn take_in(&mut self, pool: &Pool, f: &[f64], u: &[f64]) {
+        let (stiffness, held, planes) = (self.stiffness, &self.supports.held, &self.supports.planes);
+        let node = &self.mesh.node;
+        for (to, from, factor) in [(&mut self.gradients.b, f, 1.0), (&mut self.gradients.x, u, stiffness)] {
+            change(pool, [to[0].as_chunks_mut::<3>().0], |piece, [to]| {
+                let own = to.iter_mut().zip(&node[piece.clone()]).zip(&held[piece.clone()]);
+                for (place, ((to, node), held)) in piece.zip(own) {
+                    let mut from: [f64; 3] = std::array::from_fn(|c| from[3 * *node as usize + c]);
+                    if let Some(frame) = planes.frame(place as u32) {
+                        from = into_frame(frame, from);
+                    }
+                    *to = std::array::from_fn(|c| if held[c] { 0.0 } else { factor * from[c] });
+                }
+            });
+        }
+    }
+
+    /// One of the vectors of `gradients` divided by `unit`, in the numbering of the file
+    fn give_back(&mut self, pool: &Pool, unit: f64, of: fn(&mut Gradients<1>) -> &mut Vec<f64>, to: &mut [f64]) {
+        let mut found = std::mem::take(of(&mut self.gradients));
+        for (place, frame) in &self.supports.planes.frames {
+            let own = &mut found.as_chunks_mut::<3>().0[*place as usize];
+            *own = out_of_frame(frame, *own);
+        }
+        self.scatter(pool, found.as_chunks::<3>().0, to.as_chunks_mut::<3>().0);
+        *of(&mut self.gradients) = found;
+        change(pool, [to], |_, [to]| to.iter_mut().for_each(|x| *x /= unit));
+    }
+
     /// From the numbering of the file to places.
     fn gather<T: Copy + Send + Sync>(&self, pool: &Pool, from: &[T], to: &mut [T]) {
         assert_eq!(from.len(), self.mesh.place.len());
@@ -795,11 +825,18 @@ impl Discretization for Free {
     }
 
     fn node_volumes(&self) -> Result<Vec<f64>, JobError> {
-        solid::volumes(self, &try_vec(1.0, self.nodes())?, 0.5)
+        solid::volumes(self, &try_vec(1.0, self.nodes())?, 0.5, None)
     }
 
     fn solid_node_volumes(&self, physical: &[f64], level: f64) -> Result<Vec<f64>, JobError> {
-        solid::volumes(self, physical, level)
+        solid::volumes(self, physical, level, None)
+    }
+
+    fn solid_volumes(&self, physical: &[f64], level: f64, load: &[f64]) -> Result<Volumes, JobError> {
+        Ok(Volumes {
+            of_nodes: solid::volumes(self, physical, level, Some(load))?,
+            in_cells: vec![],
+        })
     }
 
     fn around_bodies(&self, physical: &[f64], level: f64, at: &dyn Fn(usize) -> bool) -> Result<Vec<bool>, JobError> {
@@ -852,35 +889,39 @@ impl Discretization for Free {
     }
 
     fn solve(&mut self, cx: &Context<'_>, tolerance: f64, f: &[f64], u: &mut [f64]) -> Result<usize, JobError> {
-        let (pool, size) = (cx.pool, 3 * self.nodes());
+        let size = 3 * self.nodes();
         assert!(f.len() == u.len() && f.len().is_multiple_of(size));
         let mut most = 0;
         for (f, u) in f.chunks_exact(size).zip(u.chunks_exact_mut(size)) {
-            let (stiffness, held, planes) = (self.stiffness, &self.supports.held, &self.supports.planes);
-            let node = &self.mesh.node;
-            for (to, from, factor) in [(&mut self.gradients.b, f, 1.0), (&mut self.gradients.x, &*u, stiffness)] {
-                change(pool, [to[0].as_chunks_mut::<3>().0], |piece, [to]| {
-                    let own = to.iter_mut().zip(&node[piece.clone()]).zip(&held[piece.clone()]);
-                    for (place, ((to, node), held)) in piece.zip(own) {
-                        let mut from: [f64; 3] = std::array::from_fn(|c| from[3 * *node as usize + c]);
-                        if let Some(frame) = planes.frame(place as u32) {
-                            from = into_frame(frame, from);
-                        }
-                        *to = std::array::from_fn(|c| if held[c] { 0.0 } else { factor * from[c] });
-                    }
-                });
-            }
+            self.take_in(cx.pool, f, u);
             most = most.max(self.solve_by_place(cx, tolerance)?);
-            let mut found = std::mem::take(&mut self.gradients.x[0]);
-            for (place, frame) in &self.supports.planes.frames {
-                let own = &mut found.as_chunks_mut::<3>().0[*place as usize];
-                *own = out_of_frame(frame, *own);
-            }
-            self.gradients.x[0] = found;
-            self.scatter(pool, self.gradients.x[0].as_chunks::<3>().0, u.as_chunks_mut::<3>().0);
-            change(pool, [u], |_, [u]| u.iter_mut().for_each(|u| *u /= stiffness));
+            self.give_back(cx.pool, self.stiffness, |gradients| &mut gradients.x[0], u);
         }
         Ok(most)
+    }
+
+    fn solve_roughly(
+        &mut self,
+        cx: &Context<'_>,
+        tolerance: f64,
+        f: &[f64],
+        u: &mut [f64],
+        left: &mut [f64],
+    ) -> Result<(), JobError> {
+        u.fill(0.0);
+        self.take_in(cx.pool, f, u);
+        self.solve_by_place(cx, tolerance)?;
+        // Not every way to solve keeps the residual of its last step.
+        let Gradients { b, x, r, .. } = &mut self.gradients;
+        r[0].copy_from_slice(&b[0]);
+        let (from, to) = (x[0].as_chunks::<3>().0, r[0].as_chunks_mut::<3>().0);
+        self.graph.add_product(cx.pool, -1.0, &self.matrix, from, to);
+        for (left, held) in to.iter_mut().zip(&self.supports.held) {
+            *left = std::array::from_fn(|c| if held[c] { 0.0 } else { left[c] });
+        }
+        self.give_back(cx.pool, 1.0, |gradients| &mut gradients.r[0], left);
+        self.give_back(cx.pool, self.stiffness, |gradients| &mut gradients.x[0], u);
+        Ok(())
     }
 
     fn add_energy(

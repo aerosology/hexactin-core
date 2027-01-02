@@ -60,7 +60,7 @@ refuses another one with the code `busy`. The page numbers the jobs in ascending
 | Message | Meaning |
 |---|---|
 | `cancel {id}` | Cancels the job, which then ends with `failed` and the code `cancelled`. If the core takes too long, the page can terminate the worker and start a new one. |
-| `stop {id}` | Ends an optimization after the current iteration. It returns `done` with the design reached so far, which `resume` can continue. `design-struts` returns the best part found so far. |
+| `stop {id}` | Ends an optimization after the current iteration. It returns `done` with the design reached so far, which `resume` can continue. `design-struts` and `adjust-surface` return the best part found so far. |
 | `fatal {message}` | The core cannot continue. It can occur at any time, also instead of `ready`. The page has to start a new worker. |
 
 ## Jobs
@@ -76,6 +76,7 @@ with the code `bad-input`.
 | Evaluate and save | `recalculate`, `save-result`, `save-mesh` |
 | Examine a finished part | `find-frequencies`, `find-buckling` |
 | Rebuild a result as struts | `read-struts`, `design-struts` |
+| Move the surface of a result to its limits | `adjust-surface` |
 | Analyze designs for an optimizer of the page | `analyze-part`, `evaluate`, `deform` |
 | Displacements under given forces | `analyze-part`, then `place-density` for a finished part or `evaluate` for a design, `displace` |
 | Derivatives for an optimizer whose goal uses such displacements | `differentiate` |
@@ -114,6 +115,12 @@ Both keep the optimization of the core, so `resume` is still possible afterwards
 STEP file `struts` of the result should be passed as well: from version 1.11.0 on the struts then become true cylinders, with few plane facets at the joints
 between them. An older core ignores the field and writes every triangle of `around` as a facet, which yields a file several times as large. The
 method is described in [Rebuilding a result as struts](../docs/architecture/struts.md).
+
+### Surface
+
+From version 1.10.0 on `adjust-surface` moves the surface of a result evenly until the strictest of its limits just holds: a stress, a displacement or a
+natural frequency. Input and result are defined in [adjust.ts](adjust.ts). It takes the same result as `recalculate`, keeps the optimization of the core, and
+its surface `around` is passed to `save-result`. The method is described in [Adjusting the surface](../docs/architecture/adjust.md).
 
 ### Using an optimizer of the page
 

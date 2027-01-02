@@ -1,5 +1,6 @@
 //! The job file of an optimization, as `docs/command-line.md` describes it.
 
+use crate::adjust::AdjustEntry;
 use crate::part::Result;
 use crate::struts::StrutsEntry;
 use serde::Deserialize;
@@ -28,6 +29,7 @@ pub struct JobFile {
     pub continuation: Option<ContinuationEntry>,
     pub parameters: ParametersEntry,
     pub struts: Option<StrutsEntry>,
+    pub adjust: Option<AdjustEntry>,
 }
 
 #[derive(Deserialize)]

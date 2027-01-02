@@ -4,7 +4,7 @@
 //! turned back (Garanzha, Kaporin, Kudryavtseva, Protais, Ray, Sokolov: Foldover-free maps in 50 lines of code, 2021).
 
 use super::skin::{Question, Skin};
-use super::{CLOSE, Cells, EDGES, FEW, OFF, Sides, WORST, is_close, normalized, upright_quality};
+use super::{CLOSE, Cells, EDGES, Few, OFF, Sides, WORST, is_close, normalized, upright_quality};
 use crate::Surface;
 use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use std::simd::num::SimdFloat;
@@ -233,11 +233,11 @@ impl Energy<'_> {
     }
 }
 
-/// Whether the mesh with these points lies along `part`. Of a halved mesh only its own half counts.
+/// Whether the mesh with these points lies along `part`, but for a `few` of them. Of a halved mesh only its own half counts.
 fn follows(
     points: &[Vec3],
     sides: &Sides,
-    part: &Surface,
+    (part, few): (&Surface, Few),
     mirrors: [Option<f64>; 3],
     size: f64,
     cx: &Context<'_>,
@@ -271,7 +271,7 @@ fn follows(
         })
     };
     let near = CLOSE.map(|x| x * size);
-    Ok(is_close(&own, part, near, FEW, &|_| false, cx)? && is_close(part, &own, near, FEW, &beyond, cx)?)
+    Ok(is_close(&own, part, near, few, &|_| false, cx)? && is_close(part, &own, near, few, &beyond, cx)?)
 }
 
 /// What takes part in the smoothing: the cells with a point that may move.
@@ -349,14 +349,14 @@ fn moving(
 }
 
 /// `size` is that of the cells that the part should get. Points at the places in `mirrors` along x, y and z stay there.
-/// The mesh has to lie along `close`, if any: bad cells leave their faces in the last turns, so it stays as it was when it
+/// The mesh has to lie along the surface in `close`, if any: bad cells leave their faces in the last turns, so it stays as it was when it
 /// last did.
 pub fn smooth(
     made: &mut Cells,
     sides: &Sides,
     skin: &Skin<'_>,
     mirrors: [Option<f64>; 3],
-    close: Option<&Surface>,
+    close: Option<(&Surface, Few)>,
     size: f64,
     cx: &Context<'_>,
 ) -> Result<(), JobError> {
@@ -411,7 +411,7 @@ pub fn smooth(
             .for_each(|(p, at)| all[*p as usize] = *at);
         all
     };
-    let last_close = |good: &[Vec<Vec3>], part: &Surface| {
+    let last_close = |good: &[Vec<Vec3>], part: (&Surface, Few)| {
         for (n, points) in good.iter().enumerate().rev() {
             if follows(&moved(points), sides, part, mirrors, size, cx)? {
                 return Ok(Some(n));
